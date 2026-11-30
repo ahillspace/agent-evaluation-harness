@@ -9,12 +9,6 @@ import { command } from "./api.js";
 import { ErrorNotice, Field, Status, date, SectionIntro } from "./ui.js";
 import { answerOnlyJevSettings } from "../contracts/answer-only-judge.js";
 
-const checkTitles = {
-  answer: "Answer correctness",
-  evidence: "Evidence support",
-  reference: "Reference consistency",
-} as const;
-
 export function JevProfileEditor({
   bankId,
   profiles,
@@ -48,6 +42,7 @@ export function JevProfileEditor({
           activate: true,
           settings: jevProfileSettingsSchema.parse({
             ...settings,
+            evidenceRequirement: "answer",
             questionOverrides: JSON.parse(overrides),
           }),
         }),
@@ -69,7 +64,7 @@ export function JevProfileEditor({
       </div>
       <SectionIntro
         title="Jev criteria"
-        description="Tell Jev how to assess answers, supporting evidence, and possible problems in the expected answer."
+        description="Tell Jev how to compare submitted answers with the answer key and grading rules."
         details="These instructions apply only to the independent judge. Publishing saves a new version for future assessments; previous runs keep their recorded criteria."
       />
       <ErrorNotice error={error} />
@@ -81,28 +76,8 @@ export function JevProfileEditor({
         />
       </Field>
       <Field
-        label="Required evidence"
-        help="Declare whether this profile evaluates returned answers or requires internal agent actions. External endpoints provide answer evidence only."
-      >
-        <select
-          aria-label="Jev required evidence"
-          value={settings.evidenceRequirement ?? "unspecified"}
-          onChange={(event) =>
-            setSettings({
-              ...settings,
-              evidenceRequirement: event.target.value as
-                "answer" | "internal-activity" | "unspecified",
-            })
-          }
-        >
-          <option value="unspecified">Not declared</option>
-          <option value="answer">Answer evidence</option>
-          <option value="internal-activity">Internal agent activity</option>
-        </select>
-      </Field>
-      <Field
-        label="Shared judge instructions"
-        help="These instructions apply to the three independent Jev checks. The target agent never receives judging criteria."
+        label="Judge instructions"
+        help="These instructions apply to answer comparison. The target agent never receives judging criteria."
       >
         <textarea
           aria-label="Jev shared instructions"
@@ -114,8 +89,8 @@ export function JevProfileEditor({
         />
       </Field>
       <Field
-        label="Needs review confidence threshold"
-        help="The application marks low-confidence classifications for review. This does not change deterministic scores."
+        label="Review confidence threshold"
+        help="Low confidence adds a review warning and does not withhold the answer grade. Every completed comparison is graded correct or incorrect."
       >
         <input
           aria-label="Jev confidence threshold"
@@ -132,58 +107,52 @@ export function JevProfileEditor({
           }
         />
       </Field>
-      {(Object.keys(checkTitles) as Array<keyof typeof checkTitles>).map(
-        (key) => (
-          <details className="disclosure" key={key}>
-            <summary>{checkTitles[key]} criteria</summary>
-            <Field label="Check instructions">
-              <textarea
-                aria-label={`${checkTitles[key]} instructions`}
-                rows={3}
-                value={settings.checks[key].instructions}
-                onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    checks: {
-                      ...settings.checks,
-                      [key]: {
-                        ...settings.checks[key],
-                        instructions: event.target.value,
+      <details className="disclosure">
+        <summary>Answer correctness criteria</summary>
+        <Field label="Check instructions">
+          <textarea
+            aria-label="Answer correctness instructions"
+            rows={3}
+            value={settings.checks.answer.instructions}
+            onChange={(event) =>
+              setSettings({
+                ...settings,
+                checks: {
+                  ...settings.checks,
+                  answer: {
+                    ...settings.checks.answer,
+                    instructions: event.target.value,
+                  },
+                },
+              })
+            }
+          />
+        </Field>
+        {(["acceptable", "incorrect"] as const).map((label) => (
+          <Field label={label.replaceAll("_", " ")} key={label}>
+            <textarea
+              aria-label={`answer ${label} criterion`}
+              rows={2}
+              value={settings.checks.answer.criteria[label]}
+              onChange={(event) =>
+                setSettings({
+                  ...settings,
+                  checks: {
+                    ...settings.checks,
+                    answer: {
+                      ...settings.checks.answer,
+                      criteria: {
+                        ...settings.checks.answer.criteria,
+                        [label]: event.target.value,
                       },
                     },
-                  })
-                }
-              />
-            </Field>
-            {Object.entries(settings.checks[key].criteria).map(
-              ([label, value]) => (
-                <Field label={label.replaceAll("_", " ")} key={label}>
-                  <textarea
-                    aria-label={`${key} ${label} criterion`}
-                    rows={2}
-                    value={value}
-                    onChange={(event) =>
-                      setSettings({
-                        ...settings,
-                        checks: {
-                          ...settings.checks,
-                          [key]: {
-                            ...settings.checks[key],
-                            criteria: {
-                              ...settings.checks[key].criteria,
-                              [label]: event.target.value,
-                            },
-                          },
-                        },
-                      })
-                    }
-                  />
-                </Field>
-              ),
-            )}
-          </details>
-        ),
-      )}
+                  },
+                })
+              }
+            />
+          </Field>
+        ))}
+      </details>
       <details className="disclosure">
         <summary>Question-specific criteria</summary>
         <JsonEditor
@@ -199,7 +168,7 @@ export function JevProfileEditor({
             example: {
               q001: {
                 instructions:
-                  "Accept equivalent representations supported by the recorded evidence.",
+                  "Accept equivalent representations permitted by the grading rules.",
               },
             },
             fields: [
@@ -216,8 +185,9 @@ export function JevProfileEditor({
               {
                 key: "checks",
                 description:
-                  "Override answer, evidence, or reference check instructions and criteria.",
-                values: "objects matching the corresponding bank check",
+                  "Override answer comparison instructions and acceptable or incorrect criteria using checks.answer.",
+                values:
+                  "object containing answer instructions and binary criteria",
               },
             ],
           }}

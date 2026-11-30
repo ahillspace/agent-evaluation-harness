@@ -16,7 +16,7 @@ export function AnswerSize({ answer }: { answer: Json }) {
       </span>
       <Help label="Expected answer size">
         Approximate tokens from serialized answer bytes, not a model tokenizer.
-        Jev also receives the actual answer, instructions, and trace. The
+        Jev also receives the submitted answer, question, and grading rules. The
         complete request can exceed its context limit before this answer reaches
         32,000 tokens. Smaller answers do not guarantee that the request fits.
       </Help>

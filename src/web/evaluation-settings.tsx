@@ -12,6 +12,7 @@ import type { SetupDraftProps } from "./setup-types.js";
 import { ModelFields, RoleProvider } from "./model-fields.js";
 import { Field } from "./ui.js";
 import { JevConfiguration } from "./jev-configuration.js";
+import { toggleJev } from "./drafts.js";
 
 export function EvaluationSettings({
   draft,
@@ -213,7 +214,10 @@ export function EvaluationSettings({
           type="checkbox"
           aria-label="Add Jev classification judge"
           checked={draft.jevEnabled}
-          onChange={(event) => set("jevEnabled", event.target.checked)}
+          onChange={(event) => {
+            const enabled = event.target.checked;
+            setDraft((value) => toggleJev(value, enabled, connections));
+          }}
         />
         <span>
           <strong>Add Jev classification judge</strong>

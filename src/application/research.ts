@@ -22,6 +22,7 @@ import { EvaluationService } from "./evaluations.js";
 import { RunService } from "./runs.js";
 import { checkResearchBudget } from "./research-budget.js";
 import { validateResearchProposal } from "../domain/research-proposal.js";
+import { jevAnswerVerdict } from "../domain/jev-answer.js";
 
 export class ResearchService {
   private readonly jobs = new Map<string, Promise<void>>();
@@ -378,16 +379,7 @@ export class ResearchService {
             item.resultId === result.id &&
             item.attemptId === result.completedAttemptId,
         );
-        const choice =
-          saved?.status === "completed" && !saved.reviewRequired
-            ? saved.checks?.answer.choice
-            : undefined;
-        verdict =
-          choice === "acceptable"
-            ? true
-            : choice === "incorrect"
-              ? false
-              : undefined;
+        verdict = jevAnswerVerdict(saved);
       }
       if (verdict !== undefined) judged++;
       if (verdict) correct++;

@@ -6,10 +6,61 @@ import {
   createLaunch,
   restoreSetup,
   replaceExpectedAnswer,
+  toggleJev,
 } from "./drafts.js";
-import { launchSchema, type RunRecord } from "../contracts.js";
+import {
+  launchSchema,
+  type ConnectionRecord,
+  type RunRecord,
+} from "../contracts.js";
 
 describe("form submission boundaries", () => {
+  it("explains a missing Jev connection before submitting and allows disabling Jev", () => {
+    const draft = {
+      ...initialSetup(),
+      bankRevisionId: "b1",
+      model: "target",
+      jevEnabled: true,
+    };
+    expect(() => createLaunch(draft)).toThrow(
+      "Choose a Jev connection in Evaluation before starting a run.",
+    );
+    expect(
+      createLaunch({ ...draft, jevEnabled: false }).jevJudge,
+    ).toBeUndefined();
+  });
+  it("selects the sole usable Jev credential when enabling without replacing an explicit choice", () => {
+    const key: ConnectionRecord = {
+      id: "jev-key",
+      name: "Jev",
+      provider: "typesafe",
+      settings: {},
+      credentialFields: ["apiKey"],
+      hasCredentials: true,
+    };
+    const draft = initialSetup();
+    const enabled = toggleJev(draft, true, [
+      key,
+      { ...key, id: "no-secret", hasCredentials: false },
+      { ...key, id: "tableau", provider: "tableau" },
+    ]);
+    expect(
+      createLaunch({ ...enabled, bankRevisionId: "b1", model: "target" })
+        .jevJudge,
+    ).toEqual({ connectionId: "jev-key", model: "jev-1.13.0" });
+    expect(draft.jevSelection.connectionId).toBe("");
+    expect(toggleJev(enabled, false, []).jevSelection).toEqual(
+      enabled.jevSelection,
+    );
+    expect(
+      toggleJev(enabled, true, [{ ...key, id: "other" }]).jevSelection,
+    ).toEqual(enabled.jevSelection);
+    expect(toggleJev(draft, true, []).jevSelection.connectionId).toBe("");
+    expect(
+      toggleJev(draft, true, [key, { ...key, id: "second" }]).jevSelection
+        .connectionId,
+    ).toBe("");
+  });
   it("refreshes a derived scalar format when its reference type changes", () => {
     const updated = replaceExpectedAnswer(
       {

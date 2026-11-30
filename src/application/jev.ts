@@ -5,19 +5,17 @@ import {
   type EvaluatorRevision,
   type BankRevision,
   type FrozenJevJudge,
-  type JudgeEvidence,
+  type JevAnswerEvidence,
   type JevAssessmentRecord,
   type JevJudgeSelection,
   type JevProfileRevision,
   type JevProfileSettings,
-  type Json,
   type RuntimePort,
 } from "../contracts.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { digest, id, now } from "../domain/identity.js";
 import { Database } from "../storage/database.js";
 import { savedTarget } from "../contracts/targets.js";
-import { evidenceSupports } from "../domain/evidence-requirements.js";
 
 export class JevService {
   constructor(
@@ -136,7 +134,7 @@ export class JevService {
     runId: string,
     attemptId: string,
     basis?: { evaluator: EvaluatorRevision; referenceBank?: BankRevision },
-  ): JudgeEvidence {
+  ): JevAnswerEvidence {
     const run = this.db.require("run", runId);
     const attempt = this.db.require("attempt", attemptId);
     if (
@@ -164,51 +162,17 @@ export class JevService {
         "The frozen question is unavailable.",
       );
     const { expected, ...publicQuestion } = question;
-    const target = savedTarget(run.manifest);
-    const observationLevel =
-      attempt.output.evidenceScope ??
-      (target.kind === "external" ? "answer-only" : "internal-activity");
-    let trace: JudgeEvidence["trace"];
-    if (observationLevel === "answer-only")
-      trace = { format: "unavailable", entries: null };
-    else if (
-      attempt.output.transcript !== undefined &&
-      attempt.output.transcript !== null &&
-      !(
-        Array.isArray(attempt.output.transcript) &&
-        attempt.output.transcript.length === 0
-      )
-    )
-      trace = {
-        format: "provider_transcript",
-        entries: attempt.output.transcript,
-      };
-    else {
-      const entries: Json[] = [];
-      let cursor = 0;
-      for (;;) {
-        const page = this.db.events({ runId, attemptId }, cursor, {
-          limit: 5000,
-        });
-        for (const event of page)
-          if (
-            !/^(evaluation|judge|jev|review|research|assessment)\./.test(
-              event.type,
-            )
-          )
-            entries.push(jsonSchema.parse(event));
-        if (page.length < 5000) break;
-        cursor = page.at(-1)!.sequence;
-      }
-      trace = { format: "recorded_events", entries };
-    }
     const { questionOverrides, ...base } = (
       basis?.evaluator ?? run.manifest.evaluator
     ).settings;
     const effective = { ...base, ...questionOverrides[question.id] };
-    const { code: _code, ...referenceCriteria } = effective;
+    const {
+      code: _code,
+      calibrationExamples: _calibrationExamples,
+      ...referenceCriteria
+    } = effective;
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       runId,
       resultId: result.id,
       attemptId,
@@ -216,19 +180,10 @@ export class JevService {
       question: publicQuestion,
       expected,
       finalAnswer: attempt.output.answer,
-      finalText: attempt.output.text,
-      publicTarget: target,
-      observationLevel,
-      startedAt: attempt.startedAt,
-      finishedAt: attempt.finishedAt,
-      ...(attempt.output.terminalReason
-        ? { terminalReason: attempt.output.terminalReason }
-        : {}),
       referenceCriteria: jsonSchema.parse({
         ...referenceCriteria,
         customEvaluation: effective.mode === "custom",
       }),
-      trace,
     };
   }
   async preview(
@@ -362,16 +317,6 @@ export class JevService {
     try {
       if (admissionError)
         throw new AppError(admissionError.code, admissionError.message);
-      if (
-        !evidenceSupports(
-          evidence.observationLevel ?? "internal-activity",
-          criteria.evidenceRequirement ?? "unspecified",
-        )
-      )
-        throw new AppError(
-          "unsupported_evidence",
-          "The saved evidence cannot satisfy this Jev profile. Publish an answer-compatible profile; no classification request was sent.",
-        );
       if (signal.aborted)
         throw new AppError(
           "interrupted",
@@ -396,10 +341,17 @@ export class JevService {
             ),
           )
         : run.manifest.limits.timeoutMs;
+      const target = savedTarget(run.manifest);
       const result = await this.runtime.classifier.evaluate({
         configuration,
         criteria,
         evidence,
+        redactionConnectionIds:
+          target.kind === "managed"
+            ? target.agent.connections.map(
+                (connection) => connection.connectionId,
+              )
+            : [],
         timeoutMs,
         signal,
         onRequest: (request) => {
@@ -410,14 +362,8 @@ export class JevService {
         },
       });
       const reviewRequired =
-        Object.values(result.checks).some(
-          (check) => check.confidence < criteria.confidenceThreshold,
-        ) ||
-        result.checks.answer.choice === "insufficient_evidence" ||
-        result.checks.evidence.choice === "insufficient_evidence" ||
-        (result.checks.answer.choice === "acceptable" &&
-          result.checks.evidence.choice === "contradicted") ||
-        result.checks.reference.choice !== "consistent";
+        result.checks.answer.confidence < criteria.confidenceThreshold ||
+        result.checks.answer.choice === "insufficient_evidence";
       record = this.db.update("jevAssessment", {
         ...record,
         ...result,
@@ -436,6 +382,11 @@ export class JevService {
           const parsed = jsonSchema.safeParse(detail[field]);
           if (parsed.success) provenance[field] = parsed.data;
         }
+      if (
+        detail.contextWindow === "standard" ||
+        detail.contextWindow === "long"
+      )
+        provenance.contextWindow = detail.contextWindow;
       if (typeof detail.requestId === "string")
         provenance.requestId = detail.requestId;
       if (typeof detail.httpStatus === "number")

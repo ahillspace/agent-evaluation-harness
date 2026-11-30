@@ -10,7 +10,7 @@ An explicit model connection must match the selected model provider.
 Ambient API keys are not an implicit fallback.
 Exported agent configurations include the resolved settings and credential field placeholders.
 Credentials remain behind an independent `SecretStore` contract.
-Windows uses Data Protection API for the current account; macOS uses the login Keychain.
+Windows uses Data Protection API for the current account; macOS uses the login Keychain; Linux uses the desktop Secret Service through `secret-tool`.
 
 Codex uses its installed CLI, strict configuration validation, and a replacement instructions file containing the configured system prompt.
 Its target task includes the typed answer submission protocol required by code mode.
@@ -26,7 +26,7 @@ Cleanup completes before an invocation settles, even when that takes longer than
 
 ## Own provider processes
 
-Runtime composition selects Windows or macOS infrastructure while provider adapters use one shared invocation workflow.
+Runtime composition selects Windows, macOS, or Linux infrastructure while provider adapters use one shared invocation workflow.
 Other operating systems reject live runtime recovery before starting provider work.
 The application, evaluator, transport, and protocol tests run independently of native infrastructure.
 Native Mac acceptance remains pending until Keychain, provider authentication, and lifecycle checks run on real Macs.
@@ -35,7 +35,7 @@ Native Mac acceptance remains pending until Keychain, provider authentication, a
 The Windows driver creates the target suspended, assigns it to a Job Object, applies an active process limit, and resumes it.
 The job contains descendants and terminates them when the owning engine exits.
 Windows cleanup verifies that the named job has no active processes before releasing capacity.
-The macOS driver uses an independent watchdog and a retained process-group leader for cooperative, non-detaching providers.
+The macOS and Linux driver uses an independent watchdog and a retained process-group leader for cooperative, non-detaching providers.
 It records ownership before admitting target work and checks process identity before recovery signals.
 Managed process groups do not provide a hard descendant limit or containment of processes that deliberately detach.
 Invocation capacity is shared scheduling policy; only Windows enforces a hard per-scope descendant ceiling.
@@ -55,6 +55,7 @@ Connection records contain opaque references rather than credential values or pl
 A machine-local registration binds those references to the canonical workspace location.
 Registration and Windows encrypted files live under the current user's `.agent-evaluation-harness/credentials` directory.
 Mac credentials use the dedicated `com.agent-evaluation-harness.credentials.v1` Keychain service.
+Linux credentials use a separate Secret Service namespace and require `secret-tool`, a session D-Bus, and an unlocked credential collection.
 Copied or moved workspaces retain public connection settings but require credential entry again.
 They cannot read or delete credentials belonging to the source workspace.
 
@@ -67,8 +68,9 @@ Importing those earlier records on Mac retains public settings and requires cred
 Native credential requests have a 10-second timeout and bounded output.
 Credential-bearing input uses standard input, never process arguments.
 The Keychain adapter encodes values, limits interactive commands to 4095 bytes, and verifies stored values after writing.
+The Linux adapter also encodes values and sends secret writes through standard input.
 Denied, locked, missing, or unavailable credentials produce sanitized recovery instructions; plaintext fallback is not supported.
-Unlock the login Keychain and grant access when required before retrying a headless operation.
+Unlock the platform credential store and grant access when required before retrying a headless operation.
 
 ## Inspect models and connections
 

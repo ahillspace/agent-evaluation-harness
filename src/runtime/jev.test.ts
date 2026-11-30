@@ -61,22 +61,14 @@ const make = () =>
   });
 const response = () => ({
   model: "jev-1.13.0",
-  answers: Object.fromEntries(
-    Object.entries(criteria.checks).map(([key, check]) => {
-      const labels = Object.keys(check.criteria);
-      return [
-        key,
-        {
-          type: "choice",
-          choice: labels[0],
-          confidence: 0.73,
-          probabilities: Object.fromEntries(
-            labels.map((label, index) => [label, index === 0 ? 0.8 : 0.1]),
-          ),
-        },
-      ];
-    }),
-  ),
+  answers: {
+    answer: {
+      type: "choice",
+      choice: "acceptable",
+      confidence: 0.73,
+      probabilities: { acceptable: 0.8, incorrect: 0.2 },
+    },
+  },
   usage: { input_tokens: 1200, output_tokens: 52 },
 });
 const invoke = (judge: JevClassifier, overrides = {}) =>
@@ -90,7 +82,7 @@ const invoke = (judge: JevClassifier, overrides = {}) =>
     ...overrides,
   });
 
-it("judges answer-only evidence without inventing an agent or internal activity", async () => {
+it("judges returned answers without requesting internal-activity checks", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => Response.json(response())),
@@ -111,13 +103,23 @@ it("judges answer-only evidence without inventing an agent or internal activity"
       trace: { format: "unavailable", entries: null },
     },
   });
-  expect(JSON.stringify(result.request)).toContain(
-    "absence of internal activity does not show that an action was omitted",
-  );
-  expect(result.request).toHaveProperty("state.trace.entries", null);
+  expect(result.request).not.toHaveProperty("state.trace");
+  expect(result.request).not.toHaveProperty("state.publicTarget");
+  expect(result.request).toHaveProperty("questions.answer");
+  expect(result.request).not.toHaveProperty("questions.evidence");
+  expect(result.request).not.toHaveProperty("questions.reference");
+  expect(
+    Object.keys(
+      (result.request as { questions: { answer: { criteria: object } } })
+        .questions.answer.criteria,
+    ).sort(),
+  ).toEqual(["acceptable", "incorrect"]);
+  expect(result.checks).toHaveProperty("answer");
+  expect(result.checks).not.toHaveProperty("evidence");
+  expect(result.checks).not.toHaveProperty("reference");
 });
 
-it("sends all evidence, three standalone Choice questions, and checkpoints the exact sanitized body before HTTP", async () => {
+it("sends only the question, answer key, submitted answer and grading rules, checkpointing the exact sanitized body", async () => {
   let checkpoint: unknown;
   const http = vi.fn(async (url: string, options: RequestInit) => {
     expect(url).toBe("https://api.typesafe.ai/v1/systemone");
@@ -126,15 +128,39 @@ it("sends all evidence, three standalone Choice questions, and checkpoints the e
   });
   vi.stubGlobal("fetch", http);
   const result = await invoke(make(), {
-    evidence: { ...evidence, finalText: "other-secret fixture-secret" },
+    evidence: {
+      ...evidence,
+      finalAnswer: "other-secret fixture-secret",
+      finalText: "private explanation marker",
+      publicAgent: {
+        ...evidence.publicAgent!,
+        systemPrompt: "private prompt marker",
+      },
+    },
     onRequest: (request: unknown) => {
       checkpoint = request;
     },
   });
+  expect(result.request).toHaveProperty("state.question", evidence.question);
+  expect(result.request).toHaveProperty("state.expected", evidence.expected);
   expect(result.request).toHaveProperty(
-    "state.trace.entries",
-    evidence.trace.entries,
+    "state.referenceCriteria",
+    evidence.referenceCriteria,
   );
+  expect(
+    Object.keys((result.request as { state: object }).state).sort(),
+  ).toEqual(
+    ["question", "expected", "finalAnswer", "referenceCriteria"].sort(),
+  );
+  expect(
+    Object.keys((result.request as { questions: object }).questions),
+  ).toEqual(["answer"]);
+  for (const marker of [
+    "private explanation marker",
+    "private prompt marker",
+    "complete trace marker",
+  ])
+    expect(JSON.stringify(result.request)).not.toContain(marker);
   expect(JSON.stringify(result.request)).not.toContain("other-secret");
   expect(JSON.stringify(result.request)).not.toContain("fixture-secret");
   expect(result.checks.answer).toEqual({
@@ -142,41 +168,76 @@ it("sends all evidence, three standalone Choice questions, and checkpoints the e
     confidence: 0.73,
     probabilities: {
       acceptable: 0.8,
-      incorrect: 0.1,
-      insufficient_evidence: 0.1,
+      incorrect: 0.2,
     },
   });
   expect(result.usage).toMatchObject({ inputTokens: 1200, outputTokens: 52 });
   expect(result.response).toEqual(response());
   expect(http).toHaveBeenCalledTimes(1);
 });
-it("rejects oversized complete evidence before HTTP without truncation", async () => {
+it("rejects oversized answer comparisons before HTTP without truncation", async () => {
   const http = vi.fn();
   vi.stubGlobal("fetch", http);
   await expect(
     invoke(make(), {
       evidence: {
         ...evidence,
-        trace: {
-          format: "provider_transcript",
-          entries: ["x".repeat(2_100_000)],
-        },
+        finalAnswer: "x".repeat(2_100_000),
       },
     }),
   ).rejects.toMatchObject({ code: "capacity_exceeded" });
   expect(http).not.toHaveBeenCalled();
 });
-it("accepts complete traces over 32k bytes without pretending bytes are tokens", async () => {
+it("does not send even oversized historical traces to Jev", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => Response.json(response())),
   );
   const trace = {
     format: "provider_transcript" as const,
-    entries: ["x".repeat(100_000)],
+    entries: ["x".repeat(2_100_000)],
   };
   const result = await invoke(make(), { evidence: { ...evidence, trace } });
-  expect(result.request).toHaveProperty("state.trace", trace);
+  expect(result.request).not.toHaveProperty("state.trace");
+  expect(JSON.stringify(result.request).length).toBeLessThan(10_000);
+});
+it("uses local credential references for redaction without sending them as comparison evidence", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(response())),
+  );
+  const redactionSecrets = vi.fn(async () => ["target-secret"]);
+  const judge = new JevClassifier({
+    freeze: async () => connection,
+    credentials: async () => ({ apiKey: "fixture-secret" }),
+    redactionSecrets,
+  });
+  const result = await invoke(judge, {
+    evidence: {
+      schemaVersion: 2,
+      runId: "local-run",
+      resultId: "local-result",
+      attemptId: "local-attempt",
+      repetition: 1,
+      question: evidence.question,
+      expected: 42,
+      finalAnswer: "target-secret",
+      referenceCriteria: evidence.referenceCriteria,
+    },
+    redactionConnectionIds: ["target-credential-reference"],
+  });
+  expect(redactionSecrets).toHaveBeenCalledWith([
+    "target-credential-reference",
+  ]);
+  const serialized = JSON.stringify(result.request);
+  for (const value of [
+    "target-secret",
+    "target-credential-reference",
+    "local-run",
+    "local-attempt",
+  ])
+    expect(serialized).not.toContain(value);
+  expect(result.request).toHaveProperty("state.expected", 42);
 });
 it("close interrupts and drains HTTP work, retaining checkpoint provenance", async () => {
   let admitted!: () => void;
@@ -205,6 +266,36 @@ it("close interrupts and drains HTTP work, retaining checkpoint provenance", asy
   await entered;
   await judge.close();
   await failure;
+});
+it("uses expanded context only after an explicit token rejection and records the provider attempts", async () => {
+  const requests: RequestInit[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_url: string, options: RequestInit) => {
+      requests.push(options);
+      return requests.length === 1
+        ? Response.json(
+            { error: { code: "max_tokens_exceeded" } },
+            { status: 400 },
+          )
+        : Response.json(response());
+    }),
+  );
+  const result = await invoke(make());
+  expect(requests).toHaveLength(2);
+  expect(
+    new Headers(requests[0]?.headers).has("TypeSafe-Danger-Zone-Long-Context"),
+  ).toBe(false);
+  expect(
+    new Headers(requests[1]?.headers).get("TypeSafe-Danger-Zone-Long-Context"),
+  ).toBe("true");
+  expect(requests[1]?.body).toBe(requests[0]?.body);
+  expect(result.contextWindow).toBe("long");
+  expect(result.attempts).toMatchObject([
+    { status: 400, contextWindow: "standard" },
+    { status: 200, contextWindow: "long" },
+  ]);
+  expect(result.checks.answer.choice).toBe("acceptable");
 });
 it.each(["confidence", "probabilities", "choice", "model"])(
   "rejects invalid %s with raw provenance and reported usage",

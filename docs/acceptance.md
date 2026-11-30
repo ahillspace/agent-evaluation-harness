@@ -28,7 +28,9 @@
 - Comparison reports incompatible evaluation bases.
 - Jev can run independently of, or alongside, the LLM judge without replacing deterministic grading.
 - Published Jev profiles preserve instructions, criteria, model selection, and question-specific overrides when configured.
-- Judge evidence contains the complete recorded attempt trace, with credentials and previous verdicts excluded.
+- Jev requests contain only the question, answer key, grading rules, and submitted answer, with credentials and previous verdicts excluded.
+- Complete attempt traces remain saved locally; historical Jev requests and optional evidence/reference classifications remain readable without modification.
+- Every valid completed Jev response produces a correct or incorrect answer grade; confidence can flag review but does not withhold that grade.
 - Evidence exceeding provider capacity produces an explicit error without silent truncation.
 - Saved-evidence judging creates a separate assessment without another target invocation.
 - Publishing a saved preview makes no provider call and preserves prior assessments.

@@ -10,6 +10,7 @@ import {
   type Question,
   type RunRecord,
   type ExternalTargetConfig,
+  type ConnectionRecord,
 } from "../contracts.js";
 import { deriveAnswerFormat } from "../contracts/answer-format.js";
 import { savedTarget } from "../contracts/targets.js";
@@ -167,9 +168,31 @@ export function replaceExpectedAnswer(
     ...(derivedFormat ? { answerFormat: undefined } : {}),
   };
 }
+export function toggleJev(
+  draft: SetupDraft,
+  enabled: boolean,
+  connections: ConnectionRecord[],
+): SetupDraft {
+  const usable = connections.filter(
+    (connection) =>
+      connection.provider === "typesafe" && connection.hasCredentials,
+  );
+  return {
+    ...draft,
+    jevEnabled: enabled,
+    jevSelection:
+      enabled && !draft.jevSelection.connectionId && usable.length === 1
+        ? { ...draft.jevSelection, connectionId: usable[0]!.id }
+        : draft.jevSelection,
+  };
+}
 export function createLaunch(draft: SetupDraft): LaunchInput {
   if (draft.questionSelection === "selected" && !draft.questionIds.length)
     throw new Error("Select at least one question before starting a run.");
+  if (draft.jevEnabled && !draft.jevSelection.connectionId.trim())
+    throw new Error(
+      "Choose a Jev connection in Evaluation before starting a run.",
+    );
   const settings =
     draft.targetKind === "external"
       ? {}

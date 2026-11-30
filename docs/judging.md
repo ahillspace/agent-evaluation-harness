@@ -9,13 +9,9 @@ Enabling a judge does not replace the deterministic score or change the referenc
 
 Add a TypeSafe connection in Settings and save its API key in the encrypted local credential store.
 Select Jev in Run setup and choose a published judging profile for the question bank.
-Each profile defines editable instructions and criteria for three decisions:
-
-| Decision           | Outcomes                                                    |
-| ------------------ | ----------------------------------------------------------- |
-| Answer correctness | Acceptable, incorrect, or insufficient evidence.            |
-| Evidence support   | Supported, contradicted, or insufficient evidence.          |
-| Reference quality  | Consistent, suspected reference issue, or cannot determine. |
+Each profile defines editable instructions and criteria for comparing the submitted answer with the answer key.
+Each completed comparison returns acceptable or incorrect, producing a correct or incorrect answer grade.
+The grading rules define permitted equivalents, numeric tolerances, ordering, duplicate rows, and answer representation.
 
 A run freezes its selected profile and public connection configuration.
 Publishing a different profile affects future selections and does not rewrite saved runs.
@@ -24,17 +20,20 @@ The initial integration uses `jev-1.13.0`.
 
 ## Understand the evidence
 
-Jev receives the original question, reference answer, acceptance criteria, submitted answer, relevant agent configuration, and the complete recorded trace for that attempt.
-The evidence builder reads canonical stored records rather than abbreviated observation previews.
+Jev receives only the original question, reference answer, grading rules, and submitted answer.
+The evidence builder verifies the sealed attempt before extracting the comparison input.
+Tool calls, provider transcripts, the target's system prompt, and its final prose are not sent to Jev.
 Prior judge verdicts and deterministic pass or fail labels are excluded from the decision input.
 Credentials are excluded from the payload and its saved provenance.
 
-Complete recorded evidence includes messages and tool activity exposed by the target provider.
-It cannot include hidden reasoning or output that the provider never returned.
-Earlier interrupted attempts are separate evidence and do not become part of a successful retry's trace.
+The Run retains its complete recorded messages and tool activity for inspection.
+Historical Jev assessments retain their original requests and classifications, including evidence-support and reference-quality checks that were previously requested.
+New assessments request only answer correctness, without inventing results for those historical checks.
 
 The published TypeSafe limit is 32,000 tokens for the state plus the longest question and 64,000 tokens for the whole request.
-Oversized evidence produces a capacity error instead of a truncated request.
+An explicit provider token-limit rejection receives one retry of the same comparison with larger context enabled.
+If that retry still exceeds capacity, the assessment records a capacity error instead of truncating the comparison or inventing a grade.
+The saved request history retains both attempts; an ambiguous transport failure does not trigger this retry.
 Selecting another judge preserves the original evidence.
 The adapter also applies a separate 2 MiB request limit to bound local memory use.
 This byte limit does not estimate the provider's token count.
@@ -44,12 +43,14 @@ This byte limit does not estimate the provider's token count.
 Jev returns predefined labels, probabilities, and confidence.
 It does not generate a written explanation.
 The interface displays the classifications and the instructions that produced them without inventing explanatory prose.
-A configured confidence threshold can mark a result as needing review.
+A configured confidence threshold can mark a result as needing review without withholding its grade.
 Confidence is a summary of the probability distribution, not a guarantee of correctness.
 
-A suspected reference issue flags the question for review.
-It does not automatically pass the target or edit the answer bank.
-Provider errors, capacity errors, and uncertain judgments remain distinct from incorrect answers.
+Low answer confidence adds a review warning while the returned acceptable or incorrect classification still counts toward accuracy and coverage.
+Historical insufficient-evidence classifications remain unjudged; new requests offer only the two answer grades.
+The reference is the answer key for this comparison; reviewing or correcting that key is a separate bank-authoring action.
+Historical evidence-support and reference-quality warnings remain visible with their saved classifications.
+Provider and capacity errors remain distinct from incorrect answers.
 
 ## Judge saved answers
 
@@ -63,7 +64,7 @@ Closing a dialog or browser does not cancel work already admitted by the engine.
 The engine records progress and saves each judgment before continuing.
 If the engine stops, restart marks the unfinished pass interrupted without silently repeating provider calls.
 Retry creates a new pass, carries completed judgments forward, and retries only failed or unfinished judgments with saved answers.
-Failed target executions need an execution retry, and a completed judge abstention remains an abstention.
+Failed target executions need an execution retry, and a completed historical judge abstention remains an abstention.
 
 Human review starts from any saved pass and saves a named derived pass.
 Untouched judgments carry forward, and edits retain the reviewer, note, previous judgment, and review time.
@@ -102,8 +103,9 @@ The target harness has no access to the judge's reference answer or credentials.
 
 ## Verification priorities
 
-Use recorded fixtures to check rounding, tied rankings, incorrect reference answers, missing evidence, contradictory tool results, and instructions embedded in traces.
-Exercise malformed responses, authentication errors, rate limits, oversized traces, timeout, and cancellation.
+Use recorded fixtures to check rounding, tied rankings, duplicate rows, answer representation, ambiguous comparisons, and instructions embedded in compared values.
+Exercise malformed responses, authentication errors, rate limits, oversized answers or references, timeout, and cancellation.
+Verify that tool-call and system-prompt sentinels never reach the Jev request and that historical three-check assessments remain readable.
 Verify that reopening and exporting saved passes makes no provider call and that reassessment makes no target call.
 Include judge usage in research spending checks.
 Never use Astra models for test or validation runs.

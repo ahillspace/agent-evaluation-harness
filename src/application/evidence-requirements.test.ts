@@ -1,9 +1,5 @@
 import { expect, it } from "vitest";
-import {
-  evaluatorSettingsSchema,
-  judgeSchema,
-  type FrozenJevJudge,
-} from "../contracts.js";
+import { evaluatorSettingsSchema, judgeSchema } from "../contracts.js";
 import { validateTargetEvidence } from "./evidence-requirements.js";
 
 it("rejects unsupported effective per-question checks before admission", () => {
@@ -48,18 +44,4 @@ it("rejects free-form optional judging without an answer evidence declaration", 
       judge: { ...judge, evidenceRequirement: "answer" },
     }),
   ).not.toThrow();
-});
-it("rejects incompatible Jev profile evidence", () => {
-  const jevJudge = {
-    profile: { settings: { evidenceRequirement: "internal-activity" } },
-  } as FrozenJevJudge;
-  expect(() =>
-    validateTargetEvidence({
-      observation: "answer-only",
-      questionIds: ["q"],
-      evaluator: evaluatorSettingsSchema.parse({}),
-      judge: judgeSchema.parse({}),
-      jevJudge,
-    }),
-  ).toThrow(/Jev/);
 });

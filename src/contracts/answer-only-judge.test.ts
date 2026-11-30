@@ -1,14 +1,13 @@
 import { expect, it } from "vitest";
 import { answerOnlyJevSettings } from "./answer-only-judge.js";
 
-it("creates answer-focused judge defaults with no claim to internal trace access", () => {
+it("compares submitted answers against the answer key under the grading rules", () => {
   const settings = answerOnlyJevSettings();
   expect(settings.evidenceRequirement).toBe("answer");
-  expect(settings.checks.evidence.instructions).toContain("returned answer");
-  expect(settings.checks.evidence.criteria.supported).not.toContain(
-    "tool results",
-  );
-  expect(settings.instructions).toContain(
-    "Internal agent actions are unavailable",
-  );
+  expect(settings.instructions).toContain("answer key");
+  expect(settings.instructions).toContain("grading rules");
+  expect(settings.checks.answer.instructions).toContain("answer key");
+  expect(settings.checks.answer.criteria.acceptable).toContain("equivalent");
+  expect(settings.checks.answer.criteria.incorrect).toContain("mismatch");
+  expect(settings.instructions).not.toContain("questionable references");
 });

@@ -6,7 +6,7 @@ import { helperCommand } from "./harness.js";
 import { createProcessSupervisor } from "./platform.js";
 import type { AnswerFormat, Json } from "../contracts.js";
 
-it.skipIf(!["win32", "darwin"].includes(process.platform)).each([
+it.skipIf(!["win32", "darwin", "linux"].includes(process.platform)).each([
   {
     name: "positive decimal exponent",
     format: { type: "scalar", valueType: "decimal", nullable: false },
@@ -105,7 +105,7 @@ it.skipIf(!["win32", "darwin"].includes(process.platform)).each([
   },
 );
 
-it.skipIf(!["win32", "darwin"].includes(process.platform))(
+it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
   "serves a real typed answer MCP protocol in an isolated working directory",
   async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "aeh-answer-test-"));
@@ -167,7 +167,7 @@ it.skipIf(!["win32", "darwin"].includes(process.platform))(
     }
   },
 );
-it.skipIf(!["win32", "darwin"].includes(process.platform))(
+it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
   "advertises the public row schema and permits correction before recording one answer",
   async () => {
     const directory = await mkdtemp(

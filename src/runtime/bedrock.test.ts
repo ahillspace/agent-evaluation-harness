@@ -74,7 +74,7 @@ it("retains trusted rejection status, refuses redirects, and bounds nonstream bo
   }
 });
 
-it.skipIf(!["win32", "darwin"].includes(process.platform))(
+it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
   "runs nonstream Converse through the real answer MCP bridge and resumes saved research",
   async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "aeh-converse-"));

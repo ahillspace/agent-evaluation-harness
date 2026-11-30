@@ -13,6 +13,7 @@ async function fixture(
   const requests: Array<{
     url: string;
     authorization?: string;
+    longContext?: string;
     body: unknown;
   }> = [];
   const server = createServer(async (request, response) => {
@@ -21,6 +22,8 @@ async function fixture(
     requests.push({
       url: request.url!,
       authorization: request.headers.authorization,
+      longContext: request.headers["typesafe-danger-zone-long-context"] as
+        string | undefined,
       body: body ? JSON.parse(body) : null,
     });
     reply(response, ++calls);
@@ -166,6 +169,77 @@ it("bounds response streams and honors cancellation and a shared retry deadline"
     invoke(waiting.endpoint, { signal: controller.signal }),
   ).rejects.toMatchObject({ code: "interrupted" });
   expect(waiting.requests).toHaveLength(1);
+});
+it("retries an explicit token rejection once with expanded context and preserves the exact comparison", async () => {
+  const server = await fixture((response, call) =>
+    response
+      .writeHead(call === 1 ? 400 : 200)
+      .end(
+        JSON.stringify(
+          call === 1
+            ? { error: { code: "max_tokens_exceeded" } }
+            : { usage: { input_tokens: 40000, output_tokens: 2 } },
+        ),
+      ),
+  );
+  const result = await invoke(server.endpoint, { retryWithLongContext: true });
+  expect(server.requests).toHaveLength(2);
+  expect(server.requests[0]?.longContext).toBeUndefined();
+  expect(server.requests[1]?.longContext).toBe("true");
+  expect(server.requests[1]?.body).toEqual(server.requests[0]?.body);
+  expect(result.attempts.map((a) => [a.status, a.contextWindow])).toEqual([
+    [400, "standard"],
+    [200, "long"],
+  ]);
+  expect(result.contextWindow).toBe("long");
+  expect(result.usage).toEqual({ inputTokens: 40000, outputTokens: 2 });
+});
+it("bounds expanded-context rejection and never upgrades ambiguous provider failures", async () => {
+  const rejected = await fixture((response) =>
+    response
+      .writeHead(400)
+      .end(JSON.stringify({ error: { code: "max_tokens_exceeded" } })),
+  );
+  await expect(
+    invoke(rejected.endpoint, { retryWithLongContext: true }),
+  ).rejects.toMatchObject({
+    code: "token_limit_exceeded",
+    contextWindow: "long",
+  });
+  expect(rejected.requests).toHaveLength(2);
+  const ambiguous = await fixture((response) =>
+    response.writeHead(500).end("{}"),
+  );
+  await expect(
+    invoke(ambiguous.endpoint, { retryWithLongContext: true }),
+  ).rejects.toMatchObject({ code: "provider_failure" });
+  expect(ambiguous.requests).toHaveLength(1);
+  expect(ambiguous.requests[0]?.longContext).toBeUndefined();
+});
+it("shares bounded overload retries across standard and expanded context", async () => {
+  const server = await fixture((response, call) => {
+    const status = call === 1 || call === 3 ? 429 : call === 2 ? 400 : 200;
+    response
+      .writeHead(status, { "retry-after": "0" })
+      .end(
+        JSON.stringify(
+          status === 400
+            ? { error: { code: "max_tokens_exceeded" } }
+            : status === 200
+              ? { usage: { input_tokens: 40000, output_tokens: 2 } }
+              : {},
+        ),
+      );
+  });
+  const result = await invoke(server.endpoint, { retryWithLongContext: true });
+  expect(server.requests).toHaveLength(4);
+  expect(server.requests.map((r) => r.longContext)).toEqual([
+    undefined,
+    undefined,
+    "true",
+    "true",
+  ]);
+  expect(result.usage).toEqual({ inputTokens: 40000, outputTokens: 2 });
 });
 it("does not follow redirects carrying credentials", async () => {
   const server = await fixture((response) =>

@@ -227,7 +227,7 @@ describe("Jev browser and agent operations", () => {
     expect(JSON.stringify(exported)).not.toContain("typesafe-fixture");
   });
 
-  it("previews complete saved events and publishes through CLI without more inference", async () => {
+  it("compares saved answers without event history and publishes through CLI without more inference", async () => {
     const app = await fixture(5_005);
     const launched = await app.post("runs.launch", {
       bankRevisionId: app.bank.id,
@@ -247,11 +247,22 @@ describe("Jev browser and agent operations", () => {
     expect(preview.published).toBe(false);
     expect(preview.request).toBeDefined();
     expect(preview.response).toBeDefined();
-    expect(preview.evidence.trace.format).toBe("recorded_events");
-    const serialized = JSON.stringify(preview.evidence.trace.entries);
-    expect(serialized).toContain("Fixture event 0");
-    expect(serialized).toContain("Fixture event 5004");
+    expect(preview.evidence.schemaVersion).toBe(2);
+    expect(preview.evidence).not.toHaveProperty("trace");
+    expect(preview.evidence).not.toHaveProperty("publicTarget");
+    expect(preview.evidence).not.toHaveProperty("finalText");
+    const serialized = JSON.stringify(preview.evidence);
+    expect(serialized).not.toContain("Fixture event");
     expect(serialized).not.toContain("evaluation.completed");
+    const recordedEvents = await app.post("runs.attempt-events", {
+      runId: run.run.id,
+      attemptId,
+    });
+    expect(
+      recordedEvents.events.some(
+        (event) => event.message === "Fixture event 0",
+      ),
+    ).toBe(true);
     const repeated = await app.cli("jev.preview", input);
     expect(repeated.id).toBe(preview.id);
     await app.post("jev.profiles.publish", {

@@ -41,7 +41,8 @@ The built-in Bedrock Converse harness uses a saved Bedrock connection without an
 
 Windows supports native credential storage and provider process management.
 macOS implementations are present, but native Mac acceptance remains pending.
-Linux supports core tests; live managed-provider execution is not enabled.
+Linux supports managed local providers through POSIX process supervision and Secret Service credential storage.
+See [Linux setup](docs/linux-support.md) for prerequisites and validation limits.
 See [platform support and remaining checks](docs/macos-support.md).
 
 ## Run your first evaluation
@@ -109,7 +110,7 @@ Provider and external-agent requests still leave your machine according to your 
 Treat saved traces and exports as potentially sensitive business data.
 
 Store credentials in **Settings**, rather than prompts or advanced JSON.
-Connection secrets use Windows DPAPI or macOS Keychain through a separate machine-local store.
+Connection secrets use Windows DPAPI, macOS Keychain, or Linux Secret Service through a separate machine-local store.
 Moving a workspace preserves its evidence but requires entering credentials again.
 Provider subscription sign-in also belongs to each machine.
 Configuration exports use credential placeholders and omit the question bank and expected answers.

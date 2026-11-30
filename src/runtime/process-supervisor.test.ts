@@ -29,7 +29,7 @@ afterEach(async () => {
   );
 });
 
-it.skipIf(["win32", "darwin"].includes(process.platform))(
+it.skipIf(["win32", "darwin", "linux"].includes(process.platform))(
   "rejects unsupported platforms before admitting provider work",
   async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "aeh-platform-test-"));
@@ -37,7 +37,7 @@ it.skipIf(["win32", "darwin"].includes(process.platform))(
     const supervisor = createProcessSupervisor({ stateDirectory: directory });
     supervisors.push(supervisor);
     await expect(supervisor.recover()).rejects.toThrow(
-      "Live runtime execution supports Windows and macOS.",
+      "Live runtime execution supports Windows, macOS, and Linux.",
     );
     await expect(
       supervisor.run({
@@ -50,7 +50,7 @@ it.skipIf(["win32", "darwin"].includes(process.platform))(
   },
 );
 
-describe.skipIf(!["win32", "darwin"].includes(process.platform))(
+describe.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
   "process ownership",
   () => {
     it("waits for admitted calls that have not spawned before close completes", async () => {

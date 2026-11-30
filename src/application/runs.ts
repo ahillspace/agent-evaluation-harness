@@ -199,7 +199,6 @@ export class RunService {
       questionIds: questions.map((question) => question.id),
       evaluator: evaluator.settings,
       judge,
-      jevJudge,
     });
     if (resolvedTarget.target.kind === "external")
       await this.runtime.externalTargets.retain(resolvedTarget.target);

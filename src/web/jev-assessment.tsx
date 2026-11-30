@@ -46,6 +46,11 @@ export function JevAssessment({
         {assessment.published ? "Saved assessment" : "Preview"}
         {assessment.model ? ` · ${assessment.model}` : ""}
       </p>
+      {assessment.contextWindow === "long" && (
+        <p className="subtle">
+          Expanded context used for this answer comparison.
+        </p>
+      )}
       <p className="subtle">
         {assessment.kind === "original"
           ? "Run-time assessment"
@@ -66,6 +71,7 @@ export function JevAssessment({
       {assessment.checks &&
         (Object.keys(labels) as Array<keyof typeof labels>).map((key) => {
           const result = assessment.checks![key];
+          if (!result) return null;
           return (
             <section className="jev-check" key={key}>
               <h4>{labels[key]}</h4>

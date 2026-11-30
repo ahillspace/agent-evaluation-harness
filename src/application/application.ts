@@ -249,6 +249,8 @@ export async function createApplication(options: {
           commandSchemas[command].parse(input),
           shutdownController.signal,
         );
+      case "runs.reproject-jev":
+        return passes.reprojectJev(commandSchemas[command].parse(input));
       case "runs.review-assessment":
         return passes.review(commandSchemas[command].parse(input));
       case "banks.findings":

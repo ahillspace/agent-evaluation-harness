@@ -8,16 +8,18 @@ import {
   decryptWindowsCredential,
 } from "./secrets/windows.js";
 import { createMacSecretStore } from "./secrets/keychain.js";
+import { createLinuxSecretStore } from "./secrets/linux.js";
 import { migrateConnections } from "./connection-migration.js";
 
 function unsupported(): never {
-  throw new Error("Live runtime execution supports Windows and macOS.");
+  throw new Error("Live runtime execution supports Windows, macOS, and Linux.");
 }
 function processDriver(directory: string): ProcessDriver {
   switch (process.platform) {
     case "win32":
       return new WindowsProcessDriver(directory);
     case "darwin":
+    case "linux":
       return new PosixProcessDriver(directory);
     default:
       return {
@@ -55,6 +57,9 @@ export function createPlatformServices(options: {
       break;
     case "darwin":
       secrets = createMacSecretStore(options.stateDirectory);
+      break;
+    case "linux":
+      secrets = createLinuxSecretStore(options.stateDirectory);
       break;
     default:
       secrets = {

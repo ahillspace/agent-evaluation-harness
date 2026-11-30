@@ -201,12 +201,14 @@ Apply the existing evidence redaction policy before sealing; reject known creden
 All response and error content is untrusted text in the UI.
 
 Save external evidence with an explicit `answer-only` observation level.
-LLM and Jev judges remain optional and receive the question, reference, and all available saved answer evidence.
-Their instructions state that internal steps are unavailable; missing steps cannot establish that the target omitted a required action.
-Criteria requiring internal execution evidence must abstain or be marked unsupported before launch.
+LLM and Jev judges remain optional.
+Jev receives only the question, reference answer, grading rules, and submitted answer for both managed and external targets.
+The LLM judge's instructions state that internal steps are unavailable; missing steps cannot establish that the target omitted a required action.
+LLM criteria requiring internal execution evidence must abstain or be marked unsupported before launch.
 Deterministic tool or trace checks are incompatible with answer-only targets and must not silently become false failures.
 Existing answer-only deterministic checks continue to work unchanged.
-Declare evidence requirements on evaluator and judge-profile revisions: answer evidence, internal activity, or unspecified.
+Declare evidence requirements on evaluator and LLM judge revisions: answer evidence, internal activity, or unspecified.
+New Jev profiles use answer evidence.
 Built-in answer comparisons declare answer evidence; custom code and free-form judge criteria default to unspecified until their author declares requirements.
 Do not infer those requirements by inspecting arbitrary code or natural-language instructions.
 External launch rejects unspecified or incompatible required deterministic evaluators with instructions to publish a compatible revision.
@@ -291,7 +293,8 @@ Local provider work still uses the shared ProcessSupervisor for native process o
 Keep secret availability and target adapter readiness independent of installed Codex/OpenCode discovery.
 An external-only evaluation must not need a local model executable, model login, or unused local process-helper compilation.
 Selecting local judging still requires that judge's own runtime readiness.
-Native platform support remains Windows and macOS; this feature does not implicitly add Linux product support.
+The HTTP adapter does not select native platforms.
+Linux managed runtime support was added separately; see [Linux setup](linux-support.md).
 
 Use named external target records as editable catalog configuration, not an additional execution hierarchy.
 Freeze their resolved settings directly into Runs and blueprints.

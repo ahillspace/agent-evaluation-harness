@@ -13,6 +13,7 @@ import {
   type RunRecord,
   type RunView,
   type RunObservation,
+  type JevAssessmentRecord,
 } from "../contracts.js";
 import { Database } from "../storage/database.js";
 import { AppError, errorMessage } from "../domain/errors.js";
@@ -20,6 +21,7 @@ import { digest, id, now } from "../domain/identity.js";
 import { EvaluationService } from "./evaluations.js";
 import { evidenceSupports } from "../domain/evidence-requirements.js";
 import { JevService } from "./jev.js";
+import { jevAnswerVerdict } from "../domain/jev-answer.js";
 
 function passRates(coverage: AssessmentPass["coverage"]) {
   const accuracy = coverage.judged ? coverage.correct / coverage.judged : null;
@@ -360,29 +362,34 @@ export class AssessmentPassService {
   private jevJudgment(
     j: PassJudgment,
     record: Pick<
-      ReturnType<Database["jevSummaries"]>[number],
-      "id" | "status" | "checks" | "error" | "usage" | "reviewRequired"
+      JevAssessmentRecord,
+      "id" | "status" | "checks" | "error" | "usage" | "criteria"
     >,
   ): PassJudgment {
+    const verdict = jevAnswerVerdict(record);
     return {
       ...j,
       jevAssessmentId: record.id,
       status:
         record.status === "error"
           ? "error"
-          : record.status === "pending"
-            ? "unjudged"
-            : record.reviewRequired
-              ? "unjudged"
-              : record.checks?.answer.choice === "acceptable"
-                ? "correct"
-                : record.checks?.answer.choice === "incorrect"
-                  ? "incorrect"
-                  : "unjudged",
+          : verdict === true
+            ? "correct"
+            : verdict === false
+              ? "incorrect"
+              : "unjudged",
       explanation:
         record.error?.message ??
         (record.checks
-          ? `Answer: ${record.checks.answer.choice}; evidence: ${record.checks.evidence.choice}; reference: ${record.checks.reference.choice}.`
+          ? [
+              `Answer: ${record.checks.answer.choice}.`,
+              ...(record.checks.evidence
+                ? [`Evidence: ${record.checks.evidence.choice}.`]
+                : []),
+              ...(record.checks.reference
+                ? [`Reference: ${record.checks.reference.choice}.`]
+                : []),
+            ].join(" ")
           : "No classification returned."),
       ...(record.usage ? { usage: record.usage } : {}),
     };
@@ -440,6 +447,69 @@ export class AssessmentPassService {
         finishedAt: now(),
       }),
     );
+  }
+  reprojectJev(input: {
+    runId: string;
+    passId: string;
+    name: string;
+  }): AssessmentPass {
+    return this.db.transaction(() => {
+      const source =
+        this.db.get("assessmentPass", input.passId) ??
+        this.list(input.runId, true).find((pass) => pass.id === input.passId);
+      if (!source || source.runId !== input.runId)
+        throw new AppError(
+          "not_found",
+          "This assessment does not belong to the run.",
+        );
+      if (source.source !== "jev" || source.judgments.some((j) => j.review))
+        throw new AppError(
+          "invalid_input",
+          "Only an unreviewed Jev assessment can be reprojected.",
+        );
+      if (source.status !== "completed")
+        throw new AppError(
+          "invalid_input",
+          "Wait for a completed Jev assessment before reprojecting it.",
+        );
+      const passId = `pass_reproject_${digest({
+        parentPassId: source.id,
+        name: input.name,
+        policyVersion: 2,
+      }).slice(0, 24)}`;
+      const existing = this.db.get("assessmentPass", passId);
+      if (existing) return existing;
+      const judgments = source.judgments.map((judgment) => {
+        if (!judgment.jevAssessmentId) return judgment;
+        const record = this.db.get("jevAssessment", judgment.jevAssessmentId);
+        if (
+          !record ||
+          record.runId !== input.runId ||
+          record.resultId !== judgment.resultId ||
+          record.attemptId !== judgment.attemptId
+        )
+          throw new AppError(
+            "evidence_integrity",
+            "A saved Jev classification is missing or does not match its question attempt.",
+          );
+        if (judgment.status === "excluded") return judgment;
+        const { request: _request, response: _response, ...saved } = judgment;
+        return this.jevJudgment(saved, record);
+      });
+      const timestamp = now();
+      return this.db.insert(
+        "assessmentPass",
+        measurePass({
+          ...source,
+          id: passId,
+          parentPassId: source.id,
+          name: input.name,
+          createdAt: timestamp,
+          finishedAt: timestamp,
+          judgments,
+        }),
+      );
+    });
   }
   select(runId: string, passId: string): { selectedAssessmentPassId: string } {
     const saved = this.db.get("assessmentPass", passId);
@@ -658,7 +728,7 @@ export class AssessmentPassService {
             },
           );
           next = this.jevJudgment(judgment, record);
-          if (record.checks?.reference.choice === "suspected_issue") {
+          if (record.checks?.reference?.choice === "suspected_issue") {
             const findingId = `finding_${digest({ runId: run.id, questionId: result.questionId, kind: "reference" }).slice(0, 24)}`;
             if (!this.db.get("bankFinding", findingId))
               this.db.insert("bankFinding", {

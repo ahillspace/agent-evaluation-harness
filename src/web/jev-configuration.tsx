@@ -84,9 +84,11 @@ export function JevConfiguration({
         </select>
       </Field>
       <p className="subtle">
-        Three independent classifications assess the answer, supporting
-        evidence, and reference consistency. Results remain separate from
-        deterministic grading and the LLM judge.
+        Jev compares the submitted answer with the answer key and grading rules.
+        Every completed comparison is graded correct or incorrect; confidence
+        can add a review warning. Tool calls, transcripts, and agent
+        instructions are not sent. Results remain separate from deterministic
+        grading and the LLM judge.
       </p>
       <button
         className="button secondary"

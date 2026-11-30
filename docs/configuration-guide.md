@@ -133,8 +133,10 @@ Publishing creates an immutable evaluator revision; activation chooses the defau
 Select a corrected bank revision when the reference itself changes.
 
 LLM judges return an independent verdict and can abstain when the evidence is insufficient.
-Jev adds answer, evidence, and reference-quality classifications with recorded confidence information.
-Configure their accounts, instructions, and evidence requirements independently from the target agent.
+Jev compares the submitted answer with the answer key and grading rules, with recorded confidence information.
+Every valid completed Jev response produces a correct or incorrect grade; low confidence adds a review warning without withholding the grade.
+Its request excludes tool calls, transcripts, and target-agent instructions.
+Configure judge accounts and instructions independently from the target agent; the LLM judge also supports explicit evidence requirements.
 These operations can incur provider usage.
 See [independent judges](judging.md) for profile configuration and saved evidence.
 

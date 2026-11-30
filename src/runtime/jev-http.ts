@@ -9,6 +9,7 @@ export interface HttpAttempt {
   status: number;
   response: Json;
   requestId?: string;
+  contextWindow?: "standard" | "long";
 }
 export class JevFailure extends Error {
   request?: Json;
@@ -17,6 +18,7 @@ export class JevFailure extends Error {
   usage?: TargetOutput["usage"];
   httpStatus?: number;
   attempts?: HttpAttempt[];
+  contextWindow?: "standard" | "long";
   constructor(
     public readonly code: string,
     message: string,
@@ -99,6 +101,26 @@ function retryDelay(header: string | null, attempt: number): number {
   }
   return 250 * 2 ** attempt;
 }
+function tokenLimitResponse(status: number, response: Json): boolean {
+  if (![400, 413, 422].includes(status)) return false;
+  const body =
+    response && typeof response === "object" && !Array.isArray(response)
+      ? response
+      : {};
+  return [body.error, body.detail, body].some(
+    (value) =>
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      [value.code, value.error_type, value.type].some((code) =>
+        [
+          "max_tokens_exceeded",
+          "context_length_exceeded",
+          "token_limit_exceeded",
+        ].includes(String(code)),
+      ),
+  );
+}
 
 /** Retries only explicit admission rejections; ambiguous failures may already be billable. */
 export async function jevHttp(input: {
@@ -110,6 +132,7 @@ export async function jevHttp(input: {
   maxResponseBytes?: number;
   secrets?: string[];
   onRequest?: (request: Json) => void;
+  retryWithLongContext?: boolean;
 }) {
   const secrets = [input.apiKey, ...(input.secrets ?? [])];
   const request =
@@ -121,13 +144,15 @@ export async function jevHttp(input: {
   let requestId: string | undefined;
   let status: number | undefined;
   let unresolvedUsage = false;
+  let contextWindow: "standard" | "long" = "standard";
+  let overloadRetries = 0;
   try {
     return await withInvocationDeadline(
       input.timeoutMs,
       input.signal,
       async (signal) => {
         if (request !== undefined) input.onRequest?.(request);
-        for (let attempt = 0; attempt < 3; attempt++) {
+        for (let attempt = 0; attempt < 4; attempt++) {
           signal.throwIfAborted();
           unresolvedUsage = true;
           lastResponse = undefined;
@@ -142,6 +167,9 @@ export async function jevHttp(input: {
                 ...(request === undefined
                   ? {}
                   : { "content-type": "application/json" }),
+                ...(contextWindow === "long"
+                  ? { "TypeSafe-Danger-Zone-Long-Context": "true" }
+                  : {}),
               },
               body: request === undefined ? undefined : JSON.stringify(request),
               signal,
@@ -174,42 +202,37 @@ export async function jevHttp(input: {
             status,
             response: lastResponse!,
             ...(requestId ? { requestId } : {}),
+            contextWindow,
           });
+          const tokenLimit = tokenLimitResponse(status, lastResponse!);
           // Explicit rate/overload rejections have not admitted model work.
           // Every accepted or ambiguous request needs reported usage before totals are known.
           unresolvedUsage =
             reportedUsage(lastResponse!) === undefined &&
             status !== 429 &&
-            status !== 529;
-          if ((status === 429 || status === 529) && attempt < 2) {
+            status !== 529 &&
+            !tokenLimit;
+          if (
+            tokenLimit &&
+            input.retryWithLongContext &&
+            contextWindow === "standard" &&
+            request !== undefined
+          ) {
+            contextWindow = "long";
+            continue;
+          }
+          if ((status === 429 || status === 529) && overloadRetries < 2) {
             await delay(
-              retryDelay(response.headers.get("retry-after"), attempt),
+              retryDelay(
+                response.headers.get("retry-after"),
+                overloadRetries++,
+              ),
               undefined,
               { signal },
             );
             continue;
           }
           if (!response.ok) {
-            const body =
-              lastResponse &&
-              typeof lastResponse === "object" &&
-              !Array.isArray(lastResponse)
-                ? lastResponse
-                : {};
-            const structuredCodes = [body.error, body.detail, body].flatMap(
-              (value) =>
-                value && typeof value === "object" && !Array.isArray(value)
-                  ? [value.code, value.error_type, value.type]
-                  : [],
-            );
-            const tokenLimit =
-              [400, 413, 422].includes(status) &&
-              structuredCodes.some(
-                (value) =>
-                  value === "max_tokens_exceeded" ||
-                  value === "context_length_exceeded" ||
-                  value === "token_limit_exceeded",
-              );
             const code = tokenLimit
               ? "token_limit_exceeded"
               : status === 422
@@ -237,6 +260,7 @@ export async function jevHttp(input: {
             response: lastResponse!,
             requestId,
             attempts,
+            contextWindow,
             usage: unresolvedUsage ? undefined : totalUsage(attempts),
           };
         }
@@ -267,6 +291,7 @@ export async function jevHttp(input: {
       requestId,
       httpStatus: status,
       attempts,
+      contextWindow,
       usage: unresolvedUsage ? undefined : totalUsage(attempts),
     });
     throw failure;

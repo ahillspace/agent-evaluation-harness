@@ -96,13 +96,22 @@ The application judging service owns bank profile publication, frozen selection,
 The runtime classifier port resolves TypeSafe credentials and performs the bounded HTTP request.
 Classification does not require a target harness process.
 The existing LLM judge and Jev can operate independently or together, with separate assessments and spending records.
+Jev answer verdicts use the completed binary answer classification.
+The effective confidence threshold flags review without suppressing a correct or incorrect grade.
+Evidence and reference review warnings remain visible independently and do not suppress a confident answer verdict.
+Research selection uses the same answer-verdict rule.
+`runs.reproject-jev` creates a new parent-linked assessment from recorded Jev classifications without invoking either provider or rewriting the source pass.
 
-The evidence builder reads a sealed attempt and verifies its hash.
-It uses the recorded provider transcript when available and otherwise drains all pages of the scoped event history.
-It excludes previous assessments and combines reference answers with the effective deterministic acceptance settings.
+The comparison builder reads a sealed attempt and verifies its hash.
+New Jev assessments store version 2 answer-comparison evidence with the public question, reference answer, submitted answer, and effective deterministic acceptance settings.
+The provider receives only those four comparison fields and one answer classification question.
+Tool calls, transcripts, agent instructions, final prose, previous assessments, and calibration examples stay outside the Jev request.
+Original target evidence remains available in the Run, and historical version 1 Jev records remain readable without rewriting them.
 Jev profile overrides inherit bank criteria unless an override explicitly replaces a field.
 
 The request is checkpointed before HTTP admission.
+An explicit provider token-limit rejection retries the identical comparison once with expanded context; ambiguous failures are not replayed.
+Each HTTP attempt records its context window, and overload retries share a bounded deadline and retry budget.
 Completed or failed assessments preserve their evidence and provider provenance; publication only changes their published state.
 Preview publication performs no additional inference.
 Startup marks unresolved judging requests explicitly instead of silently retrying potentially billable work.
@@ -126,16 +135,16 @@ Research evidence retrieval exposes safe classification summaries without reveal
 ## Runtime infrastructure
 
 `runtime/platform.ts` selects process and secret-store implementations at composition time.
-Windows and macOS use the same connection, provider, and invocation workflows.
+Windows, macOS, and Linux use the same connection, provider, and invocation workflows.
 Provider adapters do not choose an operating system or import concrete platform implementations.
 
 `ProcessSupervisor` owns shared invocation scheduling, output bounds, deadlines, cancellation, and shutdown.
 Process drivers own native launch, durable scope identity, cleanup, and startup recovery.
-Windows Job Objects enforce hard descendant limits; macOS managed process groups support cooperative providers without claiming equivalent containment.
+Windows Job Objects enforce hard descendant limits; macOS and Linux managed process groups support cooperative providers without claiming equivalent containment.
 Executable resolution owns platform launcher mechanics separately from process coordination.
 
 Connection services coordinate credential validation and replacement through `SecretStore`.
-Secret infrastructure owns DPAPI or Keychain access and local workspace ownership without depending on process supervision.
+Secret infrastructure owns DPAPI, Keychain, or Secret Service access and local workspace ownership without depending on process supervision.
 Versioned connection persistence records opaque references and recoverable cleanup intents.
 Legacy ciphertext conversion is isolated from ordinary connection operations.
 

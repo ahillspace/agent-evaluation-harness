@@ -556,7 +556,7 @@ export interface FrozenJevJudge {
   model: string;
   profile: JevProfileRevision;
 }
-export interface JudgeEvidence {
+export interface LegacyJudgeEvidence {
   referenceCriteria: Json;
   schemaVersion: 1;
   runId: string;
@@ -578,12 +578,27 @@ export interface JudgeEvidence {
     entries: Json;
   };
 }
+export interface JevAnswerEvidence extends Pick<
+  LegacyJudgeEvidence,
+  | "runId"
+  | "resultId"
+  | "attemptId"
+  | "repetition"
+  | "question"
+  | "expected"
+  | "finalAnswer"
+  | "referenceCriteria"
+> {
+  schemaVersion: 2;
+}
+export type JudgeEvidence = LegacyJudgeEvidence | JevAnswerEvidence;
 export interface JevChoiceResult {
   choice: string;
   probabilities: Record<string, number>;
   confidence: number;
 }
 export interface JevProviderResult {
+  contextWindow?: "standard" | "long";
   pricing?: {
     model: string;
     inputUsdPerMillion: number;
@@ -596,8 +611,8 @@ export interface JevProviderResult {
   model: string;
   checks: {
     answer: JevChoiceResult;
-    evidence: JevChoiceResult;
-    reference: JevChoiceResult;
+    evidence?: JevChoiceResult;
+    reference?: JevChoiceResult;
   };
   usage?: z.infer<typeof usageSchema>;
   requestId?: string;
@@ -609,12 +624,14 @@ export interface ClassificationJudgePort {
     configuration: FrozenJevJudge;
     criteria: JevProfileSettings;
     evidence: JudgeEvidence;
+    redactionConnectionIds?: string[];
     timeoutMs: number;
     signal: AbortSignal;
     onRequest(request: Json): void;
   }): Promise<JevProviderResult>;
 }
 export interface JevAssessmentRecord {
+  contextWindow?: "standard" | "long";
   pricing?: JevProviderResult["pricing"];
   id: string;
   runId: string;
@@ -658,6 +675,7 @@ export type JevAssessmentSummary = Pick<
   | "checks"
   | "reviewRequired"
   | "error"
+  | "contextWindow"
   | "model"
   | "usage"
 > & {
@@ -1380,6 +1398,9 @@ export const commandSchemas = {
   "runs.retry-assessment": z
     .object({ runId: identifier, passId: identifier, name: name.optional() })
     .strict(),
+  "runs.reproject-jev": z
+    .object({ runId: identifier, passId: identifier, name })
+    .strict(),
   "runs.review-assessment": z
     .object({
       runId: identifier,
@@ -1580,6 +1601,7 @@ export interface CommandResultMap {
   "runs.export-assessment": AssessmentPass;
   "runs.select-assessment": { selectedAssessmentPassId: string };
   "runs.retry-assessment": AssessmentPass;
+  "runs.reproject-jev": AssessmentPass;
   "runs.review-assessment": AssessmentPass;
   "banks.findings": BankFinding[];
   "banks.report-finding": BankFinding;

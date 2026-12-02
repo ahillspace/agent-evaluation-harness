@@ -844,6 +844,7 @@ export interface AttemptRecord {
   evidenceHash?: string;
 }
 export type AttemptSummary = Omit<AttemptRecord, "output"> & {
+  answerAfterStartupMs?: number;
   usage?: TargetOutput["usage"] & { uncachedInputTokens?: number };
   hasOutput: boolean;
 };

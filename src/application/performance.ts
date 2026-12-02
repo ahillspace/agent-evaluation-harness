@@ -70,6 +70,7 @@ export function runPerformance(
   const latencies = attempts
     .filter((a) => a.status === "completed" && a.finishedAt)
     .map((a) => Date.parse(a.finishedAt!) - Date.parse(a.startedAt));
+  const afterStartup = attempts.flatMap((a) => a.answerAfterStartupMs ?? []);
   const start = attempts.length
     ? Math.min(...attempts.map((a) => Date.parse(a.startedAt)))
     : null;
@@ -144,6 +145,13 @@ export function runPerformance(
   const judgeUsage = [...originalJudges, ...jev, ...llm];
   return {
     durationMs: start === null ? null : Math.max(0, end - start),
+    answerAfterStartupMs: {
+      average: afterStartup.length
+        ? afterStartup.reduce((a, b) => a + b, 0) / afterStartup.length
+        : null,
+      maximum: afterStartup.length ? Math.max(...afterStartup) : null,
+      measured: afterStartup.length,
+    },
     answerLatencyMs: {
       average: latencies.length
         ? latencies.reduce((a, b) => a + b, 0) / latencies.length

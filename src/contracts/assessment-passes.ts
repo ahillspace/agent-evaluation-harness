@@ -109,6 +109,11 @@ export interface UsageTotals {
   reporting?: UsageReporting;
 }
 export interface RunPerformance {
+  answerAfterStartupMs: {
+    average: number | null;
+    maximum: number | null;
+    measured: number;
+  };
   durationMs: number | null;
   answerLatencyMs: {
     average: number | null;

@@ -417,22 +417,36 @@ export class Database {
       .prepare(
         `SELECT json_remove(value,'$.output','$.adapterCheckpoint','$.failure.transport') AS metadata,
       COALESCE(json_extract(value,'$.output.usage'),json_extract(value,'$.failure.classification.usage')) AS usage,
-      json_type(value,'$.output') IS NOT NULL AS has_output
+      json_type(value,'$.output') IS NOT NULL AS has_output,
+      (SELECT created_at FROM events WHERE attempt_id=records.id AND type='conversation.created' ORDER BY sequence LIMIT 1) AS conversation_start
       FROM records WHERE kind='attempt' AND run_id=? ORDER BY ordinal`,
       )
       .all(runId)
-      .map((row) => ({
-        ...(JSON.parse(row.metadata as string) as Omit<
+      .map((row) => {
+        const attempt = JSON.parse(String(row.metadata)) as Omit<
           AttemptRecord,
           "output"
-        >),
-        hasOutput: row.has_output === 1,
-        ...(row.usage
-          ? {
-              usage: JSON.parse(row.usage as string) as AttemptSummary["usage"],
-            }
-          : {}),
-      }));
+        >;
+        const start = Date.parse(String(row.conversation_start));
+        const finish = Date.parse(attempt.finishedAt ?? "");
+        // Only a provider marker inside the completed attempt establishes post-startup latency.
+        return {
+          ...attempt,
+          ...(attempt.status === "completed" &&
+          start >= Date.parse(attempt.startedAt) &&
+          finish >= start
+            ? { answerAfterStartupMs: finish - start }
+            : {}),
+          hasOutput: row.has_output === 1,
+          ...(row.usage
+            ? {
+                usage: JSON.parse(
+                  row.usage as string,
+                ) as AttemptSummary["usage"],
+              }
+            : {}),
+        };
+      });
   }
   assessmentSummaries(runId: string): AssessmentSummary[] {
     return this.db

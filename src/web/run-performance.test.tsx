@@ -16,6 +16,7 @@ const usage = {
 };
 const performance: RunPerformance = {
   durationMs: 1000,
+  answerAfterStartupMs: { average: 250, maximum: 250, measured: 1 },
   answerLatencyMs: { average: 500, minimum: 500, maximum: 500 },
   attempts: 1,
   retries: 0,
@@ -32,6 +33,8 @@ it("uses separate uncached input, output, and cache values in compact and detail
     <RunPerformanceSummary performance={performance} />,
   ]) {
     const html = renderToStaticMarkup(component);
+    expect(html).toContain("Average answer after startup");
+    expect(html).toContain("1 of 1 answer timed");
     expect(html).toContain("Input tokens");
     expect(html).toContain("Output tokens");
     expect(html).toContain("Cache tokens");

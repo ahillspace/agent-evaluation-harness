@@ -61,6 +61,12 @@ export function UsageValue({
   );
 }
 
+function timingCoverage(performance?: RunPerformance) {
+  return performance
+    ? `${performance.answerAfterStartupMs?.measured ?? 0} of ${performance.answered} ${performance.answered === 1 ? "answer" : "answers"} timed`
+    : undefined;
+}
+
 export function RunPerformanceTotals({
   performance,
 }: {
@@ -75,8 +81,9 @@ export function RunPerformanceTotals({
     >
       <Metric label="Run duration" value={elapsed(performance?.durationMs)} />
       <Metric
-        label="Average answer"
-        value={elapsed(performance?.answerLatencyMs.average)}
+        label="Average answer after startup"
+        value={elapsed(performance?.answerAfterStartupMs?.average)}
+        detail={timingCoverage(performance)}
       />
       <div className="metric">
         <span>
@@ -122,13 +129,16 @@ export function RunPerformanceSummary({
       <div className="panel-heading">
         <h2>Performance</h2>
         <Help label="Run performance">
-          Duration covers the run. Answer time covers completed attempts. Tokens
-          measure text sent to and received from models. Turns are agent steps;
-          tool calls are requests to connected tools. Token totals include all
-          reported requests. Pending or unreported requests appear separately.
-          Input excludes reused text, which appears under Cache. Output is
-          generated text. Large counts use K for thousand and M for million;
-          hover over a count for its exact value.
+          Run duration is elapsed wall time and includes pauses. Answer time
+          after startup begins when the provider reports its conversation and
+          ends when the harness records the answer. Full attempt time also
+          includes setup and waiting for a connection. Tokens measure text sent
+          to and received from models. Turns are agent steps. Tool calls are
+          requests to connected tools. Token totals include all reported
+          requests. Pending or unreported requests appear separately. Input
+          excludes reused text, which appears under Cache. Output is generated
+          text. Large counts use K for thousand and M for million. Hover over a
+          count for its exact value.
         </Help>
       </div>
       <div className="panel-body">
@@ -138,12 +148,17 @@ export function RunPerformanceSummary({
             value={elapsed(performance?.durationMs)}
           />
           <Metric
-            label="Average answer time"
-            value={elapsed(performance?.answerLatencyMs.average)}
+            label="Average answer after startup"
+            value={elapsed(performance?.answerAfterStartupMs?.average)}
+            detail={timingCoverage(performance)}
           />
           <Metric
-            label="Slowest answer"
-            value={elapsed(performance?.answerLatencyMs.maximum)}
+            label="Slowest answer after startup"
+            value={elapsed(performance?.answerAfterStartupMs?.maximum)}
+          />
+          <Metric
+            label="Average full attempt"
+            value={elapsed(performance?.answerLatencyMs.average)}
           />
           <Metric
             label="Attempts"

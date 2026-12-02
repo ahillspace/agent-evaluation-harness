@@ -267,6 +267,12 @@ Comparisons require equivalent selected sources, settings, reference answers, an
 An empty eligible basis is not comparable.
 Selecting a pass persists a Run preference without changing its manifest or historical research decisions.
 
+Run duration is elapsed wall time and includes pauses.
+Full attempt latency starts when the harness records the attempt.
+Post-startup answer latency starts at the target's first recorded provider conversation event.
+Both stop when the harness seals the answer, before grading.
+The post-startup average and maximum include only completed answers with an in-range provider timestamp and expose the number measured.
+
 Performance queries keep target, researcher, and judge usage separate.
 Each field preserves its reported subtotal and counts pending and unreported invocations separately.
 A field is unknown when invocations exist but none report that field; no invocations produce zero.

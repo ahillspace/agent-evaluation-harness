@@ -2,7 +2,7 @@ import { targetFixture } from "../../tests/fixtures/runtime-targets.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentConfig,
   RuntimePort,
@@ -68,6 +68,53 @@ async function setup(port = runtime()) {
   return { app, bank, directory };
 }
 describe("shared application", () => {
+  it("separates connection startup from answer time and preserves the full duration", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t = Date.parse("2026-01-01T00:00:00Z");
+    vi.setSystemTime(t);
+    try {
+      let invocations = 0;
+      const { app, bank } = await setup(
+        runtime(async (input) => {
+          if (++invocations === 1) {
+            input.onEvent({
+              type: "runtime.waiting",
+              message: "Waiting for a connection.",
+            });
+            vi.setSystemTime(t + 180_000);
+            input.onEvent({
+              type: "conversation.created",
+              message: "Provider conversation established.",
+            });
+            vi.setSystemTime(t + 186_000);
+          } else {
+            // A historical attempt without a conversation timestamp cannot supply this metric.
+            vi.setSystemTime(t + 200_000);
+          }
+          return { answer: 42, text: "42" };
+        }),
+      );
+      const { run } = await app.execute("runs.launch", {
+        bankRevisionId: bank.id,
+        agent,
+        repetitions: 2,
+        limits: { concurrency: 1 },
+      });
+      await app.waitForIdle();
+      const view = await app.execute("runs.observe", { runId: run.id });
+      expect(view.performance).toMatchObject({
+        durationMs: 200_000,
+        answerLatencyMs: { average: 100_000, maximum: 186_000 },
+        answerAfterStartupMs: { average: 6_000, maximum: 6_000, measured: 1 },
+      });
+      expect(view.attempts.map((a) => a.answerAfterStartupMs)).toEqual([
+        6_000,
+        undefined,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("calibrates positive and negative examples before evaluator publication", async () => {
     const { app, bank } = await setup();
     const draft = await app.execute("evaluators.draft", {

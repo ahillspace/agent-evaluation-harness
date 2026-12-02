@@ -428,7 +428,15 @@ export function RunQuestions({
                   <dd>{attempt?.status ?? "Not started"}</dd>
                 </div>
                 <div>
-                  <dt>Duration</dt>
+                  <dt>Answer after startup</dt>
+                  <dd>
+                    {summary?.answerAfterStartupMs == null
+                      ? "Unknown"
+                      : duration(summary.answerAfterStartupMs)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Full attempt duration</dt>
                   <dd>
                     {attempt?.finishedAt
                       ? duration(

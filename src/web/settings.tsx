@@ -287,8 +287,11 @@ export function Settings({
                               : "opencode auth login"}
                         </code>{" "}
                         in your terminal for a subscribed account, or save a
-                        provider API key above. Discovery does not guarantee
-                        model entitlement.
+                        provider API key above.{" "}
+                        {harness.id === "claude"
+                          ? "Claude Code can also use a saved Bedrock connection. "
+                          : ""}
+                        Discovery does not guarantee model entitlement.
                       </p>
                     )}
                     {harness.models.length ? (

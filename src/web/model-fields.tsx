@@ -65,6 +65,16 @@ export function RoleProvider({
           Subscription sign-in does not apply.
         </p>
       )}
+      {harness === "claude" &&
+        connections.some(
+          (item) => item.id === value && item.provider === "amazon-bedrock",
+        ) && (
+          <p className="subtle">
+            Runs Claude Code on Amazon Bedrock with the saved region, optional
+            gateway URL, and bearer token. Enter a Bedrock model ID or inference
+            profile ID.
+          </p>
+        )}
       {value &&
         !connections.some(
           (item) =>

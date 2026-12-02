@@ -84,6 +84,8 @@ Copy the returned `bank.latestRevisionId` and a model ID from discovery into `la
 This example uses local Codex authentication and no external tools.
 Launching invokes your provider and consumes its quota or paid usage.
 For analytics questions, configure the required connections and tool allowlist through the discovered schemas or web setup.
+Agent `settings` appear in discovery as a JSON object; the engine validates their per-harness rules when a run launches.
+See [Claude Code environment settings](configuration-guide.md#claude-code-environment-settings) for the `environment` setting.
 
 ```sh
 node dist/cli.js runs.launch --file launch.json

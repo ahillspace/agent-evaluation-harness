@@ -12,7 +12,7 @@ A listed model does not establish that your account has permission to use it.
 | Harness                 | Authentication                                                                                       |
 | ----------------------- | ---------------------------------------------------------------------------------------------------- |
 | OpenAI Codex            | Local Codex sign-in for subscription access, or a saved OpenAI connection.                           |
-| Anthropic Claude Code   | Local Claude Code sign-in for subscription access, or a saved Anthropic connection.                  |
+| Anthropic Claude Code   | Local Claude Code sign-in for subscription access, or a saved Anthropic or Bedrock connection.       |
 | OpenCode                | Local OpenCode authentication, or a compatible OpenAI, Anthropic, OpenRouter, or Bedrock connection. |
 | Amazon Bedrock Converse | A saved Bedrock connection with a region and bearer token.                                           |
 
@@ -29,6 +29,8 @@ Enter the gateway's model ID if it does not expose a model catalog.
 
 The built-in Bedrock Converse harness uses non-streaming requests.
 OpenCode's Bedrock integration requires ConverseStream support.
+Claude Code on a Bedrock connection uses Bedrock's streaming invocation, so a gateway must pass the `application/vnd.amazon.eventstream` response through unchanged.
+For a gateway that speaks the Anthropic Messages API instead, use an Anthropic connection with Claude Code.
 Connection discovery does not prove that a gateway accepts every model or invocation feature.
 
 ### Connect Tableau tools
@@ -78,6 +80,22 @@ A repetition evaluates every selected question again.
 Concurrency controls simultaneous admissions; provider and connection limits can reduce actual parallel work.
 Advanced JSON editors describe supported settings and validate input.
 Put credentials in **Connections**, not advanced JSON or prompts.
+
+### Claude Code environment settings
+
+A Claude Code agent can set a few documented Claude Code environment variables under `environment` in **Advanced agent settings**.
+The values are part of the frozen agent configuration, so they appear in the run manifest and exported agent and count toward idempotency.
+
+| Variable                                 | Accepted values                                     | Effect                                                                              |
+| ---------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `ENABLE_TOOL_SEARCH`                     | `true`, `false`, `auto`, or `auto:N` for N in 0-100 | Controls MCP tool search; `false` loads every tool upfront.                         |
+| `DISABLE_PROMPT_CACHING`                 | `1`                                                 | Disables prompt caching for all models.                                             |
+| `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | `1`                                                 | Strips pre-release API headers and fields for gateways; this keeps tool search off. |
+
+For example, `{"maxTurns": 40, "environment": {"ENABLE_TOOL_SEARCH": "false"}}` loads every selected Tableau tool upfront.
+Other variable names are rejected.
+Names that look like credentials, and variables the harness controls such as `PATH`, `HOME`, `NODE_OPTIONS`, and the `ANTHROPIC_`, `AWS_`, `CLAUDE_CODE_USE_`, and `AEH_` families, are rejected with an explanation.
+Other harnesses reject `environment`.
 
 Setup drafts survive navigation and refresh within the same tab and workspace.
 **Reset** discards the draft, and a successful launch clears it.

@@ -24,7 +24,7 @@ const connections: ConnectionRecord[] = [
   },
 ];
 
-it("separates subscription authentication from compatible saved API credentials", () => {
+it("offers subscription sign-in plus saved Anthropic and Bedrock credentials for Claude Code", () => {
   const html = renderToStaticMarkup(
     <RoleProvider
       label="Authentication"
@@ -36,7 +36,20 @@ it("separates subscription authentication from compatible saved API credentials"
   );
   expect(html).toContain("Subscription / local harness account");
   expect(html).toContain("Anthropic token");
+  expect(html).toContain("Company gateway");
+});
+it("keeps Bedrock credentials away from harnesses that cannot use them", () => {
+  const html = renderToStaticMarkup(
+    <RoleProvider
+      label="Authentication"
+      harness="codex"
+      connections={connections}
+      value=""
+      onChange={() => {}}
+    />,
+  );
   expect(html).not.toContain("Company gateway");
+  expect(html).not.toContain("Anthropic token");
 });
 it("keeps unavailable credentials visible and never offers a subscription for direct Bedrock", () => {
   const html = renderToStaticMarkup(
@@ -69,9 +82,31 @@ it("lists supported harnesses before installation discovery", () => {
   ])
     expect(html).toContain(label);
 });
+it("documents Claude Code environment settings only for Claude Code", () => {
+  const keys = (harness: string) =>
+    modelSettingsGuide(harness).fields.map((field) => field.key);
+  expect(keys("claude")).toContain("environment.ENABLE_TOOL_SEARCH");
+  for (const harness of ["codex", "opencode", "bedrock"])
+    expect(keys(harness).some((key) => key.startsWith("environment"))).toBe(
+      false,
+    );
+});
 it("all displayed model-setting examples satisfy the runtime contract", () => {
   for (const harness of ["codex", "claude", "opencode", "bedrock"])
     expect(() =>
       validateModelSettings(harness, modelSettingsGuide(harness).example),
     ).not.toThrow();
+});
+it("explains the Bedrock path when Claude Code uses a Bedrock connection", () => {
+  const html = renderToStaticMarkup(
+    <RoleProvider
+      label="Authentication"
+      harness="claude"
+      connections={connections}
+      value="b"
+      onChange={() => {}}
+    />,
+  );
+  expect(html).toContain("Runs Claude Code on Amazon Bedrock");
+  expect(html).not.toContain("unavailable or incompatible");
 });

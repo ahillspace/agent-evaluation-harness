@@ -6,7 +6,8 @@ export const HARNESS_LABELS = {
 } as const;
 export function supportsProvider(harness: string, provider: string): boolean {
   if (harness === "codex") return provider === "openai";
-  if (harness === "claude") return provider === "anthropic";
+  if (harness === "claude")
+    return provider === "anthropic" || provider === "amazon-bedrock";
   if (harness === "bedrock") return provider === "amazon-bedrock";
   return (
     harness === "opencode" &&

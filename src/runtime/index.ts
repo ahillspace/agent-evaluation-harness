@@ -246,14 +246,6 @@ class LocalRuntime implements RuntimePort {
     const bindings = await Promise.all(
       agent.connections.map((binding) => this.connections.freeze(binding)),
     );
-    const provider =
-      agent.harness === "codex"
-        ? "openai"
-        : agent.harness === "claude"
-          ? "anthropic"
-          : agent.harness === "bedrock"
-            ? "amazon-bedrock"
-            : agent.model.split("/")[0];
     if (agent.harness === "opencode" && !agent.model.includes("/"))
       throw new RuntimeFailure(
         "configuration_error",
@@ -267,7 +259,8 @@ class LocalRuntime implements RuntimePort {
       modelBindings.some(
         (binding) =>
           !supportsProvider(agent.harness, binding.provider) ||
-          binding.provider !== provider,
+          (agent.harness === "opencode" &&
+            binding.provider !== agent.model.split("/")[0]),
       )
     )
       throw new RuntimeFailure(

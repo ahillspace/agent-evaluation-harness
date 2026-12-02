@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { claudeEnvironmentSchema } from "./claude-environment.js";
 
 export const settingsSchema = z
   .object({
@@ -18,11 +19,16 @@ export const settingsSchema = z
       .optional(),
     temperature: z.number().min(0).max(2).optional(),
     maxOutputTokens: z.number().int().min(1).max(1_000_000).optional(),
+    environment: claudeEnvironmentSchema.optional(),
   })
   .strict();
 
 export function validateModelSettings(harness: string, value: unknown) {
   const settings = settingsSchema.parse(value);
+  if (harness !== "claude" && settings.environment !== undefined)
+    throw new Error(
+      `${harness} does not support environment settings. They apply only to Claude Code.`,
+    );
   if (
     harness === "bedrock" &&
     settings.temperature !== undefined &&

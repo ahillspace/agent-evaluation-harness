@@ -188,6 +188,7 @@ export function buildHarnessCommand(input: {
       maxTurns: settings.maxTurns,
       reasoningEffort: settings.reasoningEffort,
       env,
+      environment: settings.environment,
       bridges,
       conversationId: input.conversationId,
       persistent: input.role === "researcher",

@@ -1,4 +1,5 @@
 import type { JsonGuide } from "./json-editor.js";
+import { CLAUDE_ENVIRONMENT } from "../contracts/claude-environment.js";
 
 export function modelSettingsGuide(harness: string): JsonGuide {
   return {
@@ -7,7 +8,13 @@ export function modelSettingsGuide(harness: string): JsonGuide {
     example:
       harness === "bedrock"
         ? { maxTurns: 40, maxOutputTokens: 4096 }
-        : { maxTurns: 40, reasoningEffort: "medium" },
+        : harness === "claude"
+          ? {
+              maxTurns: 40,
+              reasoningEffort: "medium",
+              environment: { ENABLE_TOOL_SEARCH: "false" },
+            }
+          : { maxTurns: 40, reasoningEffort: "medium" },
     fields: [
       {
         key: "maxTurns",
@@ -48,6 +55,14 @@ export function modelSettingsGuide(harness: string): JsonGuide {
               default: harness === "bedrock" ? "4,096" : "provider default",
             },
           ]
+        : []),
+      ...(harness === "claude"
+        ? Object.entries(CLAUDE_ENVIRONMENT).map(([name, setting]) => ({
+            key: `environment.${name}`,
+            description: `Claude Code environment variable. ${setting.description} Other names, credentials, and harness-owned variables are rejected.`,
+            values: setting.values,
+            default: "unset (Claude Code default)",
+          }))
         : []),
     ],
   };

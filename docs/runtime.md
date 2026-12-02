@@ -7,6 +7,7 @@ The CLI and HTTP server never start provider processes directly.
 
 `resolveAgent` validates supported harness settings, freezes public connection settings, and records whether authentication uses a local account or an explicit credential connection.
 An explicit model connection must match the selected model provider.
+Claude accepts at most one Anthropic or Bedrock model connection.
 Ambient API keys are not an implicit fallback.
 Exported agent configurations include the resolved settings and credential field placeholders.
 Credentials remain behind an independent `SecretStore` contract.
@@ -16,6 +17,11 @@ Codex uses its installed CLI, strict configuration validation, and a replacement
 Its target task includes the typed answer submission protocol required by code mode.
 OpenCode uses an isolated configuration with external plugins disabled.
 Claude uses its installed CLI with the same selected-tool and typed-submission contracts.
+With a Bedrock connection, Claude receives `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, the bearer key as `AWS_BEARER_TOKEN_BEDROCK`, and the optional gateway URL as `ANTHROPIC_BEDROCK_BASE_URL`.
+The bearer key authenticates directly, so the runtime does not set `CLAUDE_CODE_SKIP_BEDROCK_AUTH` and Claude does not sign requests with AWS credentials.
+The model ID is passed to `--model` as saved, so Bedrock model IDs, inference profile IDs, and ARNs reach Claude unchanged.
+Claude's `environment` setting adds only documented non-secret variables, validated by the shared settings contract.
+Connection and harness variables take precedence over it.
 Managed harnesses deny default host tools and expose only the selected MCP tools and `submit_answer`.
 The submission server accepts one JSON answer and rejects overwrites.
 

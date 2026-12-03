@@ -91,6 +91,13 @@ it("documents Claude Code environment settings only for Claude Code", () => {
       false,
     );
 });
+it("explains that enabling Claude tool search exposes only the ToolSearch built-in", () => {
+  const field = modelSettingsGuide("claude").fields.find(
+    (item) => item.key === "environment.ENABLE_TOOL_SEARCH",
+  );
+  expect(field?.description).toMatch(/only the ToolSearch built-in/);
+  expect(field?.description).toMatch(/false or unset keeps every built-in/i);
+});
 it("all displayed model-setting examples satisfy the runtime contract", () => {
   for (const harness of ["codex", "claude", "opencode", "bedrock"])
     expect(() =>

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { buildHarnessCommand, normalizeEvent } from "./harness.js";
+import { toolEventRejected } from "./execution-failure.js";
 import { normalizeHarnessUsage } from "./usage.js";
 const agent = {
   harness: "claude",
@@ -9,6 +10,128 @@ const agent = {
   tools: [],
   connections: [],
 };
+const tableau = {
+  name: "tableau",
+  command: "tableau-mcp",
+  args: [],
+  env: {},
+  tools: ["query-datasource"],
+};
+function targetArgs(environment?: Record<string, string>): string[] {
+  return buildHarnessCommand({
+    agent: {
+      ...agent,
+      settings: { maxTurns: 8, ...(environment ? { environment } : {}) },
+    },
+    cwd: "/isolated",
+    prompt: "question",
+    mcp: [tableau],
+    role: "target",
+  }).args;
+}
+function flag(args: string[], name: string): string | undefined {
+  const index = args.indexOf(name);
+  return index === -1 ? undefined : args[index + 1];
+}
+it.each(["true", "auto", "auto:30"])(
+  "exposes only the ToolSearch built-in when ENABLE_TOOL_SEARCH is %s",
+  (value) => {
+    const args = targetArgs({ ENABLE_TOOL_SEARCH: value });
+    expect(flag(args, "--tools")).toBe("ToolSearch");
+    expect(args.filter((arg) => arg === "--tools")).toHaveLength(1);
+    expect(flag(args, "--allowedTools")?.split(",")).toEqual([
+      "mcp__tableau__query-datasource",
+      "mcp__answer__submit_answer",
+    ]);
+  },
+);
+it.each([
+  ["unset", undefined],
+  ["false", { ENABLE_TOOL_SEARCH: "false" }],
+  ["set without tool search", { DISABLE_PROMPT_CACHING: "1" }],
+])(
+  "keeps every Claude built-in off when tool search is %s",
+  (_label, environment) => {
+    const args = targetArgs(environment);
+    expect(flag(args, "--tools")).toBe("");
+    expect(args).not.toContain("ToolSearch");
+  },
+);
+it("never exposes a file, shell, web, agent, or other built-in tool, even with tool search enabled", () => {
+  for (const environment of [
+    undefined,
+    { ENABLE_TOOL_SEARCH: "false" },
+    { ENABLE_TOOL_SEARCH: "true" },
+    { ENABLE_TOOL_SEARCH: "auto:0" },
+  ]) {
+    const args = targetArgs(environment);
+    const builtins = flag(args, "--tools")!.split(",").filter(Boolean);
+    expect(
+      builtins.every((tool) => tool === "ToolSearch"),
+      `--tools ${JSON.stringify(builtins)}`,
+    ).toBe(true);
+    expect(args).toContain("--restricted");
+    expect(args).toContain("--strict-mcp-config");
+    expect(flag(args, "--permission-mode")).toBe("dontAsk");
+    expect(
+      flag(args, "--allowedTools")!
+        .split(",")
+        .every((tool) => tool.startsWith("mcp__")),
+    ).toBe(true);
+    expect(args).not.toContain("--dangerously-skip-permissions");
+    expect(args).not.toContain("--disallowedTools");
+  }
+});
+it("records ToolSearch discovery as ordinary tool activity that is neither rejected nor an answer", () => {
+  const call = normalizeEvent("claude", {
+    type: "assistant",
+    session_id: "session",
+    message: {
+      role: "assistant",
+      content: [
+        {
+          type: "tool_use",
+          id: "toolu_search",
+          name: "ToolSearch",
+          input: { query: "select:mcp__tableau__query-datasource" },
+        },
+      ],
+    },
+  });
+  const result = normalizeEvent("claude", {
+    type: "user",
+    session_id: "session",
+    message: {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: "toolu_search",
+          content: [
+            {
+              type: "tool_reference",
+              tool_name: "mcp__tableau__query-datasource",
+            },
+          ],
+        },
+      ],
+    },
+    tool_use_result: {
+      matches: ["mcp__tableau__query-datasource"],
+      query: "select:mcp__tableau__query-datasource",
+      total_deferred_tools: 1,
+    },
+  });
+  expect(call).toMatchObject({ type: "tool.started", message: "ToolSearch" });
+  expect(result).toMatchObject({
+    type: "tool.completed",
+    message: "toolu_search",
+  });
+  for (const event of [call!, result!]) {
+    expect(event.type).not.toBe("message");
+    expect(toolEventRejected(event)).toBe(false);
+  }
+});
 it("isolates Claude builtins and resumes the exact researcher conversation", () => {
   const command = buildHarnessCommand({
     agent,

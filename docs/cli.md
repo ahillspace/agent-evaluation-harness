@@ -86,6 +86,7 @@ Launching invokes your provider and consumes its quota or paid usage.
 For analytics questions, configure the required connections and tool allowlist through the discovered schemas or web setup.
 Agent `settings` appear in discovery as a JSON object; the engine validates their per-harness rules when a run launches.
 See [Claude Code environment settings](configuration-guide.md#claude-code-environment-settings) for the `environment` setting.
+Enabling `ENABLE_TOOL_SEARCH` there adds only the `ToolSearch` built-in to a Claude Code agent; `false` or unset keeps every built-in tool off.
 
 ```sh
 node dist/cli.js runs.launch --file launch.json

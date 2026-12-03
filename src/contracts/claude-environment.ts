@@ -8,7 +8,7 @@ import { z } from "zod";
 export const CLAUDE_ENVIRONMENT = {
   ENABLE_TOOL_SEARCH: {
     description:
-      "Controls MCP tool search. false loads every tool upfront; true defers tools; auto or auto:N defers once tool definitions reach 10% or N% of the context window.",
+      "Controls MCP tool search. false loads every tool upfront; true defers tools; auto or auto:N defers once tool definitions reach 10% or N% of the context window. true, auto, and auto:N expose only the ToolSearch built-in, which loads tool definitions on demand; false or unset keeps every built-in off.",
     values: "true, false, auto, or auto:N with N from 0 to 100",
     pattern: /^(?:true|false|auto|auto:(?:100|[1-9]?\d))$/,
   },

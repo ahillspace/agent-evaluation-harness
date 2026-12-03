@@ -20,6 +20,17 @@ function claudeProviderEnvironment(
     ...(bedrockEndpoint ? { ANTHROPIC_BEDROCK_BASE_URL: bedrockEndpoint } : {}),
   };
 }
+/**
+ * Selects the Claude Code built-in tools for `--tools`. Every built-in stays
+ * off unless the agent enables MCP tool search, which Claude Code performs
+ * through its ToolSearch built-in; that one is exposed alone, so no file,
+ * shell, web, or agent tool becomes reachable. ToolSearch only loads deferred
+ * MCP tool definitions; `dontAsk` still denies calls outside `--allowedTools`.
+ */
+function claudeBuiltinTools(environment: Record<string, string> = {}): string {
+  const toolSearch = environment.ENABLE_TOOL_SEARCH ?? "false";
+  return /^(?:true|auto(?::\d+)?)$/.test(toolSearch) ? "ToolSearch" : "";
+}
 interface Bridge {
   name: string;
   command: string;
@@ -64,7 +75,7 @@ export function claudeCommand(input: {
       "--settings",
       JSON.stringify({ disableAllHooks: true, autoMemoryEnabled: false }),
       "--tools",
-      "",
+      claudeBuiltinTools(input.environment),
       "--permission-mode",
       "dontAsk",
       "--strict-mcp-config",

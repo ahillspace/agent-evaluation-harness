@@ -23,6 +23,11 @@ The model ID is passed to `--model` as saved, so Bedrock model IDs, inference pr
 Claude's `environment` setting adds only documented non-secret variables, validated by the shared settings contract.
 Connection and harness variables take precedence over it.
 Managed harnesses deny default host tools and expose only the selected MCP tools and `submit_answer`.
+Claude normally runs with `--tools ""`, which turns off every built-in tool.
+When the agent sets `ENABLE_TOOL_SEARCH` to `true`, `auto`, or `auto:N`, Claude runs with `--tools ToolSearch` instead, because Claude Code disables tool search without that built-in.
+`ToolSearch` is the only built-in added and needs no `--allowedTools` entry under `dontAsk`.
+It loads definitions of deferred MCP tools, and `dontAsk` still denies calls to any tool outside `--allowedTools`.
+Its calls are recorded as ordinary tool activity and count toward `maxTurns`; they cannot record an answer.
 The submission server accepts one JSON answer and rejects overwrites.
 
 `maxTurns` limits completed tool calls in managed adapters.

@@ -119,6 +119,111 @@ it("saves independent passes and carries untouched judgments and failed-answer n
         })
       ).judgments,
     ).toEqual(pass.judgments);
+    const beforeReview = await app.execute("runs.get", {
+      runId: launch.run.id,
+    });
+    const failedResult = beforeReview.results.find(
+      (result) => result.id === failed.resultId,
+    )!;
+    await expect(
+      app.execute("runs.review-assessment", {
+        runId: launch.run.id,
+        parentPassId: pass.id,
+        name: "Missing explanation",
+        overrides: [{ resultId: failed.resultId, verdict: false, note: " " }],
+      }),
+    ).rejects.toThrow(
+      /Explain why this unanswered execution counts as incorrect/,
+    );
+    const failureReview = await app.execute("runs.review-assessment", {
+      runId: launch.run.id,
+      parentPassId: pass.id,
+      name: "Unanswered counts as incorrect",
+      reviewer: "Test reviewer",
+      overrides: [
+        {
+          resultId: failed.resultId,
+          verdict: false,
+          note: "The agent stopped without providing an answer.",
+        },
+      ],
+    });
+    expect(failureReview.coverage).toMatchObject({
+      eligible: 2,
+      answered: 1,
+      judged: 2,
+      correct: 1,
+      incorrect: 1,
+      unjudged: 0,
+      reviewed: 1,
+      overridden: 1,
+    });
+    expect(failureReview.accuracy).toBe(0.5);
+    expect(
+      failureReview.judgments.find((j) => j.resultId === failed.resultId),
+    ).toMatchObject({
+      status: "incorrect",
+      review: {
+        reviewer: "Test reviewer",
+        previousStatus: "unjudged",
+        note: "The agent stopped without providing an answer.",
+      },
+    });
+    expect(
+      failureReview.judgments.find((j) => j.resultId === failed.resultId),
+    ).not.toHaveProperty("attemptId");
+    expect(
+      failureReview.judgments.find((j) => j.resultId !== failed.resultId),
+    ).toEqual(pass.judgments.find((j) => j.resultId !== failed.resultId));
+    expect(
+      (await app.execute("runs.get", { runId: launch.run.id })).results.find(
+        (result) => result.id === failed.resultId,
+      ),
+    ).toEqual(failedResult);
+    expect(
+      (
+        await app.execute("runs.assessment", {
+          runId: launch.run.id,
+          passId: pass.id,
+        })
+      ).judgments,
+    ).toEqual(pass.judgments);
+    await expect(
+      app.execute("runs.review-assessment", {
+        runId: launch.run.id,
+        parentPassId: failureReview.id,
+        name: "Cannot pass without an answer",
+        overrides: [
+          {
+            resultId: failed.resultId,
+            verdict: true,
+            note: "No answer exists.",
+          },
+        ],
+      }),
+    ).rejects.toThrow(/completed.*sealed answer/i);
+    const db = new Database(join(directory, "workspace.sqlite"));
+    try {
+      db.update("result", { ...failedResult, status: "pending" });
+      await expect(
+        app.execute("runs.review-assessment", {
+          runId: launch.run.id,
+          parentPassId: pass.id,
+          name: "Do not fail pending work",
+          overrides: [
+            {
+              resultId: failed.resultId,
+              verdict: false,
+              note: "Not finished.",
+            },
+          ],
+        }),
+      ).rejects.toThrow(/completed.*sealed answer|failed execution/i);
+    } finally {
+      db.update("result", failedResult);
+      db.close();
+    }
+    expect(calls).toBe(2);
   } finally {
     await app.close();
     await rm(directory, { recursive: true, force: true });

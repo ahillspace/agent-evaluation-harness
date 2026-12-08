@@ -22,6 +22,7 @@ it("isolates target tools and places the configured system prompt in the system 
     prompt: "public question",
     mcp: [],
     role: "target",
+    timeoutMs: 30_000,
   });
   expect(command.args).toContain("--ignore-user-config");
   expect(command.args).toContain("--ignore-rules");
@@ -60,6 +61,7 @@ it("shows exactly the public answer schema in the target prompt and forwards its
     prompt,
     mcp: [],
     role: "target",
+    timeoutMs: 30_000,
     answerFormatPath: "C:/isolated/answer-format.json",
   });
   expect(target.args.join(" ")).toContain("answer-format.json");
@@ -69,6 +71,7 @@ it("shows exactly the public answer schema in the target prompt and forwards its
     prompt: "Judge",
     mcp: [],
     role: "judge",
+    timeoutMs: 30_000,
     answerFormatPath: "C:/isolated/answer-format.json",
   });
   expect(judge.args.join(" ")).not.toContain("answer-format.json");
@@ -83,11 +86,131 @@ it("OpenCode denies default tools and enables only configured MCP bindings", () 
     prompt: "public question",
     mcp: [],
     role: "judge",
+    timeoutMs: 30_000,
   });
   const config = JSON.parse(command.env!.OPENCODE_CONFIG_CONTENT!);
-  expect(config.agent.evaluation.permission).toEqual({ "*": "deny" });
-  expect(config.mcp).toEqual({});
-  expect(config.subagent_depth).toBe(0);
+  expect(config.agents.evaluation.permissions).toEqual([
+    { action: "*", resource: "*", effect: "deny" },
+  ]);
+  expect(config.mcp.servers).toEqual({});
+  expect(config.experimental.subagent_depth).toBe(0);
+});
+it("lets Codex MCP calls use the invocation deadline instead of a shorter native default", () => {
+  const command = buildHarnessCommand({
+    agent,
+    cwd: "C:/isolated",
+    prompt: "public question",
+    mcp: [
+      {
+        name: "tableau",
+        command: "fixture",
+        args: [],
+        env: {},
+        tools: ["query-datasource"],
+      },
+    ],
+    role: "target",
+    timeoutMs: 900_000,
+  });
+  expect(command.args).toContain("mcp_servers.tableau.tool_timeout_sec=900");
+  expect(command.args).toContain("mcp_servers.answer.tool_timeout_sec=900");
+  expect(command.args).toContain("mcp_servers.tableau.startup_timeout_sec=120");
+});
+it("exposes selected MCP argument schemas without requiring deferred tool search", () => {
+  const command = buildHarnessCommand({
+    agent,
+    cwd: "C:/isolated",
+    prompt: "public question",
+    mcp: [
+      {
+        name: "tableau",
+        command: "fixture",
+        args: [],
+        env: {},
+        tools: ["query-datasource"],
+      },
+    ],
+    role: "target",
+    timeoutMs: 30_000,
+  });
+  expect(command.args).toContain(
+    'mcp_servers.tableau.omit_tools_from=["deferred"]',
+  );
+  expect(command.args).toContain(
+    'mcp_servers.answer.omit_tools_from=["deferred"]',
+  );
+  expect(command.args).toContain(
+    'mcp_servers.tableau.enabled_tools=["query-datasource"]',
+  );
+  expect(command.args).toContain(
+    'features.code_mode.direct_only_tool_namespaces=["mcp__tableau"]',
+  );
+  expect(command.args).toContain(
+    "mcp_servers.tableau.tool_input_schema_max_bytes=1048576",
+  );
+});
+it("disables Code Mode for every Codex role while retaining native MCP schema and tool boundaries", () => {
+  for (const role of ["target", "researcher", "judge"] as const) {
+    const command = buildHarnessCommand({
+      agent: { ...agent, settings: { codeMode: false } },
+      cwd: "C:/isolated",
+      prompt: "public question",
+      mcp: [
+        {
+          name: "tableau",
+          command: "fixture",
+          args: [],
+          env: {},
+          tools: ["query-datasource"],
+        },
+      ],
+      role,
+      timeoutMs: 900_000,
+      codexNativeCatalogPath: "C:/isolated/native-model-catalog.json",
+    });
+    const modeIndex = command.args.indexOf("code_mode_host");
+    expect(command.args[modeIndex - 1]).toBe("--disable");
+    expect(command.args).toContain("features.code_mode.enabled=false");
+    expect(
+      command.args.some((arg) =>
+        arg.startsWith("features.code_mode.direct_only_tool_namespaces"),
+      ),
+    ).toBe(false);
+    expect(command.args).toContain(
+      'model_catalog_json="C:/isolated/native-model-catalog.json"',
+    );
+    expect(command.args).toContain(
+      'mcp_servers.tableau.omit_tools_from=["deferred"]',
+    );
+    expect(command.args).toContain(
+      "mcp_servers.tableau.tool_input_schema_max_bytes=1048576",
+    );
+    expect(command.args).toContain("mcp_servers.tableau.tool_timeout_sec=900");
+    expect(command.args).toContain(
+      'mcp_servers.tableau.enabled_tools=["query-datasource"]',
+    );
+  }
+});
+it("gives native Codex targets a direct answer protocol while preserving the existing Code Mode default", () => {
+  const question = {
+    id: "q",
+    text: "Count invoices.",
+    tags: [],
+    answerFormat: {
+      type: "scalar" as const,
+      valueType: "integer" as const,
+      nullable: false,
+    },
+  };
+  const native = buildTargetPrompt(
+    { ...agent, settings: { codeMode: false } },
+    question,
+  );
+  expect(native).not.toContain("functions.exec");
+  expect(native).not.toContain("await tools.");
+  expect(native).toContain("mcp__answer.submit_answer");
+  expect(native).toContain('"type":"integer"');
+  expect(buildTargetPrompt(agent, question)).toContain("Use functions.exec");
 });
 it("normalizes tool evidence without discarding tool names or outputs", () => {
   const event = normalizeEvent("codex", {
@@ -121,6 +244,7 @@ it("selects explicit API credentials without putting their values in command arg
       OPENAI_API_KEY: "sensitive-key",
       OPENAI_BASE_URL: "https://example.com/v1",
     },
+    timeoutMs: 30_000,
   });
   expect(command.args).toContain('model_provider="aeh_openai"');
   expect(command.args.join(" ")).not.toContain("sensitive-key");

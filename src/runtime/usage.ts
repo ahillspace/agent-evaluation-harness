@@ -30,9 +30,9 @@ export function normalizeHarnessUsage(
       !tokens(usage.cache.write)
     )
       return undefined;
-    // OpenCode 1.18.32 Session.getUsage subtracts cache from input and reasoning
-    // from output. Restore each disjoint component exactly once.
-    // https://github.com/anomalyco/opencode/blob/v1.18.32/packages/opencode/src/session/session.ts
+    // Both V1 and V2 report uncached input and visible output separately from
+    // cache and reasoning. Restore each disjoint component exactly once.
+    // https://github.com/anomalyco/opencode/blob/v2.3.2/packages/core/src/session/usage.ts
     inputTokens = usage.input + usage.cache.read + usage.cache.write;
     outputTokens = usage.output + usage.reasoning;
     cachedInputTokens = usage.cache.read;

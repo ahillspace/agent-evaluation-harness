@@ -140,6 +140,8 @@ node dist/cli.js runs.retry-failed --file retry.json
 
 This creates a linked run rather than changing original answers.
 An optional `resultIds` array restricts the selection.
+The retry retains the original tool mode as well as its other frozen settings.
+To try different agent settings, such as Codex `"codeMode": false`, reuse the configuration and create a new launch with the desired `questionIds` instead.
 If the engine requires acknowledgment of possible repeated actions, inspect the prior attempts before setting `acknowledgeDuplicateWork` to `true`.
 
 ## Score saved answers
@@ -207,6 +209,11 @@ node dist/cli.js runs.review-assessment --file review.json
 ```
 
 The result is a new human assessment pass; unchanged judgments and the original score remain available.
+For a failed execution with no valid answer, use `"verdict": false` and explain why it counts as incorrect in `note`.
+Multiple overrides can mark a reviewed group of unanswered questions incorrect in one derived pass.
+This records a human decision about the failure to answer, without inventing an answer or a Jev verdict.
+An unanswered execution cannot be marked correct, and pending executions cannot receive a correctness override.
+The failed attempt remains eligible for `runs.retry-failed`; that operation creates a linked execution run with the original frozen configuration.
 Use `banks.report-finding` and `banks.resolve-finding` for reference issues that require a bank correction or exclusion policy.
 
 ## Automate research and reuse

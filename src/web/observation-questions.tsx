@@ -125,10 +125,17 @@ export function RunQuestions({
     (!pass || pass.basis.evaluatorRevisionId === run.manifest.evaluator.id
       ? run.manifest.evaluator
       : undefined);
-  const selectedStatus = (result: RunView["results"][number]) =>
-    ["failed", "interrupted"].includes(result.status)
+  const selectedStatus = (result: RunView["results"][number]) => {
+    const reviewed = judgmentsByResult.get(result.id);
+    if (
+      reviewed?.review &&
+      ["correct", "incorrect", "excluded"].includes(reviewed.status)
+    )
+      return reviewed.status;
+    return ["failed", "interrupted"].includes(result.status)
       ? result.status
-      : (judgmentsByResult.get(result.id)?.status ?? result.status);
+      : (reviewed?.status ?? result.status);
+  };
   const visible = results.filter((result) =>
     matchesQuestionFilter(
       questionsById.get(result.questionId)?.text ?? "",
@@ -202,6 +209,10 @@ export function RunQuestions({
                       result.questionId}
                   </strong>
                   <small>{selectedStatus(result)}</small>
+                  {result.status === "failed" &&
+                    selectedStatus(result) !== "failed" && (
+                      <small>Execution failed</small>
+                    )}
                 </span>
               </button>
             ))}

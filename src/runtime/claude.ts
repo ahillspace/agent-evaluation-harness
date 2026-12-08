@@ -49,7 +49,11 @@ export function claudeCommand(input: {
       "--settings",
       JSON.stringify({ disableAllHooks: true, autoMemoryEnabled: false }),
       "--tools",
-      "",
+      // Preserve native resource access and file-backed MCP results. Restricted
+      // Read permits this session's result files, not unrelated outside paths.
+      input.bridges.length
+        ? "Read,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool"
+        : "",
       "--permission-mode",
       "dontAsk",
       "--strict-mcp-config",

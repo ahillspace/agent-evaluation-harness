@@ -16,6 +16,7 @@ it("isolates Claude builtins and resumes the exact researcher conversation", () 
     prompt: "question",
     mcp: [],
     role: "researcher",
+    timeoutMs: 30_000,
     conversationId: "session",
   });
   expect(command.executable).toBe("claude");
@@ -26,7 +27,10 @@ it("isolates Claude builtins and resumes the exact researcher conversation", () 
       command.args.indexOf("--tools"),
       command.args.indexOf("--tools") + 2,
     ),
-  ).toEqual(["--tools", ""]);
+  ).toEqual([
+    "--tools",
+    "Read,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool",
+  ]);
   expect(command.args).toContain("mcp__evidence__read_evidence");
   expect(
     command.args.slice(
@@ -35,6 +39,41 @@ it("isolates Claude builtins and resumes the exact researcher conversation", () 
     ),
   ).toEqual(["--resume", "session"]);
   expect(command.args).not.toContain("--no-session-persistence");
+});
+it("keeps native MCP result reading restricted without granting outside file access", () => {
+  const command = buildHarnessCommand({
+    agent,
+    cwd: "/isolated",
+    prompt: "question",
+    mcp: [],
+    role: "target",
+    timeoutMs: 30_000,
+  });
+  expect(command.args[command.args.indexOf("--tools") + 1]?.split(",")).toEqual(
+    [
+      "Read",
+      "ListMcpResourcesTool",
+      "ReadMcpResourceTool",
+      "ReadMcpResourceDirTool",
+    ],
+  );
+  expect(command.args).toContain("--restricted");
+  expect(command.args[command.args.indexOf("--permission-mode") + 1]).toBe(
+    "dontAsk",
+  );
+  expect(command.args[command.args.indexOf("--allowedTools") + 1]).toBe(
+    "mcp__answer__submit_answer",
+  );
+  expect(command.args).not.toContain("--add-dir");
+  const judge = buildHarnessCommand({
+    agent,
+    cwd: "/isolated",
+    prompt: "question",
+    mcp: [],
+    role: "judge",
+    timeoutMs: 30_000,
+  });
+  expect(judge.args[judge.args.indexOf("--tools") + 1]).toBe("");
 });
 it("normalizes Claude content, errors, and cumulative usage", () => {
   expect(

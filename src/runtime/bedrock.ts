@@ -2,12 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, writeFile, rename } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { AgentConfig, Json, RuntimeEvent } from "../contracts.js";
 import { jsonSchema } from "../contracts.js";
 import { validateModelSettings } from "../contracts/model-settings.js";
 import { createHarnessBridges, record } from "./harness.js";
 import type { McpBinding } from "./connections.js";
-import { McpSession } from "./mcp-session.js";
+import { McpRequestError, McpSession } from "./mcp-session.js";
 import type { ProcessSupervisor } from "./process-supervisor.js";
 
 const messageSchema = z.object({
@@ -156,10 +157,41 @@ export async function invokeBedrock(input: {
     env,
   );
   const clients: McpSession[] = [];
+  const serverInstructions: string[] = [];
   const tools = new Map<
     string,
-    { client: McpSession; name: string; spec: Json }
+    { client: McpSession; name: string; method: string; spec: Json }
   >();
+  const registerTool = (
+    client: McpSession,
+    server: string,
+    tool: { name: string; description: string; inputSchema: Json },
+    method = "tools/call",
+  ) => {
+    const name = `${server}_${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const key =
+      name.length <= 64
+        ? name
+        : name.slice(0, 48) +
+          createHash("sha256").update(name).digest("hex").slice(0, 16);
+    if (tools.has(key))
+      throw new BedrockFailure(
+        "MCP tool names conflict.",
+        "configuration_error",
+      );
+    tools.set(key, {
+      client,
+      name: tool.name,
+      method,
+      spec: {
+        toolSpec: {
+          name: key,
+          description: tool.description,
+          inputSchema: { json: tool.inputSchema },
+        },
+      },
+    });
+  };
   const execute = async () => {
     try {
       for (const bridge of bridges) {
@@ -174,6 +206,25 @@ export async function invokeBedrock(input: {
           maxOutputBytes: input.maxOutputBytes ?? 4_000_000,
         });
         clients.push(client);
+        const initialized = await client.ready;
+        if (record(initialized) && typeof initialized.instructions === "string")
+          serverInstructions.push(
+            `MCP server ${bridge.name} instructions:\n${initialized.instructions}`,
+          );
+        if (
+          record(initialized) &&
+          record(initialized.capabilities) &&
+          initialized.capabilities.resources
+        ) {
+          for (const resource of resourceTools)
+            registerTool(client, bridge.name, resource, resource.method);
+        }
+        if (
+          record(initialized) &&
+          record(initialized.capabilities) &&
+          !initialized.capabilities.tools
+        )
+          continue;
         let cursor: string | undefined;
         const seen = new Set<string>();
         do {
@@ -190,33 +241,13 @@ export async function invokeBedrock(input: {
             if (
               !record(tool) ||
               typeof tool.name !== "string" ||
-              !bridge.tools.includes(tool.name)
+              (bridge.tools.length > 0 && !bridge.tools.includes(tool.name))
             )
               continue;
-            const name = `${bridge.name}_${tool.name}`.replace(
-              /[^a-zA-Z0-9_-]/g,
-              "_",
-            );
-            const key =
-              name.length <= 64
-                ? name
-                : name.slice(0, 48) +
-                  createHash("sha256").update(name).digest("hex").slice(0, 16);
-            if (tools.has(key))
-              throw new BedrockFailure(
-                "MCP tool names conflict.",
-                "configuration_error",
-              );
-            tools.set(key, {
-              client,
+            registerTool(client, bridge.name, {
               name: tool.name,
-              spec: {
-                toolSpec: {
-                  name: key,
-                  description: String(tool.description ?? tool.name),
-                  inputSchema: { json: jsonSchema.parse(tool.inputSchema) },
-                },
-              },
+              description: String(tool.description ?? tool.name),
+              inputSchema: jsonSchema.parse(tool.inputSchema),
             });
           }
           cursor =
@@ -250,23 +281,28 @@ export async function invokeBedrock(input: {
             Authorization: `Bearer ${input.env.AWS_BEARER_TOKEN_BEDROCK}`,
           },
           signal: input.signal,
-          body: JSON.stringify({
-            system: [{ text: input.agent.systemPrompt }],
-            messages: state.messages,
-            inferenceConfig: {
-              maxTokens: settings.maxOutputTokens ?? 4096,
-              ...(settings.temperature === undefined
-                ? {}
-                : { temperature: settings.temperature }),
-            },
-            ...(tools.size
-              ? {
-                  toolConfig: {
-                    tools: [...tools.values()].map((tool) => tool.spec),
-                  },
-                }
-              : {}),
-          }),
+          body: input.sanitize(
+            JSON.stringify({
+              system: [
+                { text: input.agent.systemPrompt },
+                ...serverInstructions.map((text) => ({ text })),
+              ],
+              messages: state.messages,
+              inferenceConfig: {
+                maxTokens: settings.maxOutputTokens ?? 4096,
+                ...(settings.temperature === undefined
+                  ? {}
+                  : { temperature: settings.temperature }),
+              },
+              ...(tools.size
+                ? {
+                    toolConfig: {
+                      tools: [...tools.values()].map((tool) => tool.spec),
+                    },
+                  }
+                : {}),
+            }),
+          ),
         });
         if (!response.ok) {
           await response.body?.cancel();
@@ -368,17 +404,35 @@ export async function invokeBedrock(input: {
             message: tool.name,
             data: { tool: tool.name, arguments: call.input },
           });
-          const result = jsonSchema.parse(
-            await tool.client.request("tools/call", {
-              name: tool.name,
-              arguments: call.input as Record<string, Json>,
-            }),
-          );
+          let result: Json;
+          try {
+            result = jsonSchema.parse(
+              await tool.client.request(
+                tool.method,
+                tool.method === "tools/call"
+                  ? {
+                      name: tool.name,
+                      arguments: call.input as Record<string, Json>,
+                    }
+                  : (call.input as Record<string, Json>),
+              ),
+            );
+          } catch (error) {
+            if (!(error instanceof McpRequestError)) throw error;
+            result = {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify(error.rpcError) }],
+            };
+          }
           emit({ type: "tool.completed", message: tool.name, data: result });
           results.push({
             toolResult: {
               toolUseId: call.toolUseId,
-              content: [{ json: result }],
+              content:
+                tool.method === "tools/call" ||
+                (record(result) && result.isError)
+                  ? toolResultContent(result)
+                  : resourceResultContent(tool.method, result),
               status: record(result) && result.isError ? "error" : "success",
             },
           });
@@ -404,6 +458,7 @@ export async function invokeBedrock(input: {
             );
       failure.usage = { inputTokens, outputTokens };
       failure.toolActivity = toolActivity;
+      failure.message = input.sanitize(failure.message);
       throw failure;
     }
   };
@@ -435,4 +490,131 @@ export async function invokeBedrock(input: {
   if (!completed)
     throw new BedrockFailure("Bedrock did not complete.", "target_failure");
   return completed;
+}
+
+const resourceTools: Array<{
+  name: string;
+  method: string;
+  description: string;
+  inputSchema: Json;
+}> = [
+  {
+    name: "mcp_list_resources",
+    method: "resources/list",
+    description:
+      "List resources available from this connected MCP server. Follow nextCursor to retrieve later pages.",
+    inputSchema: {
+      type: "object",
+      properties: { cursor: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mcp_list_resource_templates",
+    method: "resources/templates/list",
+    description:
+      "List resource templates available from this connected MCP server. Follow nextCursor to retrieve later pages.",
+    inputSchema: {
+      type: "object",
+      properties: { cursor: { type: "string" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "mcp_read_resource",
+    method: "resources/read",
+    description: "Read a resource URI from this connected MCP server.",
+    inputSchema: {
+      type: "object",
+      properties: { uri: { type: "string" } },
+      required: ["uri"],
+      additionalProperties: false,
+    },
+  },
+];
+
+function resourceResultContent(
+  method: string,
+  result: Json,
+): Array<Record<string, Json>> {
+  if (!record(result))
+    throw new BedrockFailure(
+      "MCP returned an invalid resource response.",
+      "evidence_failure",
+    );
+  if (method === "resources/read") {
+    if (!Array.isArray(result.contents))
+      throw new BedrockFailure(
+        "MCP returned invalid resource contents.",
+        "evidence_failure",
+      );
+    return toolResultContent({
+      content: result.contents.map((resource) => ({
+        type: "resource",
+        resource,
+      })) as Json[],
+    });
+  }
+  const value = { ...result };
+  delete value._meta;
+  return [{ json: jsonSchema.parse(value) }];
+}
+
+function toolResultContent(result: Json): Array<Record<string, Json>> {
+  const response = CallToolResultSchema.parse(result);
+  const content: Array<Record<string, Json>> = [];
+  for (const block of response.content) {
+    if (block.type === "text") content.push({ text: block.text });
+    else if (block.type === "image")
+      content.push(imageContent(block.mimeType, block.data));
+    else if (block.type === "audio")
+      throw new BedrockFailure(
+        "Bedrock Converse tool results do not support MCP audio content.",
+        "unsupported_tool_content",
+      );
+    else {
+      // Resource references and embedded text retain their URI and public metadata.
+      const value = jsonSchema.parse(block) as Record<string, Json>;
+      delete value._meta;
+      if (record(value.resource)) {
+        const resource = value.resource;
+        delete resource._meta;
+        if (typeof resource.blob === "string") {
+          if (
+            typeof resource.mimeType === "string" &&
+            resource.mimeType.startsWith("image/")
+          )
+            content.push(imageContent(resource.mimeType, resource.blob));
+          else if (resource.mimeType === "application/pdf")
+            content.push({
+              document: {
+                name: "MCP resource",
+                format: "pdf",
+                source: { bytes: resource.blob },
+              },
+            });
+          else
+            throw new BedrockFailure(
+              "Bedrock cannot render this MCP binary resource type.",
+              "unsupported_tool_content",
+            );
+          delete resource.blob;
+        }
+      }
+      content.push({ json: value });
+    }
+  }
+  if (response.structuredContent !== undefined)
+    content.push({ json: jsonSchema.parse(response.structuredContent) });
+  return content.length ? content : [{ text: "Tool returned no content." }];
+}
+
+function imageContent(mimeType: string, data: string): Record<string, Json> {
+  const format = mimeType.replace(/^image\//, "");
+  if (!["png", "jpeg", "gif", "webp"].includes(format))
+    throw new BedrockFailure(
+      `Bedrock cannot render MCP image content with MIME type ${mimeType}.`,
+      "unsupported_tool_content",
+    );
+  return { image: { format, source: { bytes: data } } };
 }

@@ -3,6 +3,7 @@ import { z } from "zod";
 export const settingsSchema = z
   .object({
     authSource: z.enum(["local", "connection"]).optional(),
+    codeMode: z.boolean().optional(),
     maxTurns: z.number().int().min(1).max(500).default(40),
     reasoningEffort: z
       .enum([
@@ -23,6 +24,8 @@ export const settingsSchema = z
 
 export function validateModelSettings(harness: string, value: unknown) {
   const settings = settingsSchema.parse(value);
+  if (harness !== "codex" && settings.codeMode !== undefined)
+    throw new Error("codeMode is supported only by Codex.");
   if (
     harness === "bedrock" &&
     settings.temperature !== undefined &&

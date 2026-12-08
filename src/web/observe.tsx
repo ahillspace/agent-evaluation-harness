@@ -10,7 +10,7 @@ import {
   selectedAssessment,
 } from "./assessment-controls.js";
 import { AssessmentDialog } from "./assessment-dialog.js";
-import { ReviewDialog } from "./human-review.js";
+import { ReviewDialog, unansweredReviewResultIds } from "./human-review.js";
 import { RunQuestions } from "./observation-questions.js";
 import {
   RunPerformanceSummary,
@@ -55,7 +55,10 @@ export function Observe({
     initialResultId ?? "",
   );
   const [assessing, setAssessing] = useState(false);
-  const [review, setReview] = useState<{ resultId?: string } | null>(null);
+  const [review, setReview] = useState<{
+    resultId?: string;
+    unansweredOnly?: boolean;
+  } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [exported, setExported] = useState<unknown>(null);
   const [error, setError] = useState<unknown>(null);
@@ -236,6 +239,17 @@ export function Observe({
               available.
             </Help>
           </div>
+          {view.results.some((result) => result.status === "failed") &&
+            passDetail.data &&
+            unansweredReviewResultIds(view, passDetail.data).length > 0 && (
+              <button
+                className="button secondary"
+                disabled={!pass || pass.status === "running"}
+                onClick={() => setReview({ unansweredOnly: true })}
+              >
+                Mark unanswered incorrect
+              </button>
+            )}
         </div>
       </div>
       {!canAssess && (
@@ -372,6 +386,7 @@ export function Observe({
           view={view}
           pass={pass}
           resultId={review.resultId}
+          unansweredOnly={review.unansweredOnly}
           onClose={() => setReview(null)}
           onSaved={saved}
         />

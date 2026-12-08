@@ -1,5 +1,5 @@
 import { claudeCommand, claudeEvent } from "./claude.js";
-import { openCodeProvider } from "./model-providers.js";
+import { openCodeCommand } from "./opencode.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -88,12 +88,16 @@ export function buildHarnessCommand(input: {
   conversationId?: string;
   env?: Record<string, string>;
   answerFormatPath?: string;
+  timeoutMs: number;
+  maxOutputBytes?: number;
+  codexNativeCatalogPath?: string;
 }): ProcessSpec {
   const { agent, cwd } = input;
   const settings = validateModelSettings(agent.harness, agent.settings);
   const env = { ...input.env };
   const bridges = createHarnessBridges(input, env);
   if (agent.harness === "codex") {
+    const codeMode = settings.codeMode !== false;
     const disabled = [
       "apps",
       "browser_use",
@@ -122,6 +126,21 @@ export function buildHarnessCommand(input: {
       approval_policy: "never",
       sandbox_mode: "read-only",
     };
+    // Preserve full external schemas when helper tools use Code Mode.
+    if (codeMode)
+      config["features.code_mode.direct_only_tool_namespaces"] = input.mcp.map(
+        (binding) => `mcp__${binding.name}`,
+      );
+    else {
+      if (!input.codexNativeCatalogPath)
+        throw new Error(
+          "Codex native tool mode requires a prepared model catalog.",
+        );
+      config.model_catalog_json = input.codexNativeCatalogPath;
+      config["features.code_mode.enabled"] = false;
+      config["features.multi_agent_v2.disable_native_tools"] = true;
+      config["tools.experimental_request_user_input.enabled"] = false;
+    }
     if (env.OPENAI_API_KEY) {
       config.model_provider = "aeh_openai";
       config["model_providers.aeh_openai.name"] =
@@ -145,7 +164,15 @@ export function buildHarnessCommand(input: {
       config[`mcp_servers.${bridge.name}.command`] = bridge.command;
       config[`mcp_servers.${bridge.name}.args`] = bridge.args;
       config[`mcp_servers.${bridge.name}.required`] = true;
+      // A selected tool must be usable without an unavailable search surface.
+      config[`mcp_servers.${bridge.name}.omit_tools_from`] = ["deferred"];
+      // Preserve complex tool schemas instead of Codex's default 5 KB compaction.
+      config[`mcp_servers.${bridge.name}.tool_input_schema_max_bytes`] =
+        1_048_576;
       config[`mcp_servers.${bridge.name}.startup_timeout_sec`] = 120;
+      // The runtime's invocation deadline owns cancellation, including MCP calls.
+      config[`mcp_servers.${bridge.name}.tool_timeout_sec`] =
+        input.timeoutMs / 1000;
       config[`mcp_servers.${bridge.name}.env_vars`] = Object.keys(env).filter(
         (name) => name.startsWith("AEH_"),
       );
@@ -169,7 +196,7 @@ export function buildHarnessCommand(input: {
       ...(input.conversationId ? [] : ["--sandbox", "read-only", "--cd", cwd]),
       "--enable",
       "skip_host_skill_discovery",
-      "--enable",
+      codeMode ? "--enable" : "--disable",
       "code_mode_host",
       ...disabled.flatMap((feature) => ["--disable", feature]),
       ...Object.entries(config).flatMap(([key, value]) => [
@@ -194,74 +221,21 @@ export function buildHarnessCommand(input: {
     });
   if (agent.harness !== "opencode")
     throw new Error(`Unsupported harness: ${agent.harness}.`);
-  const mcp = Object.fromEntries(
-    bridges.map((bridge) => [
-      bridge.name,
-      {
-        type: "local",
-        command: [bridge.command, ...bridge.args],
-        enabled: true,
-        timeout: 120_000,
-      },
-    ]),
-  );
-  const permission: Record<string, string> = { "*": "deny" };
-  for (const bridge of bridges) {
-    if (bridge.tools.length)
-      for (const tool of bridge.tools)
-        permission[`${bridge.name}_${tool}`] = "allow";
-    else permission[`${bridge.name}_*`] = "allow";
-  }
-  env.XDG_CONFIG_HOME = path.join(cwd, "config");
-  const provider = openCodeProvider(agent.model, env);
-  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
-    $schema: "https://opencode.ai/config.json",
-    share: "disabled",
-    snapshot: false,
-    autoupdate: false,
-    subagent_depth: 0,
-    instructions: [],
-    mcp,
-    provider,
-    agent: {
-      evaluation: {
-        description: `${input.role} agent`,
-        mode: "primary",
-        model: agent.model,
-        prompt: agent.systemPrompt,
-        steps: settings.maxTurns,
-        permission,
-        ...(settings.temperature !== undefined
-          ? { temperature: settings.temperature }
-          : {}),
-        ...(settings.maxOutputTokens !== undefined
-          ? { maxOutputTokens: settings.maxOutputTokens }
-          : {}),
-      },
-    },
-  });
-  return {
-    executable: "opencode",
-    args: [
-      "--pure",
-      "run",
-      "--format",
-      "json",
-      "--dir",
-      cwd,
-      "--agent",
-      "evaluation",
-      "--model",
-      agent.model,
-      ...(input.conversationId ? ["--session", input.conversationId] : []),
-      ...(settings.reasoningEffort
-        ? ["--variant", settings.reasoningEffort]
-        : []),
-    ],
+  return openCodeCommand({
     cwd,
+    prompt: input.prompt,
+    systemPrompt: agent.systemPrompt,
+    model: agent.model,
+    maxTurns: settings.maxTurns,
+    reasoningEffort: settings.reasoningEffort,
+    temperature: settings.temperature,
+    maxOutputTokens: settings.maxOutputTokens,
     env,
-    input: input.prompt,
-  };
+    bridges,
+    conversationId: input.conversationId,
+    timeoutMs: input.timeoutMs,
+    maxOutputBytes: input.maxOutputBytes,
+  });
 }
 
 export function buildTargetPrompt(
@@ -285,7 +259,9 @@ export function buildTargetPrompt(
     question.evaluationGuidance ?? "",
     ...(agent.harness === "codex"
       ? [
-          "Use functions.exec to call await tools.mcp__answer__submit_answer({answer: YOUR_JSON_VALUE}). A text-only final message does not record an answer.",
+          agent.settings.codeMode === false
+            ? "Call mcp__answer.submit_answer directly with your answer as its answer argument. A text-only final message does not record an answer."
+            : "Use functions.exec to call await tools.mcp__answer__submit_answer({answer: YOUR_JSON_VALUE}). A text-only final message does not record an answer.",
         ]
       : []),
   ]
@@ -406,10 +382,14 @@ export function normalizeEvent(
       ].includes(String(nativeCode ?? "")) ||
         message ===
           "Selected model is at capacity. Please try a different model.");
+    const statusCode =
+      typeof details.statusCode === "number"
+        ? details.statusCode
+        : harness === "opencode" && typeof details.status === "number"
+          ? details.status
+          : undefined;
     const data = {
-      ...(typeof details.statusCode === "number"
-        ? { statusCode: details.statusCode }
-        : {}),
+      ...(statusCode === undefined ? {} : { statusCode }),
       ...(capacity ? { providerCode: "model_capacity" } : {}),
     };
     return {

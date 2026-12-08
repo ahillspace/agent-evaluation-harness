@@ -41,6 +41,9 @@
 - Codex and OpenCode discovery reports installed harnesses and available authentication without fabricating models.
 - Tableau connections can be configured and inspected without returning credential values.
 - Target execution emits real normalized tool and message events.
+- Every managed adapter preserves the selected MCP context available through a direct native connection, including nested argument schemas, server instructions, read-only resources, and tool error feedback.
+- MCP allowlists constrain both catalog exposure and execution without discarding selected tool metadata or resource content.
+- Local native-client wire tests exercise MCP context without live provider credentials or model charges.
 - Invocations waiting for a shared Tableau connection emit a waiting event and remain cancellable before provider startup.
 - OpenCode usage includes cache and reasoning components exactly once, deduplicates step identifiers, and preserves unknown usage and cost.
 - Halting an attempt cleans up its process descendants.
@@ -87,7 +90,10 @@ Clearly distinguish implementation coverage from checks blocked by local authent
 - One Run supports named deterministic, LLM, Jev, and human assessment passes with frozen configurations and references.
 - Saved-answer assessment and retry never rerun a target; retry carries successful judgments forward.
 - Failed and oversized judge requests remain unjudged errors with inspectable request and response evidence.
-- Human review preserves untouched judgments, records overrides, and supports notes on failed executions.
+- Human review preserves untouched judgments and records attributed overrides.
+- Failed executions can be explicitly marked incorrect with a reason while preserving their failed attempt and absence of a submitted answer.
+- A correctness override cannot mark an unanswered execution correct or grade a pending execution.
+- Codex supports an explicit native MCP tool mode without changing the default execution mode of saved configurations.
 - Results remembers each Run's selected pass and shows correct / judged accuracy with separate coverage.
 - Research selection retains a fixed eligible objective and coverage guard.
 - Unknown target, researcher, and judge usage appears as unknown instead of zero.

@@ -13,7 +13,14 @@ Credentials remain behind an independent `SecretStore` contract.
 Windows uses Data Protection API for the current account; macOS uses the login Keychain; Linux uses the desktop Secret Service through `secret-tool`.
 
 Codex uses its installed CLI, strict configuration validation, and a replacement instructions file containing the configured system prompt.
-Its target task includes the typed answer submission protocol required by code mode.
+Its optional `codeMode` setting defaults to `true` for existing configurations.
+Set `codeMode` to `false` to disable Code Mode and use native MCP calls for every tool, including answer submission and researcher evidence retrieval.
+The target task uses the typed submission protocol for the selected mode.
+Code Mode does not change the selected external MCP tools' full native argument schemas.
+Native mode validates the exact model ID against the installed Codex bundled catalog before a Run can launch.
+It uses an invocation-local copy of that catalog to select native tools and suppress host tools, preserving the model's other capabilities and leaving global Codex configuration unchanged.
+The runtime records the installed CLI version, source and transformed catalog hashes, and changed tool-enablement fields in a `runtime.configured` event before starting the provider.
+Models absent from the installed catalog fail with a configuration error; update Codex and restart the engine, or use Code Mode.
 OpenCode uses an isolated configuration with external plugins disabled.
 Claude uses its installed CLI with the same selected-tool and typed-submission contracts.
 Managed harnesses deny default host tools and expose only the selected MCP tools and `submit_answer`.

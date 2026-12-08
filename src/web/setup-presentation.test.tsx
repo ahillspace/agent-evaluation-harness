@@ -34,6 +34,25 @@ it("explains agent turn limits beside advanced model settings", () => {
   expect(html).toContain("not the number of questions");
 });
 
+it("offers a Codex Code Mode control and leaves invalid advanced drafts intact", () => {
+  const render = (settings: string, harness = "codex" as "codex" | "claude") =>
+    renderToStaticMarkup(
+      <AgentSettings
+        draft={{ ...initialSetup(), harness, settings }}
+        set={() => {}}
+        connections={[]}
+      />,
+    );
+  expect(render("{}")).toMatch(/aria-label="Use Code Mode"[^>]*checked/);
+  expect(render('{"codeMode":false}')).not.toMatch(
+    /aria-label="Use Code Mode"[^>]*checked/,
+  );
+  const invalid = render('{"codeMode":');
+  expect(invalid).toMatch(/aria-label="Use Code Mode"[^>]*disabled/);
+  expect(invalid).toContain("{&quot;codeMode&quot;:");
+  expect(render("{}", "claude")).not.toContain('aria-label="Use Code Mode"');
+});
+
 it("links connection management to Settings while preserving setup drafts", () => {
   const tools = renderToStaticMarkup(
     <RunTools

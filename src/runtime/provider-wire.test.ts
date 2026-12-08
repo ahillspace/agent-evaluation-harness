@@ -17,14 +17,17 @@ it.skipIf(process.env.AEH_LOCAL_PROVIDER_WIRE !== "1")(
       url: string;
       authorization: string | undefined;
       apiKey: string | string[] | undefined;
+      body: Record<string, unknown>;
     }> = [];
-    const server = createServer((request, response) => {
+    const server = createServer(async (request, response) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
       requests.push({
         url: request.url ?? "",
         authorization: request.headers.authorization,
         apiKey: request.headers["x-api-key"],
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
       });
-      request.resume();
       response.writeHead(403, { "content-type": "application/json" });
       response.end(
         JSON.stringify({
@@ -64,7 +67,7 @@ it.skipIf(process.env.AEH_LOCAL_PROVIDER_WIRE !== "1")(
             harness: "opencode",
             model: `${provider}/${model}`,
             systemPrompt: "Fixture",
-            settings: { maxTurns: 1 },
+            settings: { maxTurns: 1, temperature: 0.2, maxOutputTokens: 37 },
             connections: [],
             tools: [],
           },
@@ -72,8 +75,19 @@ it.skipIf(process.env.AEH_LOCAL_PROVIDER_WIRE !== "1")(
           prompt: "Reply fixture",
           mcp: [],
           role: "judge",
+          timeoutMs: 30_000,
           env: { ...env, OPENCODE_DISABLE_MODELS_FETCH: "true" },
         });
+        // The local fixture has no downloaded provider model catalog.
+        const config = JSON.parse(command.env!.OPENCODE_CONFIG_CONTENT!);
+        config.providers[provider!].models = {
+          [model!]: {
+            modelID: model,
+            name: "Local wire fixture",
+            limit: { context: 200_000, output: 4096 },
+          },
+        };
+        command.env!.OPENCODE_CONFIG_CONTENT = JSON.stringify(config);
         const before = requests.length;
         const result = await supervisor.run({
           ...command,
@@ -89,6 +103,11 @@ it.skipIf(process.env.AEH_LOCAL_PROVIDER_WIRE !== "1")(
         expect(request.apiKey).toBeUndefined();
         expect(request.url).toContain(
           provider === "anthropic" ? "/v1/messages" : "/converse-stream",
+        );
+        expect(request.body).toMatchObject(
+          provider === "anthropic"
+            ? { temperature: 0.2, max_tokens: 37 }
+            : { inferenceConfig: { temperature: 0.2, maxTokens: 37 } },
         );
       }
     } finally {

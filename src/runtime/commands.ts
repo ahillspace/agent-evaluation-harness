@@ -60,7 +60,7 @@ export function resolveExecutable(
     for (const directory of directories) {
       const binary = path.join(
         directory,
-        "node_modules/opencode-ai/node_modules/opencode-windows-x64/bin/opencode.exe",
+        "node_modules/@opencode/cli/bin/opencode.exe",
       );
       if (executableFile(binary)) return binary;
     }

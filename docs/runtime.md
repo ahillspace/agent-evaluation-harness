@@ -14,7 +14,14 @@ Credentials remain behind an independent `SecretStore` contract.
 Windows uses Data Protection API for the current account; macOS uses the login Keychain; Linux uses the desktop Secret Service through `secret-tool`.
 
 Codex uses its installed CLI, strict configuration validation, and a replacement instructions file containing the configured system prompt.
-Its target task includes the typed answer submission protocol required by code mode.
+Its optional `codeMode` setting defaults to `true` for existing configurations.
+Set `codeMode` to `false` to disable Code Mode and use native MCP calls for every tool, including answer submission and researcher evidence retrieval.
+The target task uses the typed submission protocol for the selected mode.
+Code Mode does not change the selected external MCP tools' full native argument schemas.
+Native mode validates the exact model ID against the installed Codex bundled catalog before a Run can launch.
+It uses an invocation-local copy of that catalog to select native tools and suppress host tools, preserving the model's other capabilities and leaving global Codex configuration unchanged.
+The runtime records the installed CLI version, source and transformed catalog hashes, and changed tool-enablement fields in a `runtime.configured` event before starting the provider.
+Models absent from the installed catalog fail with a configuration error; update Codex and restart the engine, or use Code Mode.
 OpenCode uses an isolated configuration with external plugins disabled.
 Claude uses its installed CLI with the same selected-tool and typed-submission contracts.
 With a Bedrock connection, Claude receives `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, the bearer key as `AWS_BEARER_TOKEN_BEDROCK`, and the optional gateway URL as `ANTHROPIC_BEDROCK_BASE_URL`.
@@ -23,9 +30,10 @@ The model ID is passed to `--model` as saved, so Bedrock model IDs, inference pr
 Claude's `environment` setting adds only documented non-secret variables, validated by the shared settings contract.
 Connection and harness variables take precedence over it.
 Managed harnesses deny default host tools and expose only the selected MCP tools and `submit_answer`.
-Claude normally runs with `--tools ""`, which turns off every built-in tool.
-When the agent sets `ENABLE_TOOL_SEARCH` to `true`, `auto`, or `auto:N`, Claude runs with `--tools ToolSearch` instead, because Claude Code disables tool search without that built-in.
-`ToolSearch` is the only built-in added and needs no `--allowedTools` entry under `dontAsk`.
+When MCP tools are selected, Claude runs with only the restricted `Read` tool and the read-only MCP resource helpers `ListMcpResourcesTool`, `ReadMcpResourceTool`, and `ReadMcpResourceDirTool`, so it keeps native resource access and file-backed MCP results without access to unrelated files or sessions.
+Without MCP tools, Claude runs with `--tools ""`, which turns off every built-in tool.
+When the agent sets `ENABLE_TOOL_SEARCH` to `true`, `auto`, or `auto:N`, Claude also receives the `ToolSearch` built-in, because Claude Code disables tool search without it.
+`ToolSearch` is the only built-in that tool search adds and needs no `--allowedTools` entry under `dontAsk`.
 It loads definitions of deferred MCP tools, and `dontAsk` still denies calls to any tool outside `--allowedTools`.
 Its calls are recorded as ordinary tool activity and count toward `maxTurns`; they cannot record an answer.
 The submission server accepts one JSON answer and rejects overwrites.

@@ -865,11 +865,20 @@ export class AssessmentPassService {
           "invalid_input",
           "Explain why this result is excluded.",
         );
-      if (override.verdict !== null && !judgment.attemptId)
-        throw new AppError(
-          "evidence_unavailable",
-          "A failed execution has no sealed answer to judge. Add a note or exclude the result instead.",
-        );
+      if (override.verdict !== null) {
+        const result = this.db.require("result", override.resultId);
+        if (override.verdict === false && result.status === "failed") {
+          if (!override.note?.trim())
+            throw new AppError(
+              "invalid_input",
+              "Explain why this unanswered execution counts as incorrect.",
+            );
+        } else if (result.status !== "completed" || !judgment.attemptId)
+          throw new AppError(
+            "evidence_unavailable",
+            "Only a completed execution with a sealed answer can receive this verdict. A failed execution can be marked incorrect with a reason.",
+          );
+      }
       const previousStatus = judgment.status;
       if (override.exclude) judgment.status = "excluded";
       else if (override.verdict !== null)

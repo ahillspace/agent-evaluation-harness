@@ -1,5 +1,19 @@
 import type { Json } from "../contracts.js";
+import {
+  InitializeResultSchema,
+  LATEST_PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
+} from "@modelcontextprotocol/sdk/types.js";
 import type { ProcessSupervisor, ProcessSpec } from "./process-supervisor.js";
+
+export class McpRequestError extends Error {
+  constructor(
+    readonly rpcError: { code: number; message: string; data?: Json },
+  ) {
+    super(rpcError.message);
+    this.name = "McpRequestError";
+  }
+}
 
 /** A stdio client whose complete process tree belongs to the runtime supervisor. */
 export class McpSession {
@@ -24,25 +38,90 @@ export class McpSession {
           ? AbortSignal.any([command.signal, this.stop.signal])
           : this.stop.signal,
         keepStdinOpen: true,
-        input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "aeh", version: "1" } } })}\n`,
+        input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "aeh", version: "1" } } })}\n`,
         onLine: (line, write) => {
-          let value: { id?: number; result?: unknown; error?: unknown };
+          let value: {
+            id?: unknown;
+            method?: unknown;
+            result?: unknown;
+            error?: unknown;
+          } | null;
           try {
             value = JSON.parse(line);
           } catch {
             return;
           }
-          if (typeof value.id !== "number") return;
+          if (!value || typeof value !== "object" || Array.isArray(value))
+            return;
+          if (Object.hasOwn(value, "method")) {
+            if (typeof value.id === "number" || typeof value.id === "string")
+              write(
+                `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: value.id,
+                  ...(value.method === "ping"
+                    ? { result: {} }
+                    : {
+                        error: { code: -32601, message: "Method not found." },
+                      }),
+                })}\n`,
+              );
+            return;
+          }
+          if (
+            typeof value.id !== "number" ||
+            (!Object.hasOwn(value, "result") && !Object.hasOwn(value, "error"))
+          )
+            return;
           const request = this.pending.get(value.id);
           if (!request) return;
           this.pending.delete(value.id);
           this.writer = write;
-          if (value.error) request.reject(new Error("MCP request failed."));
-          else {
-            if (value.id === 1)
+          if (Object.hasOwn(value, "error")) {
+            const error = value.error as {
+              code?: unknown;
+              message?: unknown;
+              data?: Json;
+            } | null;
+            request.reject(
+              error &&
+                typeof error.code === "number" &&
+                Number.isInteger(error.code) &&
+                typeof error.message === "string"
+                ? new McpRequestError({
+                    code: error.code,
+                    message: error.message,
+                    ...(Object.hasOwn(error, "data")
+                      ? { data: error.data }
+                      : {}),
+                  })
+                : new Error("MCP returned an invalid error response."),
+            );
+          } else {
+            if (value.id === 1) {
+              const initialized = InitializeResultSchema.safeParse(
+                value.result,
+              );
+              if (!initialized.success) {
+                request.reject(
+                  new Error("MCP returned an invalid initialize response."),
+                );
+                return;
+              }
+              if (
+                !SUPPORTED_PROTOCOL_VERSIONS.includes(
+                  initialized.data.protocolVersion,
+                )
+              ) {
+                request.reject(
+                  new Error("MCP returned an unsupported protocol version."),
+                );
+                return;
+              }
               write(
                 `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
               );
+            }
             request.resolve(value.result);
           }
         },

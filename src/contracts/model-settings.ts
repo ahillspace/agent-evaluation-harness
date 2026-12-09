@@ -4,6 +4,7 @@ import { claudeEnvironmentSchema } from "./claude-environment.js";
 export const settingsSchema = z
   .object({
     authSource: z.enum(["local", "connection"]).optional(),
+    codeMode: z.boolean().optional(),
     maxTurns: z.number().int().min(1).max(500).default(40),
     reasoningEffort: z
       .enum([
@@ -29,6 +30,8 @@ export function validateModelSettings(harness: string, value: unknown) {
     throw new Error(
       `${harness} does not support environment settings. They apply only to Claude Code.`,
     );
+  if (harness !== "codex" && settings.codeMode !== undefined)
+    throw new Error("codeMode is supported only by Codex.");
   if (
     harness === "bedrock" &&
     settings.temperature !== undefined &&

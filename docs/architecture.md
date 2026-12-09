@@ -139,6 +139,20 @@ Windows, macOS, and Linux use the same connection, provider, and invocation work
 Provider adapters do not choose an operating system or import concrete platform implementations.
 
 `ProcessSupervisor` owns shared invocation scheduling, output bounds, deadlines, cancellation, and shutdown.
+Codex MCP calls use the invocation timeout instead of a shorter native per-tool default; the supervisor still enforces the total invocation deadline.
+Selected Codex MCP tools expose their argument schemas at startup rather than requiring deferred tool search, with a 1 MiB schema compaction threshold.
+External MCP calls use native JSON schemas because Code Mode can reduce complex nested argument types to unknown.
+Codex's optional `codeMode` setting defaults to enabled for existing configurations; disabling it also exposes answer and evidence helpers as native MCP tools.
+The shared MCP connection bridge filters tool catalogs and rejects unselected calls while preserving selected definitions, initialization instructions, resource methods, and tool or protocol errors.
+Bidirectional JSON-RPC request IDs are independent; a server request cannot consume the correlation for a client response.
+Claude retains restricted access to its own native result files and read-only MCP resource helpers, without granting access to unrelated files or sessions.
+OpenCode uses the version 2.3.2 configuration and CLI contract, native tool schemas, connection-scoped resource permissions, and the invocation's output budget.
+Resuming OpenCode first checks local session metadata without starting MCP servers or calling a model, because its native resume command otherwise creates a missing session with the requested ID.
+Native OpenCode output truncation becomes an explicit execution-limit failure rather than grading an answer based on inaccessible partial output.
+Bedrock forwards initialization instructions, complete input schemas, recoverable JSON-RPC errors, and available resource readers through Converse.
+Its provider projection preserves text and structured data, renders supported image and PDF content, and excludes client-private `_meta` from model requests.
+Unsupported media fails explicitly; it is never silently treated as usable text.
+Native client transformations and model modality limits remain distinct from information discarded by an adapter.
 Process drivers own native launch, durable scope identity, cleanup, and startup recovery.
 Windows Job Objects enforce hard descendant limits; macOS and Linux managed process groups support cooperative providers without claiming equivalent containment.
 Executable resolution owns platform launcher mechanics separately from process coordination.
@@ -254,7 +268,9 @@ Completed abstentions and failed target executions do not become automatic judge
 No assessment operation invokes the target agent.
 
 Human derivation copies the entire parent judgment set and records reviewer, note, previous judgment, and timestamp for each edited result.
-Failed executions accept notes and explicit exclusions but cannot receive a correctness verdict without a sealed answer.
+Failed executions accept notes, explicit exclusions, or an explicit incorrect human verdict with a reason.
+That verdict assesses the failure to answer, preserves the failed attempt and its error, and never creates a submitted answer or a model judge result.
+Correct verdicts still require completed, sealed answer evidence; pending and active executions cannot receive a correctness override.
 Reviewing a paused original creates an immutable parent snapshot before the derived review.
 Pass exports include frozen references and judge request, response, error, and evidence-hash provenance when available.
 Observation projections omit raw requests, responses, and reference payloads; deliberate pass reads retrieve them.

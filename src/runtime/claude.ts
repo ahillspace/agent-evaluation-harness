@@ -21,15 +21,30 @@ function claudeProviderEnvironment(
   };
 }
 /**
- * Selects the Claude Code built-in tools for `--tools`. Every built-in stays
- * off unless the agent enables MCP tool search, which Claude Code performs
- * through its ToolSearch built-in; that one is exposed alone, so no file,
- * shell, web, or agent tool becomes reachable. ToolSearch only loads deferred
- * MCP tool definitions; `dontAsk` still denies calls outside `--allowedTools`.
+ * Selects the Claude Code built-in tools for `--tools`. With MCP bridges,
+ * Claude keeps native resource access and file-backed MCP results; restricted
+ * Read permits this session's result files, not unrelated outside paths.
+ * When the agent enables MCP tool search, which Claude Code performs through
+ * its ToolSearch built-in, that tool is added too. No shell, web, agent, or
+ * other built-in becomes reachable. ToolSearch only loads deferred MCP tool
+ * definitions; `dontAsk` still denies calls outside `--allowedTools`.
  */
-function claudeBuiltinTools(environment: Record<string, string> = {}): string {
+function claudeBuiltinTools(
+  hasBridges: boolean,
+  environment: Record<string, string> = {},
+): string {
   const toolSearch = environment.ENABLE_TOOL_SEARCH ?? "false";
-  return /^(?:true|auto(?::\d+)?)$/.test(toolSearch) ? "ToolSearch" : "";
+  return [
+    ...(hasBridges
+      ? [
+          "Read",
+          "ListMcpResourcesTool",
+          "ReadMcpResourceTool",
+          "ReadMcpResourceDirTool",
+        ]
+      : []),
+    ...(/^(?:true|auto(?::\d+)?)$/.test(toolSearch) ? ["ToolSearch"] : []),
+  ].join(",");
 }
 interface Bridge {
   name: string;
@@ -75,7 +90,7 @@ export function claudeCommand(input: {
       "--settings",
       JSON.stringify({ disableAllHooks: true, autoMemoryEnabled: false }),
       "--tools",
-      claudeBuiltinTools(input.environment),
+      claudeBuiltinTools(input.bridges.length > 0, input.environment),
       "--permission-mode",
       "dontAsk",
       "--strict-mcp-config",

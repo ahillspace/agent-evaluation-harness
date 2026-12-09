@@ -10,36 +10,66 @@ type ReviewChange = {
   note: string;
 };
 
+export function unansweredReviewResultIds(view: RunView, pass: AssessmentPass) {
+  return view.results
+    .filter(
+      (result) =>
+        result.status === "failed" &&
+        pass.judgments.some(
+          (judgment) =>
+            judgment.resultId === result.id &&
+            !["excluded", "incorrect"].includes(judgment.status),
+        ),
+    )
+    .map((result) => result.id);
+}
+
 export function ReviewDialog({
   view,
   pass,
   resultId,
+  unansweredOnly = false,
   onClose,
   onSaved,
 }: {
   view: RunView;
   pass: AssessmentPass;
   resultId?: string;
+  unansweredOnly?: boolean;
   onClose: () => void;
   onSaved: (id: string) => void;
 }) {
-  const [selected, setSelected] = useState(
-    resultId ?? view.results[0]?.id ?? "",
+  const resultIds = unansweredOnly
+    ? unansweredReviewResultIds(view, pass)
+    : view.results.map((result) => result.id);
+  const [selected, setSelected] = useState(resultId ?? resultIds[0] ?? "");
+  const [changes, setChanges] = useState<Record<string, ReviewChange>>(() =>
+    unansweredOnly
+      ? Object.fromEntries(
+          resultIds.map((id) => [id, { choice: "incorrect", note: "" }]),
+        )
+      : {},
   );
-  const [changes, setChanges] = useState<Record<string, ReviewChange>>({});
-  const [name, setName] = useState(`Human review of ${pass.name}`);
+  const [name, setName] = useState(
+    unansweredOnly
+      ? `Unanswered marked incorrect - ${pass.name}`
+      : `Human review of ${pass.name}`,
+  );
   const [reviewer, setReviewer] = useState("Local reviewer");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const change = changes[selected] ?? { choice: "note", note: "" };
   const judgment = pass.judgments.find((item) => item.resultId === selected);
   const result = view.results.find((item) => item.id === selected);
+  const attemptId = result?.completedAttemptId ?? result?.attemptIds.at(-1);
+  const attemptSummary = view.attempts.find((item) => item.id === attemptId);
   const evidence = useResource(
     "runs.attempt",
-    { runId: view.run.id, attemptId: result?.completedAttemptId ?? "" },
+    { runId: view.run.id, attemptId: attemptId ?? "" },
     undefined,
-    !!result?.completedAttemptId,
+    !!attemptId,
   );
+  const attempt = evidence.data?.attempt ?? attemptSummary;
   const question = (
     pass.configuration.referenceBank ?? view.run.manifest.bank
   ).questions.find((item) => item.id === result?.questionId);
@@ -78,7 +108,7 @@ export function ReviewDialog({
   };
   return (
     <Modal
-      title="Review judgments"
+      title={unansweredOnly ? "Mark unanswered incorrect" : "Review judgments"}
       onClose={() => {
         if (!pending) onClose();
       }}
@@ -87,6 +117,14 @@ export function ReviewDialog({
         Start from {pass.name}. Change judgments or add notes. Untouched
         judgments carry forward into your named score.
       </p>
+      {unansweredOnly && (
+        <p className="notice">
+          {resultIds.length} unanswered question
+          {resultIds.length === 1 ? "" : "s"} will count as incorrect in this
+          reviewed score. Excluded questions and those already marked incorrect
+          stay unchanged. Original attempts and scores remain available.
+        </p>
+      )}
       <ErrorNotice error={error ?? evidence.error} />
       <fieldset className="judge-fieldset stack" disabled={pending}>
         <div className="review-basis">
@@ -106,12 +144,14 @@ export function ReviewDialog({
             value={selected}
             onChange={(event) => setSelected(event.target.value)}
           >
-            {view.results.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.questionId} · repetition {item.repetition}
-                {changes[item.id] ? " · edited" : ""}
-              </option>
-            ))}
+            {view.results
+              .filter((item) => resultIds.includes(item.id))
+              .map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.questionId} · repetition {item.repetition}
+                  {changes[item.id] ? " · edited" : ""}
+                </option>
+              ))}
           </select>
         </Field>
         <p>
@@ -144,34 +184,61 @@ export function ReviewDialog({
         </div>
         {result?.status !== "completed" && (
           <p className="notice">
-            This question has no completed answer. Review notes stay saved
-            alongside its execution status.
+            This question has no completed answer. You can mark a failed
+            execution incorrect with a reason, add a note, or exclude it.
+            {attempt?.error && <> {attempt.error}</>}
           </p>
         )}
-        <Field label="Review decision">
-          <select
-            aria-label="Review decision"
-            value={change.choice}
-            onChange={(event) =>
-              update({ choice: event.target.value as ReviewChange["choice"] })
-            }
-          >
-            <option value="note">Keep judgment and add a note</option>
-            <option value="correct" disabled={result?.status !== "completed"}>
-              Pass
-            </option>
-            <option value="incorrect" disabled={result?.status !== "completed"}>
-              Fail
-            </option>
-            <option value="excluded">Exclude from this score</option>
-          </select>
-        </Field>
-        <Field label="Reason or review note">
+        {!unansweredOnly && (
+          <Field label="Review decision">
+            <select
+              aria-label="Review decision"
+              value={change.choice}
+              onChange={(event) =>
+                update({ choice: event.target.value as ReviewChange["choice"] })
+              }
+            >
+              <option value="note">Keep judgment and add a note</option>
+              <option value="correct" disabled={result?.status !== "completed"}>
+                Pass
+              </option>
+              <option
+                value="incorrect"
+                disabled={
+                  !result || !["completed", "failed"].includes(result.status)
+                }
+              >
+                Fail
+              </option>
+              <option value="excluded">Exclude from this score</option>
+            </select>
+          </Field>
+        )}
+        <Field
+          label={
+            unansweredOnly
+              ? "Reason for marking unanswered questions incorrect"
+              : "Reason or review note"
+          }
+        >
           <textarea
-            aria-label="Reason or review note"
+            aria-label={
+              unansweredOnly
+                ? "Reason for marking unanswered questions incorrect"
+                : "Reason or review note"
+            }
             rows={4}
             value={change.note}
-            onChange={(event) => update({ note: event.target.value })}
+            onChange={(event) => {
+              const note = event.target.value;
+              if (unansweredOnly)
+                setChanges(
+                  Object.fromEntries(
+                    resultIds.map((id) => [id, { choice: "incorrect", note }]),
+                  ),
+                );
+              else update({ note });
+            }}
           />
         </Field>
         <Field label="Reviewer">

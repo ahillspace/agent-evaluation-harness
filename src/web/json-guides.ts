@@ -16,6 +16,17 @@ export function modelSettingsGuide(harness: string): JsonGuide {
             }
           : { maxTurns: 40, reasoningEffort: "medium" },
     fields: [
+      ...(harness === "codex"
+        ? [
+            {
+              key: "codeMode",
+              description:
+                "Use Code Mode for helper tools, or native calls for every tool when false.",
+              values: "true or false",
+              default: "true",
+            },
+          ]
+        : []),
       {
         key: "maxTurns",
         description:

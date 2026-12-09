@@ -36,6 +36,7 @@ Set `AEH_DATA_DIRECTORY` to choose another directory, or `PORT` to choose anothe
 Only one engine can own a workspace at a time.
 
 For a local provider harness, install its CLI separately and make it available on `PATH`.
+OpenCode requires version 2.3.2 or newer.
 Sign in through that CLI for subscription access, or save a compatible provider connection in **Settings**.
 The built-in Bedrock Converse harness uses a saved Bedrock connection without another agent CLI.
 
@@ -56,6 +57,9 @@ See [platform support and remaining checks](docs/macos-support.md).
 
 For Tableau questions, select a saved Tableau connection and the tools the agent needs.
 An empty tool selection provides no Tableau tools.
+Connected harnesses receive the selected MCP tool definitions, server instructions, results, and available read-only resource context through their native client interfaces.
+Configured execution limits and native client capabilities still apply.
+Built-in Bedrock reports unsupported media as an execution error rather than silently discarding it.
 The agent receives question text, public context, and published answer requirements; expected values remain private.
 
 Each run freezes its selected questions, target configuration, evaluator, and limits.

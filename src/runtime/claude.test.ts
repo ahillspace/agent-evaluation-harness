@@ -27,17 +27,27 @@ function targetArgs(environment?: Record<string, string>): string[] {
     prompt: "question",
     mcp: [tableau],
     role: "target",
+    timeoutMs: 30_000,
   }).args;
 }
 function flag(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
   return index === -1 ? undefined : args[index + 1];
 }
+const nativeResourceTools = [
+  "Read",
+  "ListMcpResourcesTool",
+  "ReadMcpResourceTool",
+  "ReadMcpResourceDirTool",
+];
 it.each(["true", "auto", "auto:30"])(
-  "exposes only the ToolSearch built-in when ENABLE_TOOL_SEARCH is %s",
+  "adds only the ToolSearch built-in when ENABLE_TOOL_SEARCH is %s",
   (value) => {
     const args = targetArgs({ ENABLE_TOOL_SEARCH: value });
-    expect(flag(args, "--tools")).toBe("ToolSearch");
+    expect(flag(args, "--tools")?.split(",")).toEqual([
+      ...nativeResourceTools,
+      "ToolSearch",
+    ]);
     expect(args.filter((arg) => arg === "--tools")).toHaveLength(1);
     expect(flag(args, "--allowedTools")?.split(",")).toEqual([
       "mcp__tableau__query-datasource",
@@ -50,14 +60,14 @@ it.each([
   ["false", { ENABLE_TOOL_SEARCH: "false" }],
   ["set without tool search", { DISABLE_PROMPT_CACHING: "1" }],
 ])(
-  "keeps every Claude built-in off when tool search is %s",
+  "keeps ToolSearch off and only native MCP result tools on when tool search is %s",
   (_label, environment) => {
     const args = targetArgs(environment);
-    expect(flag(args, "--tools")).toBe("");
+    expect(flag(args, "--tools")?.split(",")).toEqual(nativeResourceTools);
     expect(args).not.toContain("ToolSearch");
   },
 );
-it("never exposes a file, shell, web, agent, or other built-in tool, even with tool search enabled", () => {
+it("never exposes a shell, web, agent, or other unrestricted built-in tool, even with tool search enabled", () => {
   for (const environment of [
     undefined,
     { ENABLE_TOOL_SEARCH: "false" },
@@ -67,7 +77,9 @@ it("never exposes a file, shell, web, agent, or other built-in tool, even with t
     const args = targetArgs(environment);
     const builtins = flag(args, "--tools")!.split(",").filter(Boolean);
     expect(
-      builtins.every((tool) => tool === "ToolSearch"),
+      builtins.every((tool) =>
+        [...nativeResourceTools, "ToolSearch"].includes(tool),
+      ),
       `--tools ${JSON.stringify(builtins)}`,
     ).toBe(true);
     expect(args).toContain("--restricted");
@@ -78,6 +90,7 @@ it("never exposes a file, shell, web, agent, or other built-in tool, even with t
         .split(",")
         .every((tool) => tool.startsWith("mcp__")),
     ).toBe(true);
+    expect(args).not.toContain("--add-dir");
     expect(args).not.toContain("--dangerously-skip-permissions");
     expect(args).not.toContain("--disallowedTools");
   }
@@ -139,6 +152,7 @@ it("isolates Claude builtins and resumes the exact researcher conversation", () 
     prompt: "question",
     mcp: [],
     role: "researcher",
+    timeoutMs: 30_000,
     conversationId: "session",
   });
   expect(command.executable).toBe("claude");
@@ -149,7 +163,10 @@ it("isolates Claude builtins and resumes the exact researcher conversation", () 
       command.args.indexOf("--tools"),
       command.args.indexOf("--tools") + 2,
     ),
-  ).toEqual(["--tools", ""]);
+  ).toEqual([
+    "--tools",
+    "Read,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool",
+  ]);
   expect(command.args).toContain("mcp__evidence__read_evidence");
   expect(
     command.args.slice(
@@ -158,6 +175,41 @@ it("isolates Claude builtins and resumes the exact researcher conversation", () 
     ),
   ).toEqual(["--resume", "session"]);
   expect(command.args).not.toContain("--no-session-persistence");
+});
+it("keeps native MCP result reading restricted without granting outside file access", () => {
+  const command = buildHarnessCommand({
+    agent,
+    cwd: "/isolated",
+    prompt: "question",
+    mcp: [],
+    role: "target",
+    timeoutMs: 30_000,
+  });
+  expect(command.args[command.args.indexOf("--tools") + 1]?.split(",")).toEqual(
+    [
+      "Read",
+      "ListMcpResourcesTool",
+      "ReadMcpResourceTool",
+      "ReadMcpResourceDirTool",
+    ],
+  );
+  expect(command.args).toContain("--restricted");
+  expect(command.args[command.args.indexOf("--permission-mode") + 1]).toBe(
+    "dontAsk",
+  );
+  expect(command.args[command.args.indexOf("--allowedTools") + 1]).toBe(
+    "mcp__answer__submit_answer",
+  );
+  expect(command.args).not.toContain("--add-dir");
+  const judge = buildHarnessCommand({
+    agent,
+    cwd: "/isolated",
+    prompt: "question",
+    mcp: [],
+    role: "judge",
+    timeoutMs: 30_000,
+  });
+  expect(judge.args[judge.args.indexOf("--tools") + 1]).toBe("");
 });
 it("normalizes Claude content, errors, and cumulative usage", () => {
   expect(
@@ -198,6 +250,7 @@ it("runs Claude Code on Amazon Bedrock with the saved bearer key, region, and ga
     prompt: "question",
     mcp: [],
     role: "target",
+    timeoutMs: 30_000,
     env: {
       AWS_BEARER_TOKEN_BEDROCK: "fixture-bedrock-key",
       AMAZON_BEDROCK_BASE_URL: "https://gateway.example.com/bedrock",
@@ -226,6 +279,7 @@ it("uses the default Bedrock endpoint for the region when the connection has no 
     prompt: "question",
     mcp: [],
     role: "target",
+    timeoutMs: 30_000,
     env: {
       AWS_BEARER_TOKEN_BEDROCK: "fixture-bedrock-key",
       AWS_REGION: "eu-west-1",
@@ -249,6 +303,7 @@ it("keeps Anthropic connections and local sign-in off the Bedrock path", () => {
       prompt: "question",
       mcp: [],
       role: "target",
+      timeoutMs: 30_000,
       env,
     });
     expect(command.env).not.toHaveProperty("CLAUDE_CODE_USE_BEDROCK");
@@ -270,6 +325,7 @@ it("applies the agent's Claude Code environment settings to the process", () => 
     prompt: "question",
     mcp: [],
     role: "target",
+    timeoutMs: 30_000,
     env: {
       AWS_BEARER_TOKEN_BEDROCK: "fixture-bedrock-key",
       AWS_REGION: "us-west-2",

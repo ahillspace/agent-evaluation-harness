@@ -48,17 +48,28 @@ export async function discoverHarness(
       return info;
     }
     if (harness === "opencode") {
+      const match = info.version.match(/(\d+)\.(\d+)\.(\d+)/);
+      if (
+        !match ||
+        Number(match[1]) < 2 ||
+        (Number(match[1]) === 2 &&
+          (Number(match[2]) < 3 ||
+            (Number(match[2]) === 3 && Number(match[3]) < 2)))
+      ) {
+        info.available = false;
+        throw new Error("OpenCode 2.3.2 or newer is required for evaluation.");
+      }
       const [models, auth] = await Promise.all([
         supervisor.run({
           executable: harness,
-          args: ["--pure", "models"],
+          args: ["--standalone", "models"],
           cwd,
           processLimit: 5,
           timeoutMs: 45_000,
         }),
         supervisor.run({
           executable: harness,
-          args: ["--pure", "auth", "list"],
+          args: ["--standalone", "auth", "list", "--format", "json"],
           cwd,
           processLimit: 3,
           timeoutMs: 20_000,
@@ -66,6 +77,8 @@ export async function discoverHarness(
       ]);
       if (models.exitCode !== 0 || models.timedOut)
         throw new Error("OpenCode model discovery failed.");
+      if (auth.exitCode !== 0 || auth.timedOut)
+        throw new Error("OpenCode authentication discovery failed.");
       info.models = [
         ...new Set(
           models.stdout
@@ -74,8 +87,16 @@ export async function discoverHarness(
             .filter((line) => /^[a-z0-9][a-z0-9._-]*\/\S+$/i.test(line)),
         ),
       ].map((id) => ({ id, name: id, provider: id.split("/")[0] }));
-      info.authenticated = /[1-9]\d* credential/i.test(
-        auth.stdout + auth.stderr,
+      const integrations: unknown = JSON.parse(auth.stdout);
+      if (!Array.isArray(integrations))
+        throw new Error(
+          "OpenCode authentication discovery returned invalid data.",
+        );
+      info.authenticated = integrations.some(
+        (integration) =>
+          record(integration) &&
+          Array.isArray(integration.connections) &&
+          integration.connections.length > 0,
       );
       return info;
     }

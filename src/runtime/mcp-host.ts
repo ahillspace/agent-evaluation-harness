@@ -39,7 +39,10 @@ if (mode === "connection") {
     command: string;
     args: string[];
     env: Record<string, string>;
+    tools?: string[];
   };
+  const selected = binding.tools?.length ? new Set(binding.tools) : undefined;
+  const pendingToolLists = new Set<unknown>();
   const inherited = [
     "PATH",
     "PATHEXT",
@@ -66,7 +69,41 @@ if (mode === "connection") {
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  child.stdout.pipe(process.stdout);
+  const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  output.on("line", (line) => {
+    if (selected && pendingToolLists.size) {
+      try {
+        const response = JSON.parse(line) as {
+          id?: unknown;
+          method?: unknown;
+          result?: { tools?: unknown[] };
+          error?: unknown;
+        } | null;
+        if (
+          response &&
+          !Object.hasOwn(response, "method") &&
+          (Object.hasOwn(response, "result") ||
+            Object.hasOwn(response, "error")) &&
+          pendingToolLists.delete(response.id) &&
+          Array.isArray(response.result?.tools)
+        ) {
+          response.result.tools = response.result.tools.filter(
+            (tool) =>
+              tool !== null &&
+              typeof tool === "object" &&
+              "name" in tool &&
+              typeof tool.name === "string" &&
+              selected.has(tool.name),
+          );
+          process.stdout.write(`${JSON.stringify(response)}\n`);
+          return;
+        }
+      } catch {
+        // Preserve malformed provider output for the native client to handle.
+      }
+    }
+    process.stdout.write(`${line}\n`);
+  });
   child.stderr.on("data", () => {
     /* Provider diagnostics can contain credentials. */
   });
@@ -84,7 +121,34 @@ if (mode === "connection") {
     if (line.length > 2_000_000) {
       child.kill();
       lines.close();
-    } else child.stdin.write(`${line}\n`);
+      return;
+    }
+    if (selected) {
+      try {
+        const request = JSON.parse(line) as {
+          id?: unknown;
+          method?: string;
+          params?: { name?: string };
+        } | null;
+        if (request?.method === "tools/list" && request.id !== undefined)
+          pendingToolLists.add(request.id);
+        if (
+          request?.method === "tools/call" &&
+          typeof request.params?.name === "string" &&
+          !selected.has(request.params.name)
+        ) {
+          if (request.id !== undefined)
+            failure(
+              request.id,
+              "The requested tool is not enabled for this invocation.",
+            );
+          return;
+        }
+      } catch {
+        // Provider validation owns malformed protocol requests.
+      }
+    }
+    child.stdin.write(`${line}\n`);
   });
   lines.on("close", () => child.stdin.end());
 } else {

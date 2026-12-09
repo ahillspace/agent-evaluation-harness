@@ -31,6 +31,23 @@ it("does not inherit unrelated host credentials", () => {
   expect(inheritedEnvironment()).not.toHaveProperty("AWS_SECRET_ACCESS_KEY");
   expect(inheritedEnvironment()).not.toHaveProperty("OPENAI_API_KEY");
 });
+it("resolves the OpenCode V2 native executable behind a Windows npm launcher", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "aeh-opencode-npm-"));
+  directories.push(directory);
+  const binary = path.join(
+    directory,
+    "node_modules/@opencode/cli/bin/opencode.exe",
+  );
+  await mkdir(path.dirname(binary), { recursive: true });
+  await writeFile(binary, "fixture", { mode: 0o700 });
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    expect(resolveExecutable("opencode", { PATH: directory })).toBe(binary);
+  } finally {
+    Object.defineProperty(process, "platform", descriptor);
+  }
+});
 it.skipIf(process.platform === "win32")(
   "resolves executable symlinks and rejects directories and files without execute permission",
   async () => {

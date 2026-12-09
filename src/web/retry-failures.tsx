@@ -33,7 +33,7 @@ export function RetryFailures({ view }: { view: RunView }) {
         disabled={!settled}
         title={
           settled
-            ? "Retry execution failures without repeating graded answers"
+            ? "Retry execution failures without repeating completed answers"
             : (view.retryEligibility?.reason ?? "Retry is not available")
         }
         onClick={() => setOpen(true)}
@@ -50,7 +50,7 @@ export function RetryFailures({ view }: { view: RunView }) {
           <div className="stack">
             <p>
               Retry {failed.length} unanswered questions using the same frozen
-              questions, agent settings, and evaluation rules. Incorrect answers
+              questions, agent settings, and evaluation rules. Completed answers
               are excluded.
             </p>
             <p className="subtle">

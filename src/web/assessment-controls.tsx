@@ -94,8 +94,10 @@ export function AssessmentScore({
             <Help label="Score coverage">
               Accuracy is correct judgments divided by completed pass or fail
               judgments. Unanswered questions, missing judgments, and assessment
-              errors do not count as incorrect answers. Coverage shows how many
-              eligible questions have a judgment.
+              errors do not automatically count as incorrect. Marking an
+              unanswered execution incorrect requires a review reason and keeps
+              the original execution record. Coverage shows how many eligible
+              questions have a judgment.
             </Help>
           </small>
         </>

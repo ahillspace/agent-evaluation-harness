@@ -38,6 +38,7 @@ import {
 } from "../contracts.js";
 import { ConnectionService } from "./connections.js";
 import { discoverHarness } from "./discovery.js";
+import { CodexNativeCatalog } from "./codex-model-catalog.js";
 import {
   buildHarnessCommand,
   codexCapacityNotAdmitted,
@@ -52,6 +53,10 @@ import { createPlatformServices, type PlatformServices } from "./platform.js";
 import { ConnectionGate, tableauSessionKey } from "./connection-gate.js";
 import { withInvocationDeadline } from "./deadline.js";
 import { JevClassifier } from "./jev.js";
+import {
+  openCodeConversationExists,
+  openCodeToolOutputTruncated,
+} from "./opencode.js";
 import { validateSubmittedAnswer } from "../contracts/answer-format.js";
 import { TargetRegistry } from "./targets/registry.js";
 import { ManagedTargetAdapter } from "./targets/managed.js";
@@ -121,6 +126,7 @@ class LocalRuntime implements RuntimePort {
   readonly classifier: JevClassifier;
   private readonly supervisor: ProcessSupervisor;
   private readonly connections: ConnectionService;
+  private readonly codexNativeCatalog: CodexNativeCatalog;
   private readonly connectionGate = new ConnectionGate();
   private readonly directory: string;
   private readonly maxConcurrency: number;
@@ -131,6 +137,10 @@ class LocalRuntime implements RuntimePort {
     this.directory = path.resolve(options.stateDirectory);
     this.maxConcurrency = options.maxConcurrency ?? 4;
     this.supervisor = platform.supervisor;
+    this.codexNativeCatalog = new CodexNativeCatalog(
+      this.supervisor,
+      path.join(this.directory, "codex-model-catalog"),
+    );
     this.connections = new ConnectionService(this.directory, platform.secrets);
     this.classifier = new JevClassifier(this.connections);
     this.externalTargets = new ExternalTargetCatalog(
@@ -243,6 +253,19 @@ class LocalRuntime implements RuntimePort {
         `Unsupported harness: ${agent.harness}.`,
       );
     const settings = validateModelSettings(agent.harness, agent.settings);
+    if (agent.harness === "codex" && settings.codeMode === false) {
+      await this.ensureLocal();
+      try {
+        await this.codexNativeCatalog.validate(agent.model);
+      } catch (error) {
+        throw new RuntimeFailure(
+          "configuration_error",
+          error instanceof Error
+            ? error.message
+            : "Codex native mode metadata validation failed.",
+        );
+      }
+    }
     const bindings = await Promise.all(
       agent.connections.map((binding) => this.connections.freeze(binding)),
     );
@@ -654,7 +677,7 @@ class LocalRuntime implements RuntimePort {
         connections: input.configuration.connections.filter(
           (binding) => binding.provider !== "tableau",
         ),
-        systemPrompt: `${input.configuration.systemPrompt}\nResearch by requesting evidence explicitly with read_evidence. ${input.configuration.harness === "codex" ? "Use functions.exec with await tools.mcp__evidence__read_evidence({runId: RUN_ID, includeGold: BOOLEAN}) to read evidence." : ""} Return only JSON: {"message":string,"proposal":optional complete agent configuration,"disposition":"keep"|"discard","control":"continue"|"stop","stopCategory":optional "complete"|"blocked","reason":string}. Disposition applies to the evaluated configuration independently of whether research continues. Keep and stop can appear together. Follow the session early-stop policy. Preserve the frozen limits and change only allowed fields.`,
+        systemPrompt: `${input.configuration.systemPrompt}\nResearch by requesting evidence explicitly with read_evidence. ${input.configuration.harness === "codex" ? (input.configuration.settings.codeMode === false ? "Call mcp__evidence.read_evidence directly with runId and includeGold to request evidence." : "Use functions.exec with await tools.mcp__evidence__read_evidence({runId: RUN_ID, includeGold: BOOLEAN}) to read evidence.") : ""} Return only JSON: {"message":string,"proposal":optional complete agent configuration,"disposition":"keep"|"discard","control":"continue"|"stop","stopCategory":optional "complete"|"blocked","reason":string}. Disposition applies to the evaluated configuration independently of whether research continues. Keep and stop can appear together. Follow the session early-stop policy. Preserve the frozen limits and change only allowed fields.`,
       };
       const output = await this.invoke({
         agent,
@@ -697,6 +720,31 @@ class LocalRuntime implements RuntimePort {
 
   private async invokeWithinDeadline(input: InvocationInput) {
     await this.ensureLocal();
+    const codexNativeCatalogPath =
+      input.agent.harness === "codex" && input.agent.settings.codeMode === false
+        ? await this.codexNativeCatalog.prepare({
+            model: input.agent.model,
+            directory: input.directory,
+            timeoutMs: input.timeoutMs,
+            signal: input.signal,
+          })
+        : undefined;
+    if (codexNativeCatalogPath)
+      input.onEvent?.({
+        type: "runtime.configured",
+        message: "Codex is configured for native MCP tool calls.",
+        data: jsonSchema.parse(
+          JSON.parse(
+            await readFile(
+              path.join(
+                input.directory,
+                "native-model-catalog-provenance.json",
+              ),
+              "utf8",
+            ),
+          ),
+        ),
+      });
     const material = await this.connections.materialize(
       input.agent.connections,
       input.agent.tools,
@@ -768,7 +816,25 @@ class LocalRuntime implements RuntimePort {
       conversationId: input.conversationId,
       env,
       answerFormatPath: input.answerFormatPath,
+      timeoutMs: input.timeoutMs,
+      maxOutputBytes: input.maxOutputBytes,
+      codexNativeCatalogPath,
     });
+    if (
+      input.agent.harness === "opencode" &&
+      input.conversationId &&
+      !(await openCodeConversationExists({
+        supervisor: this.supervisor,
+        command,
+        conversationId: input.conversationId,
+        signal: input.signal,
+        timeoutMs: input.timeoutMs,
+      }))
+    )
+      throw new RuntimeFailure(
+        "continuity_failed",
+        "The saved OpenCode conversation is unavailable; refusing to create a replacement.",
+      );
     const transcript: Json[] = [];
     let transcriptComplete = true;
     let text = "",
@@ -885,6 +951,21 @@ class LocalRuntime implements RuntimePort {
           if (event?.type === "usage") invocationUsage.add(event.data);
           if (event && event.type !== "conversation.started")
             input.onEvent?.(event);
+          if (
+            input.agent.harness === "opencode" &&
+            openCodeToolOutputTruncated(raw)
+          )
+            throw new RuntimeFailure(
+              "output_limit",
+              "OpenCode truncated a tool result at the configured output limit. No partial answer will be graded.",
+              {
+                category: "harness",
+                transient: false,
+                retrySafety: "unknown",
+                usage: invocationUsage.value(),
+              },
+              { transcript, text },
+            );
         },
       });
     } finally {

@@ -1,0 +1,187 @@
+import { expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { AssessmentPass, RunView } from "../contracts.js";
+import { ReviewDialog, unansweredReviewResultIds } from "./human-review.js";
+import { RunQuestions } from "./observation-questions.js";
+import { useResource } from "./api.js";
+
+vi.mock("./api.js", () => ({
+  command: vi.fn(),
+  useResource: vi.fn(() => ({ data: null, error: null, refresh: vi.fn() })),
+}));
+vi.mock("./observation-stream.js", () => ({
+  useObservation: () => ({ data: null, error: null }),
+  mergeEvents: (left: unknown[], right: unknown[]) => [...left, ...right],
+}));
+
+const view = {
+  run: {
+    id: "run",
+    status: "completed",
+    manifest: {
+      bank: { id: "bank", questions: [{ id: "q", expected: 42 }] },
+      questions: [{ id: "q", text: "Count the customers.", expected: 42 }],
+      target: { kind: "managed", agent: { harness: "codex" } },
+      evaluator: { id: "evaluator", settings: { questionOverrides: {} } },
+    },
+  },
+  results: [
+    {
+      id: "failed",
+      questionId: "q",
+      status: "failed",
+      repetition: 1,
+      attemptIds: ["failed-attempt"],
+    },
+  ],
+  attempts: [
+    {
+      id: "failed-attempt",
+      resultId: "failed",
+      status: "failed",
+      error: "The attempt timed out before an answer was submitted.",
+    },
+  ],
+  progress: { total: 1, completed: 0, failed: 1 },
+} as RunView;
+const pass = {
+  id: "parent",
+  name: "Original deterministic",
+  source: "deterministic",
+  status: "completed",
+  basis: { bankRevisionId: "bank", evaluatorRevisionId: "evaluator" },
+  configuration: {},
+  judgments: [
+    { resultId: "failed", status: "unjudged", explanation: "No answer." },
+  ],
+  coverage: { judged: 0, eligible: 1, correct: 0, unjudged: 1 },
+  judgedAccuracy: null,
+} as AssessmentPass;
+
+it("permits an incorrect review of a failed execution while forbidding a correct verdict", () => {
+  const html = renderToStaticMarkup(
+    <ReviewDialog
+      view={view}
+      pass={pass}
+      onClose={() => {}}
+      onSaved={() => {}}
+    />,
+  );
+  expect(html).toContain('<option value="correct" disabled="">Pass</option>');
+  expect(html).toContain('<option value="incorrect">Fail</option>');
+  expect(html).toContain(
+    "The attempt timed out before an answer was submitted.",
+  );
+  expect(useResource).toHaveBeenCalledWith(
+    "runs.attempt",
+    { runId: "run", attemptId: "failed-attempt" },
+    undefined,
+    true,
+  );
+});
+
+it("bulk review selects only failed questions that are neither excluded nor already incorrect", () => {
+  const additional = {
+    ...view,
+    results: [
+      ...view.results,
+      { ...view.results[0]!, id: "pending", status: "pending" },
+      { ...view.results[0]!, id: "excluded" },
+      { ...view.results[0]!, id: "already-incorrect" },
+      { ...view.results[0]!, id: "not-in-pass" },
+    ],
+  } as RunView;
+  const selected = {
+    ...pass,
+    judgments: [
+      ...pass.judgments,
+      { resultId: "pending", status: "unjudged", explanation: "Pending." },
+      { resultId: "excluded", status: "excluded", explanation: "Excluded." },
+      {
+        resultId: "already-incorrect",
+        status: "incorrect",
+        explanation: "Reviewed.",
+      },
+    ],
+  } as AssessmentPass;
+  expect(unansweredReviewResultIds(additional, selected)).toEqual(["failed"]);
+  const html = renderToStaticMarkup(
+    <ReviewDialog
+      view={additional}
+      pass={selected}
+      unansweredOnly
+      onClose={() => {}}
+      onSaved={() => {}}
+    />,
+  );
+  expect(html).toContain("Mark unanswered incorrect");
+  expect(html).toContain("1 unanswered question");
+  expect(html).toContain("Reason for marking unanswered questions incorrect");
+  expect(html).not.toContain('value="pending"');
+  expect(html).not.toContain('value="excluded"');
+  expect(html).toContain('disabled=""');
+});
+
+it("shows a reviewed incorrect outcome without hiding its failed execution", () => {
+  const reviewed = {
+    ...pass,
+    source: "human",
+    judgments: [
+      {
+        resultId: "failed",
+        status: "incorrect",
+        explanation: "The agent did not answer.",
+        review: {
+          reviewer: "Reviewer",
+          note: "The agent did not answer.",
+          previousStatus: "unjudged",
+          createdAt: "2026-12-08T12:00:00Z",
+        },
+      },
+    ],
+  } as AssessmentPass;
+  const html = renderToStaticMarkup(
+    <RunQuestions
+      view={view}
+      pass={reviewed}
+      selectedResultId="failed"
+      onSelectResult={() => {}}
+      onReview={() => {}}
+    />,
+  );
+  expect(html).toContain('class="queue-dot incorrect"');
+  expect(html).toContain("Execution failed");
+  expect(html).toContain("The agent did not answer.");
+  expect(html).toContain(
+    "The attempt timed out before an answer was submitted.",
+  );
+});
+
+it("keeps failed execution status when review only adds a note", () => {
+  const noted = {
+    ...pass,
+    source: "human",
+    judgments: [
+      {
+        ...pass.judgments[0]!,
+        review: {
+          reviewer: "Reviewer",
+          note: "Inspect this timeout before retrying.",
+          previousStatus: "unjudged",
+          createdAt: "2026-12-08T12:00:00Z",
+        },
+      },
+    ],
+  } as AssessmentPass;
+  const html = renderToStaticMarkup(
+    <RunQuestions
+      view={view}
+      pass={noted}
+      selectedResultId="failed"
+      onSelectResult={() => {}}
+      onReview={() => {}}
+    />,
+  );
+  expect(html).toContain('class="queue-dot failed"');
+  expect(html).not.toContain('class="queue-dot unjudged"');
+});

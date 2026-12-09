@@ -86,7 +86,7 @@ Launching invokes your provider and consumes its quota or paid usage.
 For analytics questions, configure the required connections and tool allowlist through the discovered schemas or web setup.
 Agent `settings` appear in discovery as a JSON object; the engine validates their per-harness rules when a run launches.
 See [Claude Code environment settings](configuration-guide.md#claude-code-environment-settings) for the `environment` setting.
-Enabling `ENABLE_TOOL_SEARCH` there adds only the `ToolSearch` built-in to a Claude Code agent; `false` or unset keeps every built-in tool off.
+Enabling `ENABLE_TOOL_SEARCH` there adds only the `ToolSearch` built-in to a Claude Code agent; `false` or unset adds no built-in tool.
 
 ```sh
 node dist/cli.js runs.launch --file launch.json
@@ -143,6 +143,8 @@ node dist/cli.js runs.retry-failed --file retry.json
 
 This creates a linked run rather than changing original answers.
 An optional `resultIds` array restricts the selection.
+The retry retains the original tool mode as well as its other frozen settings.
+To try different agent settings, such as Codex `"codeMode": false`, reuse the configuration and create a new launch with the desired `questionIds` instead.
 If the engine requires acknowledgment of possible repeated actions, inspect the prior attempts before setting `acknowledgeDuplicateWork` to `true`.
 
 ## Score saved answers
@@ -210,6 +212,11 @@ node dist/cli.js runs.review-assessment --file review.json
 ```
 
 The result is a new human assessment pass; unchanged judgments and the original score remain available.
+For a failed execution with no valid answer, use `"verdict": false` and explain why it counts as incorrect in `note`.
+Multiple overrides can mark a reviewed group of unanswered questions incorrect in one derived pass.
+This records a human decision about the failure to answer, without inventing an answer or a Jev verdict.
+An unanswered execution cannot be marked correct, and pending executions cannot receive a correctness override.
+The failed attempt remains eligible for `runs.retry-failed`; that operation creates a linked execution run with the original frozen configuration.
 Use `banks.report-finding` and `banks.resolve-finding` for reference issues that require a bank correction or exclusion policy.
 
 ## Automate research and reuse

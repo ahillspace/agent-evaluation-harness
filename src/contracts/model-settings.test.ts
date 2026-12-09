@@ -130,3 +130,18 @@ describe("Claude Code environment settings", () => {
       ).toThrow(`${harness} does not support environment settings`);
   });
 });
+
+it("accepts an explicit Codex tool-calling mode without changing historical defaults", () => {
+  expect(validateModelSettings("codex", {}).codeMode).toBeUndefined();
+  expect(validateModelSettings("codex", { codeMode: false }).codeMode).toBe(
+    false,
+  );
+  expect(validateModelSettings("codex", { codeMode: true }).codeMode).toBe(
+    true,
+  );
+  expect(() => validateModelSettings("codex", { codeMode: "false" })).toThrow();
+  for (const harness of ["claude", "opencode", "bedrock"])
+    expect(() => validateModelSettings(harness, { codeMode: false })).toThrow(
+      "codeMode is supported only by Codex",
+    );
+});

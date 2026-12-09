@@ -20,7 +20,7 @@ it("separates Anthropic bearer tokens from API key headers", () => {
   });
   expect(openCodeProvider("anthropic/model", env)).toMatchObject({
     anthropic: {
-      options: {
+      settings: {
         authToken: "{env:ANTHROPIC_AUTH_TOKEN}",
         baseURL: "https://gateway.example/v1",
       },
@@ -36,7 +36,7 @@ it("configures Bedrock Converse independently of Anthropic Messages", () => {
   expect(env.AWS_BEARER_TOKEN_BEDROCK).toBe("secret");
   expect(openCodeProvider("amazon-bedrock/model", env)).toMatchObject({
     "amazon-bedrock": {
-      options: {
+      settings: {
         region: "us-west-2",
         baseURL: "https://bedrock.example",
         apiKey: "{env:AWS_BEARER_TOKEN_BEDROCK}",

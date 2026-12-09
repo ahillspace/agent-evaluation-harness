@@ -88,7 +88,7 @@ export function openCodeProvider(
     env[`${provider.toUpperCase().replaceAll("-", "_")}_BASE_URL`];
   return {
     [provider]: {
-      options: {
+      settings: {
         [key === "ANTHROPIC_AUTH_TOKEN" ? "authToken" : "apiKey"]:
           `{env:${key}}`,
         ...(baseUrl ? { baseURL: baseUrl } : {}),

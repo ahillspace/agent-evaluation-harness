@@ -94,9 +94,10 @@ The values are part of the frozen agent configuration, so they appear in the run
 
 For example, `{"maxTurns": 40, "environment": {"ENABLE_TOOL_SEARCH": "false"}}` loads every selected Tableau tool upfront.
 Claude Code performs tool search through its `ToolSearch` built-in tool, so the harness exposes that tool when `ENABLE_TOOL_SEARCH` is `true`, `auto`, or `auto:N`.
-`ToolSearch` is the only built-in added; file, shell, web, and agent tools stay unavailable, and only the selected tools can be called.
+`ToolSearch` is the only built-in that tool search adds; shell, web, and agent tools stay unavailable, and only the selected tools can be called.
+Claude's restricted native MCP result and resource readers stay available either way.
 `ToolSearch` calls appear in the attempt's tool activity and count toward `maxTurns` like other tool calls.
-When `ENABLE_TOOL_SEARCH` is `false` or unset, every built-in tool stays off, as in earlier runs.
+When `ENABLE_TOOL_SEARCH` is `false` or unset, `ToolSearch` stays off.
 `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` still keeps tool search off even when `ToolSearch` is exposed.
 Other variable names are rejected.
 Names that look like credentials, and variables the harness controls such as `PATH`, `HOME`, `NODE_OPTIONS`, and the `ANTHROPIC_`, `AWS_`, `CLAUDE_CODE_USE_`, and `AEH_` families, are rejected with an explanation.

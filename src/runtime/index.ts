@@ -9,6 +9,7 @@ import { validateModelSettings } from "../contracts/model-settings.js";
 import { providerProbe } from "./model-providers.js";
 import { createHash, randomUUID } from "node:crypto";
 import { HarnessUsage } from "./usage.js";
+import { summarizeProviderActivity } from "./provider-activity.js";
 import { createServer } from "node:http";
 import {
   mkdir,
@@ -119,6 +120,9 @@ class LocalRuntime implements RuntimePort {
     const usage = new HarnessUsage(harness);
     for (const event of events) usage.add(event);
     return usage.value();
+  }
+  summarizeActivity(harness: string, transcript: Json) {
+    return summarizeProviderActivity(harness, transcript);
   }
   readonly externalTargets: ExternalTargetCatalog;
   private readonly targets: TargetRegistry;

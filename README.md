@@ -78,7 +78,10 @@ Accuracy means correct answers divided by completed correct-or-incorrect judgmen
 Completion, judgment coverage, execution failures, and unavailable judgments remain separate.
 Research uses a fixed eligible question count and rejects reduced coverage, so failed questions cannot improve selection by shrinking the denominator.
 
-Performance separates **Input tokens (uncached)**, **Output tokens (generated)**, and **Cache tokens (reused input)**.
+Each Run leads with correct answers, input tokens, output tokens, model calls, mean answer time, and tool errors.
+**Input tokens** count every prompt token sent on every model call: new input, cache writes, and cache reads.
+The Summary expands into Tokens, Tools, Time, Reliability, and Researcher and judges sections.
+Token classes appear exactly as each provider reports them, and a class the provider does not report shows as Not reported rather than zero.
 Reported subtotals remain visible while other requests are pending or lack usage reports.
 Repeated conversation context counts each time the provider processes it, so a run can use more tokens than one question's context limit.
 

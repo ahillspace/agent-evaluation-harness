@@ -123,15 +123,20 @@ Accuracy is `correct / judged`, where judged means a completed correct-or-incorr
 Coverage shows how many eligible questions received those judgments.
 Excluded questions, unanswered questions, errors, and abstentions are reported separately.
 
-| Display                     | Meaning                                                        |
-| --------------------------- | -------------------------------------------------------------- |
-| Input tokens (uncached)     | Input the provider did not report as a cache read.             |
-| Output tokens (generated)   | Generated output, including reported reasoning tokens.         |
-| Cache tokens (reused input) | Input served from cache, shown separately from uncached input. |
+| Display      | Meaning                                                             |
+| ------------ | ------------------------------------------------------------------- |
+| Input tokens | Every prompt token sent on every model call, including cached text. |
+| New input    | Prompt text the provider neither wrote to nor read from its cache.  |
+| Cache write  | Prompt text the provider processed and stored in its cache.         |
+| Cache read   | Prompt text the provider served from its cache.                     |
+| Output       | Generated output, including reported reasoning tokens.              |
+| Total        | Input tokens plus output.                                           |
+| Model calls  | Model requests the target made, counted once per provider response. |
+| Tool errors  | Errors returned by connection tools, split by kind in **Tools**.    |
 
-The engine normalizes provider-specific counters before presenting these quantities.
-Uncached input plus reused input equals inclusive input when the provider reports both components.
-Missing cache data does not mean zero cache usage.
+New input, cache write, and cache read add up to input tokens when the provider reports all three.
+Codex reports cached input but not cache writes, so its cache write shows as Not reported.
+Missing data does not mean zero.
 Known subtotals remain visible with separate counts for pending and unreported requests.
 Failed requests contribute usage when the provider reports it.
 

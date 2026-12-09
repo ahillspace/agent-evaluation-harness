@@ -16,6 +16,21 @@ export type {
   UsageReporting,
   UsageTotals,
 } from "./contracts/assessment-passes.js";
+import type { ProviderActivity, RunMetrics } from "./contracts/run-metrics.js";
+export type {
+  CoveredCount,
+  Distribution,
+  MetricCoverage,
+  PromptTokenClasses,
+  ProviderActivity,
+  ProviderToolCall,
+  RunMetrics,
+  TokenClasses,
+  ToolErrorCounts,
+  ToolErrorKind,
+  ToolMetrics,
+  ToolSource,
+} from "./contracts/run-metrics.js";
 import type { ExecutionFailure } from "./contracts/execution-failure.js";
 import { z } from "zod";
 
@@ -845,7 +860,7 @@ export interface AttemptRecord {
 }
 export type AttemptSummary = Omit<AttemptRecord, "output"> & {
   answerAfterStartupMs?: number;
-  usage?: TargetOutput["usage"] & { uncachedInputTokens?: number };
+  usage?: TargetOutput["usage"];
   hasOutput: boolean;
 };
 export interface ResultRecord {
@@ -1009,6 +1024,11 @@ export interface RuntimePort {
     harness: string,
     events: Json[],
   ): TargetOutput["usage"];
+  /** Recovers provider-neutral activity from a sealed provider transcript. */
+  summarizeActivity?(
+    harness: string,
+    transcript: Json,
+  ): ProviderActivity | undefined;
   externalTargets: ExternalTargetCatalogPort;
   previewTarget(target: TargetConfig, question: PublicQuestion): Promise<Json>;
   recoverTarget(
@@ -1166,6 +1186,7 @@ export interface RunView {
   assessmentPasses?: AssessmentPass[];
   selectedAssessmentPassId?: string;
   performance?: RunPerformance;
+  metrics?: RunMetrics;
   retryEligibility?: {
     available: boolean;
     resultIds: string[];

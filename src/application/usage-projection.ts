@@ -2,18 +2,19 @@ import type { AttemptSummary, RuntimePort, UsageReport } from "../contracts.js";
 import { savedTarget } from "../contracts/targets.js";
 import { Database } from "../storage/database.js";
 
-export function uncachedInput(usage: UsageReport["usage"]): number | undefined {
+/** A cache-read count is a valid breakdown only when it is part of the reported input. */
+function validCacheRead(usage: UsageReport["usage"]): boolean {
   const input = usage?.inputTokens,
     cache = usage?.cachedInputTokens;
-  return typeof input === "number" &&
+  return (
+    typeof input === "number" &&
     Number.isSafeInteger(input) &&
     input >= 0 &&
     typeof cache === "number" &&
     Number.isSafeInteger(cache) &&
     cache >= 0 &&
     cache <= input
-    ? input - cache
-    : undefined;
+  );
 }
 
 /** Recover missing breakdowns from small provider usage events without changing sealed evidence. */
@@ -45,7 +46,7 @@ export class UsageProjection {
             recovered &&
             recovered.inputTokens === usage.inputTokens &&
             recovered.outputTokens === usage.outputTokens &&
-            uncachedInput(recovered) !== undefined
+            validCacheRead(recovered)
           )
             usage = {
               ...usage,
@@ -56,20 +57,7 @@ export class UsageProjection {
         if (this.settled.size > 1000)
           this.settled.delete(this.settled.keys().next().value!);
       }
-      const uncached = uncachedInput(usage);
-      return {
-        ...attempt,
-        ...(usage
-          ? {
-              usage: {
-                ...usage,
-                ...(uncached === undefined
-                  ? {}
-                  : { uncachedInputTokens: uncached }),
-              },
-            }
-          : {}),
-      };
+      return { ...attempt, ...(usage ? { usage } : {}) };
     });
   }
 }

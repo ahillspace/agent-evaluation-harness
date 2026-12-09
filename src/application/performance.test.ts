@@ -89,29 +89,21 @@ it("tracks reporting independently for each field without adding cached input tw
   });
 });
 
-it("projects uncached input only from reports with a valid cache breakdown", () => {
+it("reports all prompt tokens as input and never derives a merged class", () => {
   const total = aggregateUsage([
     { usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 60 } },
     { usage: { inputTokens: 50, outputTokens: 10 } },
-    { pending: true },
   ]);
-  expect(total).toMatchObject({
+  expect(total).toEqual({
     inputTokens: 150,
-    uncachedInputTokens: 40,
-    cachedInputTokens: 60,
     outputTokens: 30,
+    cachedInputTokens: 60,
+    costUsd: null,
+    reporting: {
+      inputTokens: { reported: 2, missing: 0, pending: 0 },
+      outputTokens: { reported: 2, missing: 0, pending: 0 },
+      cachedInputTokens: { reported: 1, missing: 1, pending: 0 },
+      costUsd: { reported: 0, missing: 2, pending: 0 },
+    },
   });
-  expect(total.reporting.uncachedInputTokens).toEqual({
-    reported: 1,
-    missing: 1,
-    pending: 1,
-  });
-  expect(
-    aggregateUsage([{ usage: { inputTokens: 10, cachedInputTokens: 20 } }])
-      .uncachedInputTokens,
-  ).toBeNull();
-  expect(
-    aggregateUsage([{ usage: { inputTokens: 10 } }]).uncachedInputTokens,
-  ).toBeNull();
-  expect(aggregateUsage([]).uncachedInputTokens).toBe(0);
 });

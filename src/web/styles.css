@@ -2403,7 +2403,7 @@ tr:last-child td {
 }
 .run-performance-totals {
   display: grid;
-  grid-template-columns: repeat(8, minmax(115px, 1fr));
+  grid-template-columns: repeat(6, minmax(130px, 1fr));
   overflow-x: auto;
 }
 .run-performance-totals .metric {
@@ -2536,6 +2536,34 @@ tr:last-child td {
 }
 .performance-table td {
   font-variant-numeric: tabular-nums;
+}
+.performance-table caption {
+  text-align: left;
+  font-size: 11px;
+  color: var(--muted);
+  padding: 0 0 8px;
+}
+.performance-table th > small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.metrics-sections {
+  display: grid;
+  gap: 10px;
+}
+.metrics-section > summary {
+  font-size: 12px;
+  font-weight: 500;
+}
+.metrics-section .performance-metrics {
+  margin: 0 0 16px;
+}
+.metrics-section .table-scroll + .table-scroll {
+  margin-top: 16px;
+}
+.metrics-section .table-scroll,
+.metrics-section .performance-metrics + .table-scroll {
+  margin-bottom: 12px;
 }
 .review-comparison {
   display: flex;

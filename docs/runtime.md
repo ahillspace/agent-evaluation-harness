@@ -134,12 +134,12 @@ Provider normalization preserves inclusive input and generated output for immuta
 Codex already includes cached input in its input total.
 Claude and OpenCode require adding their disjoint cache components to obtain inclusive input.
 The recorded cached count means reused input, not cache writes.
-The app projects **Input** as uncached input, **Output** as generated output, and **Cache** as reused input.
-Cache writes remain newly processed input.
+The app shows **Input** as all prompt tokens and lists new input, cache writes, and cache reads separately without merging them.
 The runtime normalizes historical usage events through a pure method that starts no provider process.
 The app accepts recovered breakdowns only when inclusive input and output match sealed usage exactly.
-Bounded usage-event queries avoid reading full transcripts during observation.
+Usage recovery uses bounded usage-event queries rather than full transcripts.
+The run metric catalog reads each settled transcript once through `summarizeActivity` and caches the projected activity.
 Unknown or inconsistent breakdowns remain unreported.
 
-Providers or historical records without a recorded cache breakdown keep uncached input and cache unreported.
+Providers or historical records without a recorded cache breakdown keep their cache classes unreported.
 This includes current Bedrock and Jev usage records when their normalized usage contains only inclusive input and output.

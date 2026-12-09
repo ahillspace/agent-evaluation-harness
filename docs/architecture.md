@@ -293,12 +293,19 @@ Performance queries keep target, researcher, and judge usage separate.
 Each field preserves its reported subtotal and counts pending and unreported invocations separately.
 A field is unknown when invocations exist but none report that field; no invocations produce zero.
 Stored `inputTokens` includes cached input and remains the budget-accounting total.
-Presentation uses explicit uncached input, generated output, and reused cache fields.
-Uncached input is derived per invocation only when both inclusive input and a valid cache count exist.
+Presentation labels inclusive input as input tokens and never derives a merged uncached class.
 Older target attempts recover cache from bounded provider usage events only when normalized input and output exactly match sealed usage.
 Recovery reads at most 4,096 usage events and 1 MiB per attempt, with a 1,000-entry least-recently-used cache for settled attempts.
 Missing or inconsistent breakdowns remain unreported, and sealed evidence is never rewritten.
 Strict budget accounting remains separate from partial display totals.
+The run metric catalog is projected only for one Run's detail, through `runs.get` and `runs.observe`, so lists and comparisons never read transcripts.
+The runtime's `summarizeActivity` port reads one sealed provider transcript into provider-neutral token classes, per-call prompt classes, and tool calls; it starts no process.
+Claude model calls are distinct assistant message identifiers, output comes from the result event, and OpenCode steps and built-in Bedrock responses each count as one call.
+Codex reports usage per turn rather than per call, so its model calls and cache writes remain unreported.
+The application accepts a transcript's token classes and per-call data only when its prompt classes sum to the sealed input and its output matches the sealed output.
+Tool calls are counted per tool and split into connection tools and harness or client tools by the bridge that served them.
+Connection tool errors are classified as schema validation, authentication, or query errors; harness tool errors stay separate.
+Projected activity for settled attempts is cached in a bounded least-recently-used map of 20,000 attempts.
 Copied judgments share a physical judgment identifier, so a retry does not double-count successful requests.
 Research conversation usage contributes per-turn increments rather than repeatedly counting cumulative totals.
 Bank findings link question revisions to saved Run evidence and preserve explicit accept or dismiss decisions.

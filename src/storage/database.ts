@@ -412,6 +412,18 @@ export class Database {
       .all(attemptId)
       .map((row) => (row.data ? (JSON.parse(String(row.data)) as Json) : null));
   }
+  /** The provider transcript sealed with an attempt's answer or failure evidence. */
+  attemptTranscript(attemptId: string): Json | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT json_quote(COALESCE(json_extract(value,'$.output.transcript'),json_extract(value,'$.failure.transport.transcript'))) AS transcript FROM records WHERE kind='attempt' AND id=?",
+      )
+      .get(attemptId);
+    const transcript = row
+      ? (JSON.parse(String(row.transcript)) as Json)
+      : null;
+    return transcript === null ? undefined : transcript;
+  }
   attemptSummaries(runId: string): AttemptSummary[] {
     return this.db
       .prepare(

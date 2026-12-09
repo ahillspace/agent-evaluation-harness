@@ -41,6 +41,14 @@ export function helperCommand(
   };
 }
 
+/** MCP servers the harness itself supplies, as opposed to configured connections. */
+export const ANSWER_BRIDGE = "answer";
+export const EVIDENCE_BRIDGE = "evidence";
+export const harnessBridges: ReadonlySet<string> = new Set([
+  ANSWER_BRIDGE,
+  EVIDENCE_BRIDGE,
+]);
+
 export function createHarnessBridges(
   input: {
     mcp: McpBinding[];
@@ -62,7 +70,7 @@ export function createHarnessBridges(
   });
   if (input.role === "target")
     bridges.push({
-      name: "answer",
+      name: ANSWER_BRIDGE,
       ...helperCommand(
         "answer",
         path.join(cwd, "answer.json"),
@@ -72,7 +80,7 @@ export function createHarnessBridges(
     });
   if (input.role === "researcher")
     bridges.push({
-      name: "evidence",
+      name: EVIDENCE_BRIDGE,
       ...helperCommand("evidence"),
       tools: ["read_evidence"],
     });
@@ -215,6 +223,7 @@ export function buildHarnessCommand(input: {
       maxTurns: settings.maxTurns,
       reasoningEffort: settings.reasoningEffort,
       env,
+      environment: settings.environment,
       bridges,
       conversationId: input.conversationId,
       persistent: input.role === "researcher",

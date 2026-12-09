@@ -160,7 +160,13 @@ export async function invokeBedrock(input: {
   const serverInstructions: string[] = [];
   const tools = new Map<
     string,
-    { client: McpSession; name: string; method: string; spec: Json }
+    {
+      client: McpSession;
+      server: string;
+      name: string;
+      method: string;
+      spec: Json;
+    }
   >();
   const registerTool = (
     client: McpSession,
@@ -181,6 +187,7 @@ export async function invokeBedrock(input: {
       );
     tools.set(key, {
       client,
+      server,
       name: tool.name,
       method,
       spec: {
@@ -402,7 +409,12 @@ export async function invokeBedrock(input: {
           emit({
             type: "tool.started",
             message: tool.name,
-            data: { tool: tool.name, arguments: call.input },
+            data: {
+              server: tool.server,
+              tool: tool.name,
+              method: tool.method,
+              arguments: call.input,
+            },
           });
           let result: Json;
           try {

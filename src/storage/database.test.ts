@@ -583,8 +583,8 @@ it("recovers only matching sealed usage breakdowns and caches settled projection
     return usage.value();
   });
   expect(
-    projection.attempts("usage-run").map((a) => a.usage?.uncachedInputTokens),
-  ).toEqual([40, undefined, undefined, undefined, undefined, undefined]);
+    projection.attempts("usage-run").map((a) => a.usage?.cachedInputTokens),
+  ).toEqual([60, undefined, undefined, undefined, undefined, undefined]);
   projection.attempts("usage-run");
   expect(calls).toBe(6);
   expect(db.require("attempt", "good").output?.usage).toEqual({
@@ -620,4 +620,38 @@ it("bounds historical usage event projection and excludes unrelated large events
     data: { text: "x".repeat(1048576) },
   });
   expect(db.attemptUsageEvents("attempt")).toBeUndefined();
+});
+
+it("reads one attempt's sealed transcript from its answer or failure evidence", async () => {
+  const db = await setup();
+  db.insert("run", run("transcript-run"));
+  const attempt = {
+    runId: "transcript-run",
+    number: 1,
+    startedAt: bank.createdAt,
+  };
+  db.insert("attempt", {
+    ...attempt,
+    id: "answered",
+    resultId: "r1",
+    status: "completed",
+    output: { answer: 42, text: "42", transcript: [{ type: "result" }] },
+  });
+  db.insert("attempt", {
+    ...attempt,
+    id: "failed",
+    resultId: "r2",
+    status: "failed",
+    failure: { code: "target_failed", transport: { transcript: ["line"] } },
+  });
+  db.insert("attempt", {
+    ...attempt,
+    id: "bare",
+    resultId: "r3",
+    status: "interrupted",
+  });
+  expect(db.attemptTranscript("answered")).toEqual([{ type: "result" }]);
+  expect(db.attemptTranscript("failed")).toEqual(["line"]);
+  expect(db.attemptTranscript("bare")).toBeUndefined();
+  expect(db.attemptTranscript("unknown")).toBeUndefined();
 });

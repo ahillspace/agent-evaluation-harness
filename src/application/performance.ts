@@ -1,5 +1,8 @@
-import type { RunPerformance, UsageReport } from "../contracts.js";
-import { uncachedInput, UsageProjection } from "./usage-projection.js";
+import type {
+  AttemptSummary,
+  RunPerformance,
+  UsageReport,
+} from "../contracts.js";
 import { Database } from "../storage/database.js";
 
 type Usage =
@@ -12,22 +15,14 @@ type Usage =
   | undefined;
 export function aggregateUsage(reports: UsageReport[]) {
   const field = (
-    key:
-      | "inputTokens"
-      | "outputTokens"
-      | "cachedInputTokens"
-      | "uncachedInputTokens"
-      | "costUsd",
+    key: "inputTokens" | "outputTokens" | "cachedInputTokens" | "costUsd",
   ) => {
     let total = 0,
       reported = 0,
       missing = 0,
       pending = 0;
     for (const report of reports) {
-      const value =
-        key === "uncachedInputTokens"
-          ? uncachedInput(report.usage)
-          : report.usage?.[key];
+      const value = report.usage?.[key];
       if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
         total += value;
         reported++;
@@ -40,19 +35,16 @@ export function aggregateUsage(reports: UsageReport[]) {
     };
   };
   const input = field("inputTokens"),
-    uncached = field("uncachedInputTokens"),
     output = field("outputTokens"),
     cached = field("cachedInputTokens"),
     cost = field("costUsd");
   return {
     inputTokens: input.value,
-    uncachedInputTokens: uncached.value,
     outputTokens: output.value,
     cachedInputTokens: cached.value,
     costUsd: cost.value,
     reporting: {
       inputTokens: input.coverage,
-      uncachedInputTokens: uncached.coverage,
       outputTokens: output.coverage,
       cachedInputTokens: cached.coverage,
       costUsd: cost.coverage,
@@ -62,10 +54,9 @@ export function aggregateUsage(reports: UsageReport[]) {
 export function runPerformance(
   db: Database,
   runId: string,
-  projection?: UsageProjection,
+  attempts: AttemptSummary[],
 ): RunPerformance {
   const run = db.require("run", runId);
-  const attempts = projection?.attempts(runId) ?? db.attemptSummaries(runId);
   const results = db.list("result", { runId });
   const latencies = attempts
     .filter((a) => a.status === "completed" && a.finishedAt)

@@ -5,6 +5,8 @@ import {
   type CommandInput,
   type CommandName,
   type CommandResultMap,
+  type RunObservation,
+  type RunView,
   type RuntimePort,
   type WorkspaceView,
 } from "../contracts.js";
@@ -15,6 +17,7 @@ import { AssessmentPassService, summarizePass } from "./assessment-passes.js";
 import { BankFindingService } from "./bank-findings.js";
 import { UsageProjection } from "./usage-projection.js";
 import { runPerformance } from "./performance.js";
+import { RunMetricsProjection } from "./run-metrics.js";
 import { digest } from "../domain/identity.js";
 import { CatalogService } from "./catalog.js";
 import {
@@ -95,6 +98,24 @@ export async function createApplication(options: {
     db,
     runtime.normalizeRecordedUsage?.bind(runtime),
   );
+  const metrics = new RunMetricsProjection(
+    db,
+    usage,
+    runtime.summarizeActivity?.bind(runtime),
+  );
+  /** The full metric catalog is projected only for one run's detail, never for lists. */
+  const detailed = <T extends RunView | RunObservation>(view: T) => {
+    const enriched = passes.enrich(view);
+    return {
+      ...enriched,
+      ...metrics.project(
+        view.run.id,
+        enriched.assessmentPasses?.find(
+          (pass) => pass.id === enriched.selectedAssessmentPassId,
+        ),
+      ),
+    };
+  };
   const runs = new RunService(
     db,
     runtime,
@@ -145,7 +166,7 @@ export async function createApplication(options: {
         id: run.id,
         assessmentPasses: assessmentPasses.map(summarizePass),
         selectedAssessmentPassId,
-        performance: runPerformance(db, run.id, usage),
+        performance: runPerformance(db, run.id, usage.attempts(run.id)),
         name: run.name,
         status: run.status,
         createdAt: run.createdAt,
@@ -334,17 +355,11 @@ export async function createApplication(options: {
       }
       case "runs.get": {
         const value = commandSchemas["runs.get"].parse(input);
-        return {
-          ...passes.enrich(runs.view(value.runId, value.cursor)),
-          performance: runPerformance(db, value.runId, usage),
-        };
+        return detailed(runs.view(value.runId, value.cursor));
       }
       case "runs.observe": {
         const value = commandSchemas["runs.observe"].parse(input);
-        return {
-          ...passes.enrich(runs.observe(value.runId, value.cursor)),
-          performance: runPerformance(db, value.runId, usage),
-        };
+        return detailed(runs.observe(value.runId, value.cursor));
       }
       case "runs.attempt": {
         const value = commandSchemas["runs.attempt"].parse(input);
@@ -490,7 +505,11 @@ export async function createApplication(options: {
             evaluatorRevisionId: pass.basis.evaluatorRevisionId,
             bankRevisionId: pass.basis.bankRevisionId,
             assessmentPass: summarizePass(pass),
-            performance: runPerformance(db, row.runId, usage),
+            performance: runPerformance(
+              db,
+              row.runId,
+              usage.attempts(row.runId),
+            ),
           };
         });
         const warnings: string[] = [];

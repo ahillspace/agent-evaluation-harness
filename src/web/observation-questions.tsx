@@ -462,7 +462,7 @@ export function RunQuestions({
                     Input tokens <TokenUsageHelp />
                   </dt>
                   <dd>
-                    <UsageValue value={summary?.usage?.uncachedInputTokens} />
+                    <UsageValue value={summary?.usage?.inputTokens} />
                   </dd>
                 </div>
                 <div>
@@ -472,7 +472,7 @@ export function RunQuestions({
                   </dd>
                 </div>
                 <div>
-                  <dt>Cache tokens</dt>
+                  <dt>Cache read tokens</dt>
                   <dd>
                     <UsageValue value={summary?.usage?.cachedInputTokens} />
                   </dd>

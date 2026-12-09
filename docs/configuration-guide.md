@@ -12,7 +12,7 @@ A listed model does not establish that your account has permission to use it.
 | Harness                 | Authentication                                                                                       |
 | ----------------------- | ---------------------------------------------------------------------------------------------------- |
 | OpenAI Codex            | Local Codex sign-in for subscription access, or a saved OpenAI connection.                           |
-| Anthropic Claude Code   | Local Claude Code sign-in for subscription access, or a saved Anthropic connection.                  |
+| Anthropic Claude Code   | Local Claude Code sign-in for subscription access, or a saved Anthropic or Bedrock connection.       |
 | OpenCode                | Local OpenCode authentication, or a compatible OpenAI, Anthropic, OpenRouter, or Bedrock connection. |
 | Amazon Bedrock Converse | A saved Bedrock connection with a region and bearer token.                                           |
 
@@ -29,6 +29,8 @@ Enter the gateway's model ID if it does not expose a model catalog.
 
 The built-in Bedrock Converse harness uses non-streaming requests.
 OpenCode's Bedrock integration requires ConverseStream support.
+Claude Code on a Bedrock connection uses Bedrock's streaming invocation, so a gateway must pass the `application/vnd.amazon.eventstream` response through unchanged.
+For a gateway that speaks the Anthropic Messages API instead, use an Anthropic connection with Claude Code.
 Connection discovery does not prove that a gateway accepts every model or invocation feature.
 
 ### Connect Tableau tools
@@ -79,6 +81,28 @@ Concurrency controls simultaneous admissions; provider and connection limits can
 Advanced JSON editors describe supported settings and validate input.
 Put credentials in **Connections**, not advanced JSON or prompts.
 
+### Claude Code environment settings
+
+A Claude Code agent can set a few documented Claude Code environment variables under `environment` in **Advanced agent settings**.
+The values are part of the frozen agent configuration, so they appear in the run manifest and exported agent and count toward idempotency.
+
+| Variable                                 | Accepted values                                     | Effect                                                                              |
+| ---------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `ENABLE_TOOL_SEARCH`                     | `true`, `false`, `auto`, or `auto:N` for N in 0-100 | Controls MCP tool search; `false` loads every tool upfront.                         |
+| `DISABLE_PROMPT_CACHING`                 | `1`                                                 | Disables prompt caching for all models.                                             |
+| `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | `1`                                                 | Strips pre-release API headers and fields for gateways; this keeps tool search off. |
+
+For example, `{"maxTurns": 40, "environment": {"ENABLE_TOOL_SEARCH": "false"}}` loads every selected Tableau tool upfront.
+Claude Code performs tool search through its `ToolSearch` built-in tool, so the harness exposes that tool when `ENABLE_TOOL_SEARCH` is `true`, `auto`, or `auto:N`.
+`ToolSearch` is the only built-in that tool search adds; shell, web, and agent tools stay unavailable, and only the selected tools can be called.
+Claude's restricted native MCP result and resource readers stay available either way.
+`ToolSearch` calls appear in the attempt's tool activity and count toward `maxTurns` like other tool calls.
+When `ENABLE_TOOL_SEARCH` is `false` or unset, `ToolSearch` stays off.
+`CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` still keeps tool search off even when `ToolSearch` is exposed.
+Other variable names are rejected.
+Names that look like credentials, and variables the harness controls such as `PATH`, `HOME`, `NODE_OPTIONS`, and the `ANTHROPIC_`, `AWS_`, `CLAUDE_CODE_USE_`, and `AEH_` families, are rejected with an explanation.
+Other harnesses reject `environment`.
+
 Setup drafts survive navigation and refresh within the same tab and workspace.
 **Reset** discards the draft, and a successful launch clears it.
 Unavailable saved dependencies stay visible so you can replace them deliberately.
@@ -99,15 +123,20 @@ Accuracy is `correct / judged`, where judged means a completed correct-or-incorr
 Coverage shows how many eligible questions received those judgments.
 Excluded questions, unanswered questions, errors, and abstentions are reported separately.
 
-| Display                     | Meaning                                                        |
-| --------------------------- | -------------------------------------------------------------- |
-| Input tokens (uncached)     | Input the provider did not report as a cache read.             |
-| Output tokens (generated)   | Generated output, including reported reasoning tokens.         |
-| Cache tokens (reused input) | Input served from cache, shown separately from uncached input. |
+| Display      | Meaning                                                             |
+| ------------ | ------------------------------------------------------------------- |
+| Input tokens | Every prompt token sent on every model call, including cached text. |
+| New input    | Prompt text the provider neither wrote to nor read from its cache.  |
+| Cache write  | Prompt text the provider processed and stored in its cache.         |
+| Cache read   | Prompt text the provider served from its cache.                     |
+| Output       | Generated output, including reported reasoning tokens.              |
+| Total        | Input tokens plus output.                                           |
+| Model calls  | Model requests the target made, counted once per provider response. |
+| Tool errors  | Errors returned by connection tools, split by kind in **Tools**.    |
 
-The engine normalizes provider-specific counters before presenting these quantities.
-Uncached input plus reused input equals inclusive input when the provider reports both components.
-Missing cache data does not mean zero cache usage.
+New input, cache write, and cache read add up to input tokens when the provider reports all three.
+Codex reports cached input but not cache writes, so its cache write shows as Not reported.
+Missing data does not mean zero.
 Known subtotals remain visible with separate counts for pending and unreported requests.
 Failed requests contribute usage when the provider reports it.
 

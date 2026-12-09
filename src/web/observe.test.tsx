@@ -67,7 +67,8 @@ it("opens Questions first with run totals and Summary second", () => {
   expect(html).toContain("without running the agent again");
   expect(html).toContain('aria-label="Filter questions"');
   expect(html).toContain("0 / 1 answered");
-  expect(html).toContain("Run duration");
+  expect(html).toContain("Correct answers");
+  expect(html).toContain("Mean answer time");
   expect(html).toContain("Awaiting results");
   expect(html).not.toContain("Evaluation workspace");
 });

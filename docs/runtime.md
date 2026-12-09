@@ -7,6 +7,7 @@ The CLI and HTTP server never start provider processes directly.
 
 `resolveAgent` validates supported harness settings, freezes public connection settings, and records whether authentication uses a local account or an explicit credential connection.
 An explicit model connection must match the selected model provider.
+Claude accepts at most one Anthropic or Bedrock model connection.
 Ambient API keys are not an implicit fallback.
 Exported agent configurations include the resolved settings and credential field placeholders.
 Credentials remain behind an independent `SecretStore` contract.
@@ -23,7 +24,18 @@ The runtime records the installed CLI version, source and transformed catalog ha
 Models absent from the installed catalog fail with a configuration error; update Codex and restart the engine, or use Code Mode.
 OpenCode uses an isolated configuration with external plugins disabled.
 Claude uses its installed CLI with the same selected-tool and typed-submission contracts.
+With a Bedrock connection, Claude receives `CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, the bearer key as `AWS_BEARER_TOKEN_BEDROCK`, and the optional gateway URL as `ANTHROPIC_BEDROCK_BASE_URL`.
+The bearer key authenticates directly, so the runtime does not set `CLAUDE_CODE_SKIP_BEDROCK_AUTH` and Claude does not sign requests with AWS credentials.
+The model ID is passed to `--model` as saved, so Bedrock model IDs, inference profile IDs, and ARNs reach Claude unchanged.
+Claude's `environment` setting adds only documented non-secret variables, validated by the shared settings contract.
+Connection and harness variables take precedence over it.
 Managed harnesses deny default host tools and expose only the selected MCP tools and `submit_answer`.
+When MCP tools are selected, Claude runs with only the restricted `Read` tool and the read-only MCP resource helpers `ListMcpResourcesTool`, `ReadMcpResourceTool`, and `ReadMcpResourceDirTool`, so it keeps native resource access and file-backed MCP results without access to unrelated files or sessions.
+Without MCP tools, Claude runs with `--tools ""`, which turns off every built-in tool.
+When the agent sets `ENABLE_TOOL_SEARCH` to `true`, `auto`, or `auto:N`, Claude also receives the `ToolSearch` built-in, because Claude Code disables tool search without it.
+`ToolSearch` is the only built-in that tool search adds and needs no `--allowedTools` entry under `dontAsk`.
+It loads definitions of deferred MCP tools, and `dontAsk` still denies calls to any tool outside `--allowedTools`.
+Its calls are recorded as ordinary tool activity and count toward `maxTurns`; they cannot record an answer.
 The submission server accepts one JSON answer and rejects overwrites.
 
 `maxTurns` limits completed tool calls in managed adapters.
@@ -122,12 +134,12 @@ Provider normalization preserves inclusive input and generated output for immuta
 Codex already includes cached input in its input total.
 Claude and OpenCode require adding their disjoint cache components to obtain inclusive input.
 The recorded cached count means reused input, not cache writes.
-The app projects **Input** as uncached input, **Output** as generated output, and **Cache** as reused input.
-Cache writes remain newly processed input.
+The app shows **Input** as all prompt tokens and lists new input, cache writes, and cache reads separately without merging them.
 The runtime normalizes historical usage events through a pure method that starts no provider process.
 The app accepts recovered breakdowns only when inclusive input and output match sealed usage exactly.
-Bounded usage-event queries avoid reading full transcripts during observation.
+Usage recovery uses bounded usage-event queries rather than full transcripts.
+The run metric catalog reads each settled transcript once through `summarizeActivity` and caches the projected activity.
 Unknown or inconsistent breakdowns remain unreported.
 
-Providers or historical records without a recorded cache breakdown keep uncached input and cache unreported.
+Providers or historical records without a recorded cache breakdown keep their cache classes unreported.
 This includes current Bedrock and Jev usage records when their normalized usage contains only inclusive input and output.

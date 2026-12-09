@@ -12,10 +12,7 @@ import {
 import { AssessmentDialog } from "./assessment-dialog.js";
 import { ReviewDialog, unansweredReviewResultIds } from "./human-review.js";
 import { RunQuestions } from "./observation-questions.js";
-import {
-  RunPerformanceSummary,
-  RunPerformanceTotals,
-} from "./run-performance.js";
+import { RunMetricsHeadline, RunMetricsSummary } from "./run-performance.js";
 import { RunConfiguration } from "./run-configuration.js";
 import { ResearchPanel } from "./research-observation.js";
 import { RetryFailures } from "./retry-failures.js";
@@ -185,7 +182,7 @@ export function Observe({
           </span>
           <RetryFailures view={view} />
         </div>
-        <RunPerformanceTotals performance={view.performance} />
+        <RunMetricsHeadline metrics={view.metrics} />
       </section>
       <AssessmentScores passes={passes} selectedId={pass?.id} />
       <div className="run-score-toolbar">
@@ -356,7 +353,7 @@ export function Observe({
                   </div>
                 )}
             </section>
-            <RunPerformanceSummary performance={view.performance} />
+            <RunMetricsSummary metrics={view.metrics} />
           </div>
         )}
         {section === "questions" && (

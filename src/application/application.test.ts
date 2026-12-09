@@ -967,6 +967,42 @@ describe("shared application", () => {
       app.execute("runs.launch", { ...input, repetitions: 3 }),
     ).rejects.toThrow(/idempotency/i);
   });
+  it("freezes Claude Code environment settings in the manifest, export, and idempotency identity", async () => {
+    const { app, bank } = await setup();
+    const claude: AgentConfig = {
+      ...agent,
+      harness: "claude",
+      model: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      settings: { maxTurns: 8, environment: { ENABLE_TOOL_SEARCH: "false" } },
+    };
+    const input = {
+      bankRevisionId: bank.id,
+      agent: claude,
+      idempotencyKey: "claude-environment",
+    };
+    const run = (await app.execute("runs.launch", input)) as RunView;
+    expect(run.run.manifest.target).toMatchObject({
+      kind: "managed",
+      agent: { settings: { environment: { ENABLE_TOOL_SEARCH: "false" } } },
+    });
+    await app.waitForIdle();
+    const exported = (await app.execute("runs.export-agent", {
+      runId: run.run.id,
+    })) as { agent: AgentConfig };
+    expect(exported.agent.settings).toEqual(claude.settings);
+    await expect(
+      app.execute("runs.launch", {
+        ...input,
+        agent: {
+          ...claude,
+          settings: {
+            maxTurns: 8,
+            environment: { ENABLE_TOOL_SEARCH: "auto" },
+          },
+        },
+      }),
+    ).rejects.toThrow(/idempotency/i);
+  });
   it("rescores immutable saved evidence after preview and evaluator publication", async () => {
     const { app, bank } = await setup(
       runtime(async () => ({ answer: 42.05, text: "42.05" })),

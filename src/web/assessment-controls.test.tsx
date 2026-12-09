@@ -6,7 +6,7 @@ import {
   AssessmentSelector,
   AssessmentScores,
 } from "./assessment-controls.js";
-import { RunPerformanceSummary } from "./run-performance.js";
+import { RunMetricsSummary } from "./run-performance.js";
 
 vi.mock("./api.js", () => ({ command: vi.fn() }));
 
@@ -94,7 +94,7 @@ it("offers named saved scores without adding score columns", () => {
 });
 
 it("shows unknown performance instead of fabricated zero usage", () => {
-  const html = renderToStaticMarkup(<RunPerformanceSummary />);
+  const html = renderToStaticMarkup(<RunMetricsSummary />);
   expect(html).toContain("Unknown");
   expect(html).toContain("Target agent");
   expect(html).toContain("Researcher");

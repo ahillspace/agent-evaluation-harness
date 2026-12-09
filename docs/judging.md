@@ -88,10 +88,10 @@ Runs open on **Questions**, with **Summary**, optional **Research**, and **Confi
 The shared score strip shows all saved scores and their judgment coverage.
 Usage keeps target, researcher, and judge totals separate.
 Reported subtotals remain visible while other calls are pending or have unreported usage.
-**Input** shows uncached tokens, **Output** shows generated tokens, and **Cache** shows reused input tokens.
-Stored inclusive input remains available in evidence and budget accounting.
+**Input** counts every prompt token, **Output** counts generated tokens, and **Cache read** counts input served from the provider cache.
+The same inclusive input is used for evidence and budget accounting.
 Older target evidence can recover its cache breakdown from matching provider usage records.
-When the breakdown is unavailable, uncached input remains unreported.
+When the breakdown is unavailable, cache read remains unreported.
 
 ## Architecture
 

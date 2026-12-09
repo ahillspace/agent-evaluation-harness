@@ -2,6 +2,50 @@ import path from "node:path";
 import type { Json, RuntimeEvent } from "../contracts.js";
 import type { ProcessSpec } from "./process-supervisor.js";
 
+/**
+ * Translates materialized model connection variables into the variables
+ * Claude Code reads. A Bedrock connection selects Claude Code's Bedrock
+ * provider; its bearer key authenticates directly, so AWS signing is unused.
+ */
+function claudeProviderEnvironment(
+  materialized: Record<string, string>,
+): Record<string, string> {
+  const { AMAZON_BEDROCK_BASE_URL: bedrockEndpoint, ...env } = materialized;
+  if (env.ANTHROPIC_BASE_URL)
+    env.ANTHROPIC_BASE_URL = env.ANTHROPIC_BASE_URL.replace(/\/v1\/?$/, "");
+  if (!env.AWS_BEARER_TOKEN_BEDROCK) return env;
+  return {
+    ...env,
+    CLAUDE_CODE_USE_BEDROCK: "1",
+    ...(bedrockEndpoint ? { ANTHROPIC_BEDROCK_BASE_URL: bedrockEndpoint } : {}),
+  };
+}
+/**
+ * Selects the Claude Code built-in tools for `--tools`. With MCP bridges,
+ * Claude keeps native resource access and file-backed MCP results; restricted
+ * Read permits this session's result files, not unrelated outside paths.
+ * When the agent enables MCP tool search, which Claude Code performs through
+ * its ToolSearch built-in, that tool is added too. No shell, web, agent, or
+ * other built-in becomes reachable. ToolSearch only loads deferred MCP tool
+ * definitions; `dontAsk` still denies calls outside `--allowedTools`.
+ */
+function claudeBuiltinTools(
+  hasBridges: boolean,
+  environment: Record<string, string> = {},
+): string {
+  const toolSearch = environment.ENABLE_TOOL_SEARCH ?? "false";
+  return [
+    ...(hasBridges
+      ? [
+          "Read",
+          "ListMcpResourcesTool",
+          "ReadMcpResourceTool",
+          "ReadMcpResourceDirTool",
+        ]
+      : []),
+    ...(/^(?:true|auto(?::\d+)?)$/.test(toolSearch) ? ["ToolSearch"] : []),
+  ].join(",");
+}
 interface Bridge {
   name: string;
   command: string;
@@ -15,15 +59,12 @@ export function claudeCommand(input: {
   maxTurns: number;
   reasoningEffort?: string;
   env: Record<string, string>;
+  environment?: Record<string, string>;
   bridges: Bridge[];
   conversationId?: string;
   persistent: boolean;
 }): ProcessSpec {
-  if (input.env.ANTHROPIC_BASE_URL)
-    input.env.ANTHROPIC_BASE_URL = input.env.ANTHROPIC_BASE_URL.replace(
-      /\/v1\/?$/,
-      "",
-    );
+  const env = { ...input.environment, ...claudeProviderEnvironment(input.env) };
   const servers = Object.fromEntries(
     input.bridges.map((bridge) => [
       bridge.name,
@@ -36,7 +77,7 @@ export function claudeCommand(input: {
   return {
     executable: "claude",
     cwd: input.cwd,
-    env: input.env,
+    env,
     input: input.prompt,
     args: [
       "--print",
@@ -49,11 +90,7 @@ export function claudeCommand(input: {
       "--settings",
       JSON.stringify({ disableAllHooks: true, autoMemoryEnabled: false }),
       "--tools",
-      // Preserve native resource access and file-backed MCP results. Restricted
-      // Read permits this session's result files, not unrelated outside paths.
-      input.bridges.length
-        ? "Read,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool"
-        : "",
+      claudeBuiltinTools(input.bridges.length > 0, input.environment),
       "--permission-mode",
       "dontAsk",
       "--strict-mcp-config",

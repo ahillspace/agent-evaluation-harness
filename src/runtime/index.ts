@@ -9,6 +9,7 @@ import { validateModelSettings } from "../contracts/model-settings.js";
 import { providerProbe } from "./model-providers.js";
 import { createHash, randomUUID } from "node:crypto";
 import { HarnessUsage } from "./usage.js";
+import { summarizeProviderActivity } from "./provider-activity.js";
 import { createServer } from "node:http";
 import {
   mkdir,
@@ -119,6 +120,9 @@ class LocalRuntime implements RuntimePort {
     const usage = new HarnessUsage(harness);
     for (const event of events) usage.add(event);
     return usage.value();
+  }
+  summarizeActivity(harness: string, transcript: Json) {
+    return summarizeProviderActivity(harness, transcript);
   }
   readonly externalTargets: ExternalTargetCatalog;
   private readonly targets: TargetRegistry;
@@ -269,14 +273,6 @@ class LocalRuntime implements RuntimePort {
     const bindings = await Promise.all(
       agent.connections.map((binding) => this.connections.freeze(binding)),
     );
-    const provider =
-      agent.harness === "codex"
-        ? "openai"
-        : agent.harness === "claude"
-          ? "anthropic"
-          : agent.harness === "bedrock"
-            ? "amazon-bedrock"
-            : agent.model.split("/")[0];
     if (agent.harness === "opencode" && !agent.model.includes("/"))
       throw new RuntimeFailure(
         "configuration_error",
@@ -290,7 +286,8 @@ class LocalRuntime implements RuntimePort {
       modelBindings.some(
         (binding) =>
           !supportsProvider(agent.harness, binding.provider) ||
-          binding.provider !== provider,
+          (agent.harness === "opencode" &&
+            binding.provider !== agent.model.split("/")[0]),
       )
     )
       throw new RuntimeFailure(

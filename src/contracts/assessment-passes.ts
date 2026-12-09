@@ -94,14 +94,12 @@ export interface UsageReport {
   pending?: boolean;
 }
 export interface UsageReporting {
-  uncachedInputTokens?: { reported: number; missing: number; pending: number };
   inputTokens: { reported: number; missing: number; pending: number };
   outputTokens: { reported: number; missing: number; pending: number };
   cachedInputTokens: { reported: number; missing: number; pending: number };
   costUsd: { reported: number; missing: number; pending: number };
 }
 export interface UsageTotals {
-  uncachedInputTokens?: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
   cachedInputTokens?: number | null;

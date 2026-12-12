@@ -1,3 +1,4 @@
+import { CostTotal } from "../contracts/cost.js";
 import type { TargetOutput } from "../contracts.js";
 import { codexUsageMissing } from "../contracts/harnesses.js";
 
@@ -14,6 +15,8 @@ export function researcherUsage(
   turns: readonly { usage?: Usage; usageScope?: string }[],
 ) {
   const increments = turns.map(({ usage }) => usage && { ...usage });
+  // A difference may need more digits than either cumulative report.
+  const exactCosts: CostTotal[] = [];
   const budget = turns.map(({ usage }) => usage && { ...usage });
   for (const key of [
     "inputTokens",
@@ -59,12 +62,16 @@ export function researcherUsage(
       }
       if (increment) {
         if (previous === undefined) delete increment[key];
-        else increment[key] = current - previous;
+        else if (key === "costUsd") {
+          const delta = CostTotal.difference(current, previous);
+          exactCosts[index] = delta;
+          increment.costUsd = delta.value();
+        } else increment[key] = current - previous;
       }
       if (last) last[key] = 0;
       last = charge;
       highest = previous = current;
     }
   }
-  return { increments, budget };
+  return { increments, budget, exactCosts };
 }

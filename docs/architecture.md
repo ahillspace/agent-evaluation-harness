@@ -340,6 +340,8 @@ A partial SQLite index stores attempt identity, status, usage and the historical
 Startup replaces the earlier count-only index transactionally without changing saved records.
 Admission reads compact index entries and checks event history only for possible legacy pauses.
 Performance reports sum known decimal charges using the same arithmetic as research spending checks.
+Cumulative researcher charges are subtracted and added in decimal arithmetic before rounding the per-run subtotal.
+Claude tokens remain per turn and the spending check counts its cumulative cost once.
 Strict budget accounting remains separate from partial display totals.
 Budget reads preserve accepted token and cost ceilings across restart, including values beyond the safe integer range of the SQLite driver.
 The run metric catalog is projected only for one Run's detail, through `runs.get` and `runs.observe`, so lists and comparisons never read transcripts.

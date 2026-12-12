@@ -6,7 +6,8 @@ import { Database, type RunListing } from "../storage/database.js";
 
 import { researcherUsage } from "../domain/research-usage.js";
 
-export function aggregateUsage(reports: UsageReport[]) {
+type PerformanceReport = UsageReport & { exactCost?: CostTotal };
+export function aggregateUsage(reports: PerformanceReport[]) {
   const field = (
     key: "inputTokens" | "outputTokens" | "cachedInputTokens" | "costUsd",
   ) => {
@@ -18,7 +19,7 @@ export function aggregateUsage(reports: UsageReport[]) {
     for (const report of reports) {
       const value = report.usage?.[key];
       if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        if (charges) charges.add(value);
+        if (charges) charges.add(report.exactCost ?? value);
         else total += value;
         reported++;
       } else if (report.pending) pending++;
@@ -80,13 +81,16 @@ export function runPerformance(
   const parent = run.researchSessionId
     ? db.researchUsage(run.researchSessionId)
     : undefined;
-  const researchReports: UsageReport[] = [];
-  const increments = parent
-    ? researcherUsage(parent.harness, parent.turns).increments
-    : [];
+  const researchReports: PerformanceReport[] = [];
+  const research = parent
+    ? researcherUsage(parent.harness, parent.turns)
+    : undefined;
   for (const [index, turn] of (parent?.turns ?? []).entries()) {
     if (turn.runId === runId)
-      researchReports.push({ usage: increments[index] });
+      researchReports.push({
+        usage: research?.increments[index],
+        exactCost: research?.exactCosts[index],
+      });
     else if (turn.runId === null) researchReports.push({});
   }
   if (parent?.pending && parent.currentRunId === runId)

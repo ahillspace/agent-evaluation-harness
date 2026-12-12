@@ -15,6 +15,24 @@ export function tokenCostUsd(tokens: number, usdPerMillion: number): number {
 export class CostTotal {
   private total: Decimal | undefined = { coefficient: 0n, scale: 0 };
 
+  static difference(current: number, previous: number): CostTotal {
+    const result = new CostTotal();
+    const end = parseDecimal(current),
+      start = parseDecimal(previous);
+    if (!end || !start || previous < 0 || current < previous) {
+      result.total = undefined;
+      return result;
+    }
+    const scale = Math.max(end.scale, start.scale);
+    result.total = {
+      scale,
+      coefficient:
+        end.coefficient * 10n ** BigInt(scale - end.scale) -
+        start.coefficient * 10n ** BigInt(scale - start.scale),
+    };
+    return result;
+  }
+
   add(costUsd: number | CostTotal | undefined): void {
     const charge =
       costUsd instanceof CostTotal

@@ -1282,3 +1282,68 @@ it.each([
     expect(execute).toHaveBeenCalledOnce();
   },
 );
+
+it.each([true, false])(
+  "reports exact cumulative Claude costs across turns with a candidate (%s)",
+  async (candidate) => {
+    let turn = 0;
+    const { session, runId, app } = await launch(
+      {
+        execute: async () => ({ ...answer, usage: { ...usage, costUsd: 0 } }),
+        researcher: async () => ({
+          ...finish,
+          control: "continue",
+          ...(candidate && !turn
+            ? { proposal: { ...agent, systemPrompt: "new prompt" } }
+            : {}),
+          usage: {
+            inputTokens: 5,
+            outputTokens: 2,
+            costUsd: ++turn === 1 ? 0.01 : 0.03,
+          },
+          usageScope: "turn",
+        }),
+      },
+      {
+        researcher: { ...agent, harness: "claude" },
+        maxCostUsd: 0.03,
+        maxResearcherTurns: 3,
+      },
+    );
+    expect(session.stopReason).toBe("Cost budget reached.");
+    expect(turn).toBe(2);
+    expect(
+      (await app.execute("runs.get", { runId })).performance?.researcher,
+    ).toMatchObject({
+      costUsd: candidate ? 0.01 : 0.03,
+      inputTokens: candidate ? 5 : 10,
+      outputTokens: candidate ? 2 : 4,
+    });
+    if (candidate)
+      expect(
+        (await app.execute("runs.get", { runId: session.currentRunId }))
+          .performance?.researcher,
+      ).toMatchObject({
+        costUsd: 0.02,
+        inputTokens: 5,
+        outputTokens: 2,
+      });
+  },
+);
+
+it("rounds the cumulative researcher subtotal only after adding turn differences", async () => {
+  const costs = [2.1e-17, 0.10000000000000003];
+  const { app, runId } = await launch(
+    {
+      researcher: async () => ({
+        ...finish,
+        control: "continue",
+        usage: { ...usage, costUsd: costs.shift() },
+      }),
+    },
+    { researcher: { ...agent, harness: "claude" }, maxResearcherTurns: 2 },
+  );
+  expect(
+    (await app.execute("runs.get", { runId })).performance?.researcher.costUsd,
+  ).toBe(0.10000000000000003);
+});

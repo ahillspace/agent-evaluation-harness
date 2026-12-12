@@ -38,3 +38,27 @@ it("keeps missing and decreasing cumulative fields unknown without losing other 
   ]);
   expect(budget.map((v) => v?.costUsd)).toEqual([0, 0, 0, 0, 0.1]);
 });
+
+it("leaves missing and decreasing cumulative charges unknown while retaining per-turn tokens", () => {
+  const turns = [0.03, 0.01, 0.05, undefined, 0.06, 0.08].map((costUsd) => ({
+    usage: { inputTokens: 5, costUsd },
+  }));
+  const { increments, budget } = researcherUsage("claude", turns);
+  expect(increments.map((item) => item?.costUsd)).toEqual([
+    0.03,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    0.02,
+  ]);
+  expect(budget.map((item) => item?.costUsd)).toEqual([
+    0,
+    undefined,
+    0,
+    undefined,
+    0,
+    0.08,
+  ]);
+  expect(increments.every((item) => item?.inputTokens === 5)).toBe(true);
+});

@@ -1537,6 +1537,12 @@ class LocalRuntime implements RuntimePort {
         },
       );
     }
+    if (input.role === "researcher" && !transcriptComplete)
+      throw partialFailure(
+        "invalid_research_response",
+        "The researcher returned a malformed protocol message. Its decision cannot be verified.",
+        "harness",
+      );
     if (input.role === "judge" && !transcriptComplete)
       throw partialFailure(
         "invalid_judge_response",

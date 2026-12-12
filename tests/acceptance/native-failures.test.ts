@@ -32,6 +32,7 @@ async function setup(
   reply: string,
   ending?: "timeout" | "output_limit" | "interrupted" | "target_failure",
   sessionId: string | null = "fixture",
+  trailingLine?: string,
 ) {
   const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-native-failure-"));
   const local = createRuntime({ stateDirectory: dataDirectory });
@@ -87,6 +88,7 @@ async function setup(
       }
       emit(assistant([{ type: "text", text: reply }]));
       emit({ type: "result", usage, total_cost_usd: 0.1 });
+      if (trailingLine) spec.onLine?.(trailingLine, () => {});
       signalStart();
       if (ending === "interrupted" && !spec.signal?.aborted)
         await new Promise<void>((resolve) =>
@@ -124,6 +126,30 @@ async function setup(
     started,
   };
 }
+
+it("does not launch a proposal when a later researcher packet is incomplete", async () => {
+  const proposal = { ...agent, systemPrompt: "Candidate" };
+  const stop = assistant([{ type: "text", text: '{"control":"stop"}' }]);
+  const { execute, waitForIdle, baseline } = await setup(
+    JSON.stringify({ control: "continue", proposal, reason: "Try this" }),
+    undefined,
+    "fixture",
+    JSON.stringify(stop).slice(0, -1),
+  );
+  const { session } = await execute("research.launch", {
+    baseline,
+    researcher: agent,
+    objective: "Improve",
+    maxCandidates: 1,
+  });
+  await waitForIdle();
+  const { session: final } = await execute("research.get", {
+    sessionId: session.id,
+  });
+  expect(final.runIds).toEqual([session.baselineRunId]);
+  expect(final.status).toBe("failed");
+  expect(final.error).toMatch(/malformed protocol message/);
+});
 
 it.each([
   { kind: "valid", reply: '{"control":"stop","reason":"done"}' },

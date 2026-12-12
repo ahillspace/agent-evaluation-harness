@@ -1,3 +1,5 @@
+import { json } from "./ui.js";
+import { questionSchema } from "../contracts.js";
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Answer } from "./answer.js";
@@ -131,4 +133,21 @@ it("retains own cells named constructor in declared column order", () => {
   };
   const html = renderToStaticMarkup(<Answer value={value} />);
   expect(html).toContain("<td>3</td><td>7</td>");
+});
+
+it("keeps ordinary JSON readable and avoids indentation expansion for deep or large answers", () => {
+  const small = { a: [1, "two"] };
+  expect(json(small)).toBe(JSON.stringify(small, null, 2));
+  let deep: Json = Array(2048).fill(0);
+  for (let i = 0; i < 200; i++) deep = [deep];
+  for (const value of [deep, ["x".repeat(66000)]]) {
+    const { expected } = questionSchema.parse({
+      id: "q",
+      text: "Question",
+      expected: value,
+    });
+    const displayed = json(expected);
+    expect(displayed.length).toBe(JSON.stringify(expected).length);
+    expect(JSON.parse(displayed)).toEqual(expected);
+  }
 });

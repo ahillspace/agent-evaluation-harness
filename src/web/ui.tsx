@@ -1,3 +1,4 @@
+import { fitsJsonDepth } from "../contracts/json.js";
 import {
   useId,
   useState,
@@ -357,6 +358,11 @@ export function date(value: string | undefined) {
     : "Not recorded";
 }
 export function json(value: unknown) {
+  // Two spaces per level on every line can exceed the browser string
+  // limit. Bound both dimensions before allocating indented output.
+  const compact = JSON.stringify(value);
+  if (!compact || compact.length > 65536 || !fitsJsonDepth(value, 16))
+    return compact;
   return JSON.stringify(value, null, 2);
 }
 

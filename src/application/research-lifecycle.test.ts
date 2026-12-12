@@ -679,3 +679,46 @@ it("recovers a received decision and its usage with an over-depth transcript", a
     turns: 1,
   });
 });
+
+it.each(["maxTotalTokens", "maxCostUsd"] as const)(
+  "preserves a large %s across pause, restart and resume",
+  async (field) => {
+    const ceiling = 10_000_000_000_000_000;
+    const answered: string[] = [];
+    const f = await fixture({
+      async execute({ question }) {
+        answered.push(question.id);
+        if (answered.length === 1) {
+          const { researchSessions } = await f.app.execute("workspace.get", {});
+          await f.control(researchSessions[0]!.id, "pause");
+        }
+        return {
+          answer: 42,
+          text: "42",
+          usage: { inputTokens: 1, outputTokens: 1, costUsd: 0.1 },
+        };
+      },
+    });
+    const bank = await f.app.execute<"banks.create">("banks.create", {
+      name: "Two questions",
+      questions: ["a", "b"].map((id) => ({ id, text: id, expected: 42 })),
+    });
+    const { id, baselineRunId } = await f.launch({
+      baseline: {
+        ...f.baseline,
+        bankRevisionId: bank.id,
+        limits: { concurrency: 1 },
+      },
+      [field]: ceiling,
+    });
+    expect((await f.settled(id)).status).toBe("paused");
+    const first = (await f.run(baselineRunId)).attempts[0];
+    await f.restart();
+    await f.control(id, "resume");
+    const completed = await f.settled(id);
+    expect(completed.status).toBe("completed");
+    expect(completed.configuration[field]).toBe(ceiling);
+    expect(answered).toEqual(["a", "b"]);
+    expect((await f.run(baselineRunId)).attempts[0]).toEqual(first);
+  },
+);

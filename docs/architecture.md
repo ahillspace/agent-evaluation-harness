@@ -338,6 +338,7 @@ New attempts on a resumed run count separately from that fixed subtotal.
 Missing or inconsistent breakdowns remain unreported, and sealed evidence is never rewritten.
 Performance reports sum known decimal charges using the same arithmetic as research spending checks.
 Strict budget accounting remains separate from partial display totals.
+Budget reads preserve accepted token and cost ceilings across restart, including values beyond the safe integer range of the SQLite driver.
 The run metric catalog is projected only for one Run's detail, through `runs.get` and `runs.observe`, so lists and comparisons never read transcripts.
 The runtime's `summarizeActivity` port reads one sealed provider transcript into provider-neutral token classes, per-call prompt classes, and tool calls; it starts no process.
 Claude model calls are distinct assistant message identifiers, output comes from the result event, and OpenCode steps and built-in Bedrock responses each count as one call.

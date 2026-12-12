@@ -1367,6 +1367,8 @@ export class Database {
       .all() as WorkspaceView["researchSessions"];
   }
   researchBudget(sessionId: string): ResearchBudget {
+    // Read numeric ceilings as JSON text. Native SQLite integers above the
+    // safe integer range throw before Node can convert the saved value.
     const row = this.db
       .prepare(
         `SELECT json_extract(value,'$.createdAt') AS created_at,
@@ -1374,8 +1376,8 @@ export class Database {
           json_extract(value,'$.interruptedTurns') AS interrupted,
           json_extract(value,'$.configuration.maxDurationMs') AS duration,
           json_extract(value,'$.configuration.maxTargetInvocations') AS targets,
-          json_extract(value,'$.configuration.maxTotalTokens') AS tokens,
-          json_extract(value,'$.configuration.maxCostUsd') AS cost
+          value -> '$.configuration.maxTotalTokens' AS tokens,
+          value -> '$.configuration.maxCostUsd' AS cost
          FROM records WHERE kind='research' AND id=?`,
       )
       .get(sessionId);

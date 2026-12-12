@@ -60,6 +60,18 @@ it("excludes workspace bytes in both formatting modes while checking adjacent fi
   expect(await readFile(join(root, ".aeh", "answer.json"), "utf8")).toBe(saved);
   expect(await readFile(join(workspace, "answer.json"), "utf8")).toBe(saved);
   await format("format:check");
+  const earlier = join(root, "archive", "previous [saved]");
+  const artifact = join(earlier, "artifacts", "attempt", "answer.json");
+  await mkdir(join(earlier, "artifacts", "attempt"), { recursive: true });
+  await writeFile(join(earlier, "workspace.sqlite"), "synthetic");
+  await writeFile(artifact, saved);
+  await format("format:check");
+  await writeFile(join(root, "archive", "notes.json"), saved);
+  await format("format");
+  expect(await readFile(artifact, "utf8")).toBe(saved);
+  expect(await readFile(join(root, "archive", "notes.json"), "utf8")).toBe(
+    '{ "answer": 42 }\n',
+  );
 }, 30_000);
 
 it("rejects a workspace inside the web output before opening it", async () => {

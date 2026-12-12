@@ -141,7 +141,8 @@ Configuration exports use credential placeholders and omit the question bank and
 Run `npm run dev` and `npm run dev:web` in separate terminals.
 The development interface uses port 5181 and forwards API requests to port 4381.
 If you use a custom workspace, set the same `AEH_DATA_DIRECTORY` in both terminals so the development server excludes its files.
-Also set it when running `npm run format`, `npm run format:check` or `npm run validate` so Prettier skips that workspace.
+Also set it when running `npm run format`, `npm run format:check` or `npm run validate` so Prettier skips that workspace even before the engine initializes it.
+Formatting also skips earlier workspaces that still contain `workspace.sqlite` or `engine-owner.lock`.
 
 Run `npm run validate` for formatting, architecture boundaries, types, lint, tests, and the production build.
 Ordinary tests use local fixtures and do not spend model tokens.

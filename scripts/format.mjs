@@ -1,31 +1,50 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, realpathSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Prettier honors .gitignore for the default workspace. For a custom one,
-// split just its ancestor directories so its name never becomes a glob.
-function formatPaths() {
-  const configured = process.env.AEH_DATA_DIRECTORY;
-  if (!configured || !existsSync(configured)) return ["."];
-  const workspace = relative(realpathSync("."), realpathSync(configured));
+const configured = process.env.AEH_DATA_DIRECTORY;
+const workspace =
+  configured && existsSync(configured)
+    ? relative(realpathSync("."), realpathSync(configured)) || "."
+    : undefined;
+
+// Split only workspace ancestors into literal paths, keeping Prettier arguments short.
+function formatPaths(directory = ".") {
+  const entries =
+    directory === workspace
+      ? []
+      : readdirSync(directory, { withFileTypes: true });
   if (
-    isAbsolute(workspace) ||
-    workspace === ".." ||
-    workspace.startsWith(".." + sep)
-  )
-    return ["."];
-  if (!workspace) throw new Error("Cannot format the workspace directory.");
-  const paths = [];
-  let directory = ".";
-  for (const part of workspace.split(sep)) {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (entry.name !== part && !entry.isSymbolicLink())
-        paths.push("./" + join(directory, entry.name));
-    }
-    directory = join(directory, part);
+    directory === workspace ||
+    entries.some(
+      ({ name }) => name === "workspace.sqlite" || name === "engine-owner.lock",
+    )
+  ) {
+    if (directory === ".")
+      throw new Error("Cannot format the workspace directory.");
+    return [];
   }
-  return paths;
+  const paths = [];
+  let split = false;
+  for (const entry of entries) {
+    if (
+      entry.isSymbolicLink() ||
+      [".git", "node_modules", ".aeh"].includes(entry.name)
+    )
+      continue;
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) {
+      const children = formatPaths(path);
+      if (children !== undefined) {
+        split = true;
+        paths.push(...children);
+        continue;
+      }
+    }
+    paths.push("./" + path);
+  }
+  return split ? paths : undefined;
 }
 
 const result = spawnSync(
@@ -36,7 +55,7 @@ const result = spawnSync(
     "--ignore-unknown",
     // Splitting the tree can produce individual empty directories.
     "--no-error-on-unmatched-pattern",
-    ...formatPaths(),
+    ...(formatPaths() ?? ["."]),
   ],
   { stdio: "inherit" },
 );

@@ -248,3 +248,38 @@ it.each(["sample", "run"])(
     }
   },
 );
+
+it("requires acknowledgment to resume after an oversized external response arrives during Halt", async () => {
+  let dispatch!: () => void;
+  const dispatched = new Promise<void>((resolve) => {
+    dispatch = resolve;
+  });
+  const execute = vi.fn<RuntimePort["execute"]>(async (input) => {
+    await input.checkpoint({ dispatched: true });
+    dispatch();
+    await new Promise<void>((resolve) =>
+      input.signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    return { answer: 42, text: "x".repeat(1024) };
+  });
+  const { app, launch } = await setup(execute);
+  const { run } = await app.execute("runs.launch", {
+    ...launch,
+    limits: { maxOutputBytes: 1024 },
+  });
+  const runId = run.id;
+  await dispatched;
+  await app.execute("runs.control", { runId, action: "halt" });
+  await app.waitForIdle();
+  const view = await app.execute("runs.get", { runId });
+  expect(view.attempts[0]).toMatchObject({
+    status: "interrupted",
+    remoteCompletion: "observed",
+    failure: { code: "evidence_limit" },
+  });
+  expect(view.resumeRequiresAcknowledgment).toBe(true);
+  await expect(
+    app.execute("runs.control", { runId, action: "resume" }),
+  ).rejects.toMatchObject({ code: "duplicate_work_acknowledgment_required" });
+  expect(execute).toHaveBeenCalledTimes(1);
+});

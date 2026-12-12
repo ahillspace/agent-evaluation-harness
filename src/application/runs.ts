@@ -82,7 +82,8 @@ function requiresResumeAcknowledgment(
     (attempt) =>
       interrupted.has(attempt.resultId) &&
       attempt.status === "interrupted" &&
-      attempt.remoteCompletion === "unknown",
+      (attempt.remoteCompletion === "unknown" ||
+        attempt.remoteCompletion === "observed"),
   );
 }
 

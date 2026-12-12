@@ -13,6 +13,7 @@ import {
   AssessmentPassService,
   originalDeterministicId,
 } from "./assessment-passes.js";
+import { validateCorrectedQuestion } from "./grading-questions.js";
 import { CatalogService } from "./catalog.js";
 import { AppError } from "../domain/errors.js";
 import { id, now } from "../domain/identity.js";
@@ -201,6 +202,13 @@ export class BankFindingService {
               "invalid_input",
               "Keep the current answer format when correcting a reference. To change the format, edit the question separately.",
             );
+          if (finding.runId) {
+            const run = this.db.require("run", finding.runId);
+            const original = run.manifest.bank.questions.find(
+              (q) => q.id === question.id,
+            );
+            validateCorrectedQuestion(run, original, updated);
+          }
           this.record(input, { bankRevisionId: published.id });
         },
       );

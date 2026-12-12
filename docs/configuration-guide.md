@@ -225,6 +225,7 @@ Original computed scores remain available.
 For a suspected reference, wording, duplicate, or datasource problem, report a finding from question details.
 Open the bank's **Findings** section to inspect source evidence, accept it, or dismiss it.
 An accepted correction can publish a new reference revision.
+For findings linked to a Run, keep the original task and table ordering instructions when correcting the answer.
 An exclusion can publish evaluator rules that mark the question as needing review.
 Existing scores keep their original question counts; score saved answers again to apply the revised basis.
 

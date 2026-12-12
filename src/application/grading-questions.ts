@@ -4,10 +4,33 @@ import type {
   ResultRecord,
   RunRecord,
 } from "../contracts.js";
+import { tableOrdering } from "../contracts/evaluation-guidance.js";
+import { digest } from "../domain/identity.js";
 import { AppError } from "../domain/errors.js";
 
 export function authoredTask({ expected: _expected, ...fields }: Question) {
   return fields;
+}
+
+export function validateCorrectedQuestion(
+  run: RunRecord,
+  original: Question | undefined,
+  reference: Question,
+): void {
+  const launchSettings = {
+    ...run.manifest.evaluator.settings,
+    ...run.manifest.evaluator.settings.questionOverrides[reference.id],
+  };
+  if (
+    !original ||
+    digest(authoredTask(reference)) !== digest(authoredTask(original)) ||
+    digest(tableOrdering(launchSettings, reference.expected)) !==
+      digest(tableOrdering(launchSettings, original.expected))
+  )
+    throw new AppError(
+      "incompatible_basis",
+      `Question ${reference.id} changed. Corrected references must preserve the original question, context, tags, answer format and grading guidance.`,
+    );
 }
 
 /** The agent saw the launch question, including generated evaluation guidance. */

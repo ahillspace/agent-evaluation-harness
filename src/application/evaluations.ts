@@ -1,5 +1,5 @@
 import {
-  authoredTask,
+  validateCorrectedQuestion,
   comparisonQuestions,
   gradingQuestion,
 } from "./grading-questions.js";
@@ -28,7 +28,6 @@ import {
 } from "./calibration.js";
 import { readEvaluatorDraft } from "./catalog.js";
 import { savedTarget } from "../contracts/targets.js";
-import { tableOrdering } from "../contracts/evaluation-guidance.js";
 import {
   evaluatorEvidenceIssue,
   judgeExcluded,
@@ -236,23 +235,8 @@ export class EvaluationService {
       const authored = new Map(
         run.manifest.bank.questions.map((q) => [q.id, q]),
       );
-      for (const reference of questions) {
-        const original = authored.get(reference.id);
-        const launchSettings = {
-          ...run.manifest.evaluator.settings,
-          ...run.manifest.evaluator.settings.questionOverrides[reference.id],
-        };
-        if (
-          !original ||
-          digest(authoredTask(reference)) !== digest(authoredTask(original)) ||
-          digest(tableOrdering(launchSettings, reference.expected)) !==
-            digest(tableOrdering(launchSettings, original.expected))
-        )
-          throw new AppError(
-            "incompatible_basis",
-            `Question ${reference.id} changed. Corrected references must preserve the original question, context, tags, answer format and grading guidance.`,
-          );
-      }
+      for (const reference of questions)
+        validateCorrectedQuestion(run, authored.get(reference.id), reference);
     }
     if (source !== "deterministic" && source !== "jev") return;
     const answered = new Set(

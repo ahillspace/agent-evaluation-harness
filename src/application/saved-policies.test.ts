@@ -63,6 +63,28 @@ it("preserves ordering promised at launch even when a corrected key changes orde
   const { run } = await launch(),
     masked = await launch(evaluator.id);
   await app.waitForIdle();
+  const finding = await app.execute("banks.report-finding", {
+    bankId: bank.bankId,
+    bankRevisionId: bank.id,
+    questionId: "q",
+    kind: "reference",
+    title: "Check ordering",
+    runId: run.id,
+  });
+  await expect(
+    app.execute("banks.resolve-finding", {
+      findingId: finding.id,
+      status: "accepted",
+      expected: { ...expected, ordered: true },
+    }),
+  ).rejects.toMatchObject({ code: "incompatible_basis" });
+  expect(
+    await app.execute("banks.findings", { bankId: bank.bankId }),
+  ).toMatchObject([{ status: "open" }]);
+  expect(
+    (await app.execute("banks.get", { bankId: bank.bankId })).revisions,
+  ).toHaveLength(1);
+
   const corrected = await app.execute("banks.revise", {
     bankId: bank.bankId,
     name: bank.name,

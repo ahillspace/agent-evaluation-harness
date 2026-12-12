@@ -701,6 +701,51 @@ it("describes managed collection selection without revealing private cardinality
   expect(external.run.manifest.questions[0]?.evaluationGuidance).toEqual(root);
 });
 
+it.each([{ answerPath: "/0" }, { unwrapSingleton: true }])(
+  "explains literal collection spelling for Text with %j",
+  async (selection) => {
+    const app = await setup({
+      execute: async ({ question }) => ({
+        answer: [
+          question.id === "compact" ? '["East","West"]' : '["East", "West"]',
+        ],
+        text: "Done",
+      }),
+    });
+    const bank = await app.execute<"banks.create">("banks.create", {
+      name: "Collection spelling",
+      questions: ["compact", "spaced", "auto", "json"].map((id) => ({
+        id,
+        text: "Regions?",
+        expected: ["East", "West"],
+        answerFormat: { type: "list", itemType: "string" } as const,
+      })),
+      evaluator: {
+        mode: "text",
+        ...selection,
+        questionOverrides: { auto: { mode: "auto" }, json: { mode: "json" } },
+      },
+    });
+    const { run } = await app.execute("runs.launch", {
+      bankRevisionId: bank.id,
+      agent,
+    });
+    await app.waitForIdle();
+    const view = await app.execute("runs.get", { runId: run.id });
+    expect(
+      view.scoreSets[0]?.assessments.map((a) => a.deterministic.status),
+    ).toEqual(["correct", "incorrect", "correct", "correct"]);
+    const [compact, spaced, auto, json] = run.manifest.questions.map(
+      (q) => q.evaluationGuidance,
+    );
+    expect(compact).toEqual(spaced);
+    expect(compact).toMatch(/compact JSON.*whitespace.*keys.*UTF-16/);
+    expect(compact).not.toMatch(/East|West/);
+    for (const guidance of [auto, json])
+      expect(guidance).not.toMatch(/compact JSON/);
+  },
+);
+
 it("requires public instructions for private JSON list paths before managed launch", async () => {
   const app = await setup({
     execute: async ({ question }) => ({

@@ -94,14 +94,18 @@ function collectionGuidance(
     selected === "string"
       ? "a JSON string containing the complete result array"
       : "the complete result array";
+  const spelling =
+    selected === "string" && settings.mode === "text"
+      ? " Text compares the encoded spelling. Use compact JSON with no whitespace outside strings. Sort each object's keys in ascending UTF-16 code unit order."
+      : "";
   if (!path)
-    return `If you submit a list with one item, that item is unwrapped. Put ${encoding} in that item.`;
+    return `If you submit a list with one item, that item is unwrapped. Put ${encoding} in that item.${spelling}`;
   const location = "JSON Pointer " + JSON.stringify(path);
   const wrapping =
     settings.unwrapSingleton && selected === "json"
       ? " If the selected array has one item, wrap it in one extra array because one layer is removed."
       : "";
-  return `Keep the declared outer format. At ${location}, submit ${encoding}.${wrapping}`;
+  return `Keep the declared outer format. At ${location}, submit ${encoding}.${spelling}${wrapping}`;
 }
 
 /** Check the managed submission shape. Only launch requires public pointer instructions. */

@@ -124,6 +124,9 @@ Managed launch checks that the public format permits the configured answer path 
 For example, a custom evaluator can inspect an integer cell, but Exact comparison cannot match that cell to the full reference table.
 When a string list uses `answerPath: "/0"`, the selected string must contain the full result array encoded as JSON.
 For example, submit `["[\"East\",\"West\"]"]` to select the list `["East","West"]` with compatible JSON comparison.
+Text compares the encoded spelling, so use compact JSON with no whitespace outside strings and sort each object's keys in ascending UTF-16 code unit order.
+A space after the comma changes the Text grade even with whitespace normalization enabled.
+Compatible Auto and JSON comparison decode the array and accept that space.
 Managed prompts describe the extra encoding and any singleton unwrapping without revealing the reference length.
 For a nested selection inside a JSON list, put the exact JSON Pointer in double quotes in the public question, context or evaluation guidance before managed launch.
 For example, write `Place the complete result array at "/0/east".`

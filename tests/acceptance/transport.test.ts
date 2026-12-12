@@ -490,3 +490,34 @@ it("rejects overflowing research weights before saving work or claiming the laun
   await application.waitForIdle();
   expect(executions()).toBe(1);
 });
+
+it("prints a saved nested bank as one compact JSON record", async () => {
+  const { server, dataDirectory, application } = await fixture();
+  const path = join(dataDirectory, "nested.json");
+  const expected = "[".repeat(100) + "0,1" + "]".repeat(100);
+  await writeFile(
+    path,
+    '{"name":"nested","questions":[{"id":"q","text":"q","expected":' +
+      expected +
+      "}]}",
+  );
+  const { stdout } = await executeFile(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      resolve("src/cli.ts"),
+      "banks.create",
+      "--url",
+      server.url,
+      "--file",
+      path,
+    ],
+    { windowsHide: true, timeout: 15000 },
+  );
+  const saved = (await application.execute("workspace.get", {})).banks;
+  expect(saved).toHaveLength(1);
+  expect(JSON.parse(stdout)).toHaveProperty("id", saved[0]!.latestRevisionId);
+  expect(stdout).toContain(expected);
+  expect(stdout.trimEnd()).not.toContain("\n");
+});

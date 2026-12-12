@@ -124,7 +124,7 @@ if (
 ) {
   try {
     process.stdout.write(
-      `${JSON.stringify(await runCli(process.argv.slice(2)), null, 2)}\n`,
+      `${JSON.stringify(await runCli(process.argv.slice(2)))}\n`,
     );
   } catch (error) {
     process.stdout.write(

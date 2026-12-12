@@ -28,7 +28,8 @@ Commands and question imports reject repeated names within one JSON object, incl
 The CLI and HTTP API reject numbers that overflow or lose precision when parsed and saved.
 When the schema allows strings, quote exact decimals and large IDs such as `"1.0000000000000001"` and `"9007199254740993"`.
 The examples below use files to avoid shell-dependent JSON quoting.
-Commands return JSON; failures return an `error` object and exit with code 1.
+Commands print one compact JSON value per line to keep deeply nested results small.
+Failures return an `error` object and exit with code 1.
 
 Use another local server with:
 

@@ -7,6 +7,7 @@ import type {
 import { gradeCustom } from "./custom.js";
 import {
   compareTypedAnswer,
+  isTypedReference,
   validateReference,
   type ValidatedReference,
 } from "./typed-answers.js";
@@ -190,15 +191,21 @@ async function evaluate(
     answer = decodeCompatibleJson(answer);
   const invalid = validateEvaluationFormat(format, answer, settings);
   if (invalid) return invalid;
-  if (mode === "numeric") {
-    const correct = matchesNumericPolicy(expected, answer, settings);
-    return {
-      status: correct ? "correct" : "incorrect",
-      explanation: numericExplanation(correct, settings.decimalPlaces),
-    };
-  }
   let correct = false;
-  if (mode === "text") {
+  if (mode === "numeric") {
+    correct = matchesNumericPolicy(expected, answer, settings);
+    // Preview compares the whole verdict. Preserve the original generic
+    // wording for unrounded plain values in both Auto and Numeric modes.
+    if (
+      settings.decimalPlaces !== undefined ||
+      (isTypedReference(reference.expected) &&
+        reference.expected.type === "numeric")
+    )
+      return {
+        status: correct ? "correct" : "incorrect",
+        explanation: numericExplanation(correct, settings.decimalPlaces),
+      };
+  } else if (mode === "text") {
     if (expected === null || answer === null) correct = expected === answer;
     else if (settings.dateComparison) {
       const reference = temporalValue(expected, settings.dateComparison);

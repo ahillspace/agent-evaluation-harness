@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { EvaluationService } from "./evaluations.js";
 import {
   fixtureAgent as agent,
   fixtureRuntime,
@@ -745,3 +746,83 @@ it("defaults saved scoring to the frozen evaluator when a reused question ID is 
     accuracy: 1,
   });
 });
+
+it.each(["auto", "numeric"] as const)(
+  "keeps historical plain %s grades stable when previewing a tolerance edit",
+  async (mode) => {
+    const bank = await app.execute("banks.create", {
+      name: "Numbers",
+      questions: [
+        { id: "exact", text: "Value?", expected: 42 },
+        { id: "near", text: "Value?", expected: 42 },
+      ],
+      evaluator: { mode },
+    });
+    runtime.execute = async ({ question }) => ({
+      answer: question.id === "exact" ? 42 : 42.1,
+      text: "Value",
+    });
+    // Capture the prior release's verdicts at launch, then preview using the current evaluator.
+    const legacy = vi
+      .spyOn(EvaluationService.prototype, "assess")
+      .mockImplementation(async (_run, result, attempt) => ({
+        resultId: result.id,
+        attemptId: attempt.id,
+        deterministic:
+          result.questionId === "exact"
+            ? {
+                status: "correct",
+                explanation: "Answer matches the expected numeric value.",
+              }
+            : {
+                status: "incorrect",
+                explanation:
+                  "Answer does not match the expected numeric value.",
+                details: { reason: "value_mismatch", path: "" },
+              },
+      }));
+    let runId: string;
+    try {
+      const { run } = await app.execute("runs.launch", {
+        bankRevisionId: bank.id,
+        agent,
+      });
+      runId = run.id;
+      await app.waitForIdle();
+    } finally {
+      legacy.mockRestore();
+    }
+    await app.close();
+    app = await open();
+    const preview = async (
+      settings: { absoluteTolerance?: number; decimalPlaces?: number } = {},
+    ) => {
+      const draft = await app.execute("evaluators.draft", {
+        name: "Check",
+        bankId: bank.bankId,
+        settings: { mode, ...settings },
+      });
+      const response = await app.execute("evaluators.preview", {
+        draftId: draft.id,
+        runIds: [runId],
+      });
+      return response.runs[0]!;
+    };
+    const unchanged = await preview();
+    expect(unchanged.rows).toHaveLength(2);
+    expect(unchanged.changes).toHaveLength(0);
+    const rounded = await preview({ decimalPlaces: 2 });
+    expect(rounded.changes).toHaveLength(2);
+    for (const { before, after } of rounded.changes) {
+      expect(after.status).toBe(before?.status);
+      expect(after.explanation).toContain("rounding to 2 decimal places");
+    }
+    const revised = await preview({ absoluteTolerance: 0.2 });
+    expect(
+      revised.rows.filter((row) => row.changed).map((row) => row.questionId),
+    ).toEqual(["near"]);
+    expect(revised.changes).toMatchObject([
+      { before: { status: "incorrect" }, after: { status: "correct" } },
+    ]);
+  },
+);

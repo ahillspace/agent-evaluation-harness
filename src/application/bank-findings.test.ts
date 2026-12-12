@@ -478,3 +478,35 @@ it("keeps aliases and rounding rules for a column named __proto__ on publication
     revision.settings.questionOverrides.table?.columnAliases?.[column],
   ).toEqual(["amount"]);
 });
+
+it.each([true, false])(
+  "preserves a concurrent exclusion when publishing a draft with activate=%s",
+  async (activate) => {
+    const finding = await report();
+    const draft = await app.execute<"evaluators.draft">("evaluators.draft", {
+      bankId: bank.bankId,
+      name: "Concurrent draft",
+      settings: {
+        calibrationExamples: [1, 2].map((index) => ({
+          id: String(index),
+          questionId: "q3",
+          answer: 1,
+          expectedStatus: "correct" as const,
+        })),
+      },
+    });
+    const [decision, publication] = await Promise.allSettled([
+      exclude(finding.id),
+      app.execute("evaluators.publish", { draftId: draft.id, activate }),
+    ]);
+    expect(decision.status).toBe("fulfilled");
+    const view = await launch(bank.id);
+    expect(view.assessmentPasses![0]?.coverage.excluded).toBe(1);
+    expect(publication).toMatchObject(
+      activate
+        ? { status: "rejected", reason: { code: "conflict" } }
+        : { status: "fulfilled" },
+    );
+    expect((await detail()).evaluatorRevisions).toHaveLength(activate ? 2 : 3);
+  },
+);

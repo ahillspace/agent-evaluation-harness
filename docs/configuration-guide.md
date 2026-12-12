@@ -193,6 +193,7 @@ Keep duplicate-preserving comparison when repeated rows have meaning.
 Specify ordering requirements explicitly when row sequence matters.
 
 Under the bank's evaluator controls, preview a draft against saved answers and check calibration examples before publishing it.
+If the active evaluator changes during calibration, review the new settings and exclusions before publishing and activating the draft again.
 Publishing creates an immutable evaluator revision; activation chooses the default for future launches.
 Select a corrected bank revision when the reference itself changes.
 

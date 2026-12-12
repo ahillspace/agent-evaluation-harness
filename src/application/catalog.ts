@@ -308,13 +308,16 @@ export class CatalogService {
       "bankRevision",
       captured.latestRevisionId,
     );
+    const expectedActive =
+      input.activeEvaluatorRevisionId ??
+      (activate ? captured.activeEvaluatorRevisionId : undefined);
     const calibration = await publicationCalibration(reference, settings);
     return this.db.transaction(() => {
       const bank = this.db.require("bank", input.bankId);
       if (
         bank.latestRevisionId !== reference.id ||
-        (input.activeEvaluatorRevisionId !== undefined &&
-          input.activeEvaluatorRevisionId !== bank.activeEvaluatorRevisionId)
+        (expectedActive !== undefined &&
+          expectedActive !== bank.activeEvaluatorRevisionId)
       )
         throw new AppError(
           "conflict",

@@ -1,3 +1,5 @@
+import { hasDuplicateJsonMembers } from "./json-members.js";
+
 // Compare valid JSON tokens by significant digits and scale. Never expand an
 // exponent or impose the evaluator's numeric-string limits on wire numbers.
 function decimalKey(token: string): string {
@@ -17,7 +19,7 @@ export function preservesNumber(source: string, value: number): boolean {
   return source === saved || decimalKey(source) === decimalKey(saved);
 }
 
-export class JsonNumberError extends Error {
+export class ExactJsonError extends Error {
   constructor(
     message: string,
     readonly path: (number | string)[] = [],
@@ -25,6 +27,8 @@ export class JsonNumberError extends Error {
     super(message);
   }
 }
+
+export class DuplicateJsonMemberError extends ExactJsonError {}
 
 export function parseExactJson(text: string): unknown {
   const issue: { parent?: object; path: (number | string)[] } = { path: [] };
@@ -43,7 +47,7 @@ export function parseExactJson(text: string): unknown {
       } else {
         if (typeof value !== "number") return value;
         if (!context?.source)
-          throw new JsonNumberError(
+          throw new ExactJsonError(
             "This browser cannot verify JSON number precision. Update your browser or use the CLI.",
           );
         if (preservesNumber(context.source, value)) return value;
@@ -54,9 +58,11 @@ export function parseExactJson(text: string): unknown {
     },
   );
   if (issue.parent)
-    throw new JsonNumberError(
+    throw new ExactJsonError(
       "JSON numbers must be finite and retain their precision. Quote exact values as strings where supported.",
       issue.path.slice(0, -1).reverse(), // Omit the reviver's synthetic root key.
     );
+  if (hasDuplicateJsonMembers(text))
+    throw new DuplicateJsonMemberError("Duplicate JSON member name.");
   return result;
 }

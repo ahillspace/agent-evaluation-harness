@@ -6,7 +6,7 @@ import type {
   Question,
 } from "../contracts.js";
 import { decodeUtf8 } from "../contracts/command-input.js";
-import { JsonNumberError } from "../contracts/json-numbers.js";
+import { ExactJsonError } from "../contracts/json-numbers.js";
 import { changedQuestionExclusions } from "../contracts/question-task.js";
 import {
   compactBankInput,
@@ -66,7 +66,7 @@ function draftAnswerSize(draft: QuestionDraft, formError: unknown) {
     return <AnswerSize answer={answer} />;
   } catch (error) {
     // A failed publication already names the question at the top of the form.
-    return formError instanceof JsonNumberError ? null : (
+    return formError instanceof ExactJsonError ? null : (
       <ErrorNotice error={error} />
     );
   }
@@ -290,7 +290,7 @@ export function BankEditor({
                         }
                         rows={2}
                         onChange={(event) => {
-                          if (error instanceof JsonNumberError) setError(null);
+                          if (error instanceof ExactJsonError) setError(null);
                           update(index, { answerText: event.target.value });
                         }}
                       />

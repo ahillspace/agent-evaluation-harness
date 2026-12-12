@@ -4,9 +4,9 @@ import {
   jsonSchema,
   sqliteJsonDepth,
 } from "../../contracts/json.js";
-import { assertUniqueJsonMembers } from "../../contracts/json-members.js";
 import {
-  JsonNumberError,
+  DuplicateJsonMemberError,
+  ExactJsonError,
   parseExactJson,
 } from "../../contracts/json-numbers.js";
 import {
@@ -195,19 +195,16 @@ export async function executeHttpTarget(
     try {
       parsed = jsonSchema.parse(parseExactJson(text));
     } catch (error) {
+      if (error instanceof DuplicateJsonMemberError)
+        throw failure(
+          "protocol_error",
+          "The endpoint returned duplicate JSON member names.",
+        );
       throw failure(
         "invalid_json",
-        error instanceof JsonNumberError
+        error instanceof ExactJsonError
           ? "A JSON number would lose precision. Return exact decimal values as strings."
           : "The endpoint did not return a valid JSON response.",
-      );
-    }
-    try {
-      assertUniqueJsonMembers(text);
-    } catch {
-      throw failure(
-        "protocol_error",
-        "The endpoint returned duplicate JSON member names.",
       );
     }
     // The response is nested inside the attempt, output and transport objects.

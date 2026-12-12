@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { buffer, json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { decodeUtf8, serializeCommand } from "./contracts/command-input.js";
-import { JsonNumberError, parseExactJson } from "./contracts/json-numbers.js";
+import { ExactJsonError, parseExactJson } from "./contracts/json-numbers.js";
 
 // A saved assessment can legitimately take longer than fetch's header timeout.
 // One HTTP request waits for the engine and never follows a redirect or retries.
@@ -77,7 +77,7 @@ export async function runCli(args: string[]): Promise<unknown> {
         input = parseExactJson(raw);
       } catch (error) {
         throw new Error(
-          error instanceof JsonNumberError
+          error instanceof ExactJsonError
             ? error.message
             : "Input must be valid JSON.",
         );

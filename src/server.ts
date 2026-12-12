@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { ignoreOverride, zodToJsonSchema } from "zod-to-json-schema";
 import { commandSchemas, evaluatorColumnKey, jsonSchema } from "./contracts.js";
-import { JsonNumberError, parseExactJson } from "./contracts/json-numbers.js";
+import { ExactJsonError, parseExactJson } from "./contracts/json-numbers.js";
 import { decodeUtf8, MAX_COMMAND_BYTES } from "./contracts/command-input.js";
 import {
   createApplication,
@@ -117,7 +117,7 @@ async function body(request: IncomingMessage): Promise<unknown> {
   } catch (error) {
     throw new AppError(
       "invalid_input",
-      error instanceof JsonNumberError
+      error instanceof ExactJsonError
         ? error.message
         : "Request body must be valid UTF-8 JSON.",
     );

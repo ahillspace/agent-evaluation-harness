@@ -26,6 +26,15 @@ it.each(["9007199254740993", "1.0000000000000001", "1e-400", "1e400"])(
   },
 );
 
+it.each(['{"id":1,"id":2}', '{"id":9007199254740993,"\\u0069d":2}'])(
+  "rejects duplicate names in imported and edited answers",
+  (value) => {
+    expect(() => parseExpectedAnswer(value)).toThrow(/Duplicate JSON member/);
+    expect(() => parseQuestions(bank(value))).toThrow(/Duplicate JSON member/);
+    expect(parseExpectedAnswer(JSON.stringify(value))).toBe(value);
+  },
+);
+
 it("locates precision loss in a nested answer without disclosing its value", () => {
   const input =
     '[{"id":"a","text":"A","expected":1},{"id":"b","text":"B","expected":{"rows":[{"id":9007199254740993}]}}]';
@@ -58,8 +67,12 @@ it("rejects lossy commands before dispatch and preserves quoted IDs", async () =
       "1.0000000000000001",
       "1e-400",
       "1e400",
+      '{"id":9007199254740993,"\\u0069d":2}',
     ]) {
-      await expect(cli(value)).rejects.toThrow(/precision|finite/);
+      const reason = value.startsWith("{")
+        ? /Duplicate JSON member/
+        : /precision|finite/;
+      await expect(cli(value)).rejects.toThrow(reason);
       const response = await fetch(server.url + "/api/commands/banks.create", {
         method: "POST",
         body: bank(value),
@@ -68,7 +81,7 @@ it("rejects lossy commands before dispatch and preserves quoted IDs", async () =
       expect(await response.json()).toMatchObject({
         error: {
           code: "invalid_input",
-          message: expect.stringMatching(/precision|finite/),
+          message: expect.stringMatching(reason),
         },
       });
     }

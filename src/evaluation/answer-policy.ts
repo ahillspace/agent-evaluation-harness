@@ -3,18 +3,15 @@ import {
   type EvaluatorSettings,
   type Json,
 } from "../contracts.js";
-import { assertUniqueJsonMembers } from "../contracts/json-members.js";
-import { JsonNumberError, parseExactJson } from "../contracts/json-numbers.js";
+import { ExactJsonError, parseExactJson } from "../contracts/json-numbers.js";
 import { validateEvaluationFormat } from "./submission-format.js";
 
 /** Only replace literal text if it can be decoded losslessly. */
 export function decodeCompatibleJson(text: string): Json {
   try {
-    const parsed = parseExactJson(text) as Json;
-    assertUniqueJsonMembers(text);
-    return parsed;
+    return parseExactJson(text) as Json;
   } catch (error) {
-    if (error instanceof SyntaxError || error instanceof JsonNumberError)
+    if (error instanceof SyntaxError || error instanceof ExactJsonError)
       return text;
     // Node's JSON reviver visits nested values recursively, even for literal text.
     if (

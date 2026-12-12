@@ -19,7 +19,7 @@ import {
 import { savedTarget } from "../contracts/targets.js";
 import { sameQuestionTask } from "../contracts/question-task.js";
 import {
-  JsonNumberError,
+  ExactJsonError,
   parseExactJson,
   preservesNumber,
 } from "../contracts/json-numbers.js";
@@ -536,8 +536,8 @@ export function parseExpectedAnswer(text: string, location?: string): Json {
     return parseExactJson(text) as Json;
   } catch (error) {
     if (error instanceof SyntaxError) return text;
-    if (location && error instanceof JsonNumberError)
-      throw new JsonNumberError(
+    if (location && error instanceof ExactJsonError)
+      throw new ExactJsonError(
         `${location}, expected answer - ${error.message}`,
       );
     throw error;
@@ -612,12 +612,12 @@ export function parseQuestions(
     try {
       value = parseExactJson(trimmed);
     } catch (error) {
-      if (!(error instanceof JsonNumberError)) throw error;
+      if (!(error instanceof ExactJsonError)) throw error;
       const [index, field] =
         error.path[0] === "questions" ? error.path.slice(1) : error.path;
       if (typeof index !== "number") throw error;
       const location = `JSON question ${index + 1}`;
-      throw new JsonNumberError(
+      throw new ExactJsonError(
         `${location}${field === "expected" ? ", expected answer" : ""} - ${error.message}`,
       );
     }

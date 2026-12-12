@@ -87,7 +87,7 @@ import {
 import { decodeUtf8 } from "../contracts/command-input.js";
 import { parseExactJson } from "../contracts/json-numbers.js";
 import { validateSubmittedAnswer } from "../contracts/answer-format.js";
-import { assertUniqueJsonMembers } from "../contracts/json-members.js";
+import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import { TargetRegistry } from "./targets/registry.js";
 import { ManagedTargetAdapter } from "./targets/managed.js";
 import { HttpTargetAdapter } from "./targets/http-adapter.js";
@@ -1473,7 +1473,7 @@ function tryParseJson(text: string): unknown {
       .replace(/^```(?:json)?\s*/i, "")
       .replace(/\s*```$/, "");
     const value: unknown = JSON.parse(source);
-    assertUniqueJsonMembers(source);
+    if (hasDuplicateJsonMembers(source)) return undefined;
     return value;
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;

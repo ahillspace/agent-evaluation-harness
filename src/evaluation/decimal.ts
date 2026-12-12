@@ -1,6 +1,6 @@
 import type { EvaluatorSettings, Json } from "../contracts.js";
 
-import { parseDecimal, type Decimal } from "../contracts/numeric.js";
+import { alignDecimals, parseDecimal } from "../contracts/numeric.js";
 export {
   parseDecimal,
   isIntegerDecimal,
@@ -8,14 +8,6 @@ export {
 } from "../contracts/numeric.js";
 
 const abs = (value: bigint) => (value < 0n ? -value : value);
-function align(left: Decimal, right: Decimal): [bigint, bigint, number] {
-  const scale = Math.max(left.scale, right.scale);
-  return [
-    left.coefficient * 10n ** BigInt(scale - left.scale),
-    right.coefficient * 10n ** BigInt(scale - right.scale),
-    scale,
-  ];
-}
 
 export function decimalsMatch(
   expected: Json,
@@ -28,14 +20,14 @@ export function decimalsMatch(
   const absolute = parseDecimal(absoluteTolerance),
     relative = parseDecimal(relativeTolerance);
   if (!left || !right || !absolute || !relative) return false;
-  const [a, b, scale] = align(left, right);
+  const [a, b, scale] = alignDecimals(left, right);
   const difference = { coefficient: abs(a - b), scale };
   const relativeBound = {
     coefficient: abs(left.coefficient) * relative.coefficient,
     scale: left.scale + relative.scale,
   };
   return [absolute, relativeBound].some((bound) => {
-    const [distance, limit] = align(difference, bound);
+    const [distance, limit] = alignDecimals(difference, bound);
     return distance <= limit;
   });
 }
@@ -44,7 +36,7 @@ export function compareDecimals(left: Json, right: Json): number {
   const a = parseDecimal(left),
     b = parseDecimal(right);
   if (!a || !b) throw new Error("Ranking requires valid decimal values.");
-  const [x, y] = align(a, b);
+  const [x, y] = alignDecimals(a, b);
   return x < y ? -1 : x > y ? 1 : 0;
 }
 

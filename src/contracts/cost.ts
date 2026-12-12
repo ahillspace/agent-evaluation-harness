@@ -1,4 +1,4 @@
-import { parseDecimal, type Decimal } from "./numeric.js";
+import { alignDecimals, parseDecimal, type Decimal } from "./numeric.js";
 
 // Keep decimal coefficients until returning a number to the usage contract.
 // Converting the coefficient and then dividing would round twice.
@@ -23,13 +23,8 @@ export class CostTotal {
       result.total = undefined;
       return result;
     }
-    const scale = Math.max(end.scale, start.scale);
-    result.total = {
-      scale,
-      coefficient:
-        end.coefficient * 10n ** BigInt(scale - end.scale) -
-        start.coefficient * 10n ** BigInt(scale - start.scale),
-    };
+    const [after, before, scale] = alignDecimals(end, start);
+    result.total = { scale, coefficient: after - before };
     return result;
   }
 
@@ -42,10 +37,8 @@ export class CostTotal {
       this.total = undefined;
       return;
     }
-    const scale = Math.max(charge.scale, this.total.scale);
-    this.total.coefficient =
-      this.total.coefficient * 10n ** BigInt(scale - this.total.scale) +
-      charge.coefficient * 10n ** BigInt(scale - charge.scale);
+    const [subtotal, addition, scale] = alignDecimals(this.total, charge);
+    this.total.coefficient = subtotal + addition;
     this.total.scale = scale;
   }
 
@@ -58,10 +51,7 @@ export class CostTotal {
   reaches(limit: number): boolean | undefined {
     const ceiling = parseDecimal(limit);
     if (!this.total || !ceiling) return undefined;
-    const scale = Math.max(this.total.scale, ceiling.scale);
-    return (
-      this.total.coefficient * 10n ** BigInt(scale - this.total.scale) >=
-      ceiling.coefficient * 10n ** BigInt(scale - ceiling.scale)
-    );
+    const [total, threshold] = alignDecimals(this.total, ceiling);
+    return total >= threshold;
   }
 }

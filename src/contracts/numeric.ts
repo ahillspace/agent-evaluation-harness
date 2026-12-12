@@ -9,6 +9,18 @@ export interface Decimal {
   scale: number;
 }
 
+export function alignDecimals(
+  left: Decimal,
+  right: Decimal,
+): [bigint, bigint, number] {
+  const scale = Math.max(left.scale, right.scale);
+  return [
+    left.coefficient * 10n ** BigInt(scale - left.scale),
+    right.coefficient * 10n ** BigInt(scale - right.scale),
+    scale,
+  ];
+}
+
 /** Preserve decimal strings exactly, including values beyond Number's integer precision. */
 export function parseDecimal(value: Json): Decimal | undefined {
   if (typeof value !== "number" && typeof value !== "string") return undefined;

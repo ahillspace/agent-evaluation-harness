@@ -1194,6 +1194,11 @@ class LocalRuntime implements RuntimePort {
     const partialEvidence = () =>
       input.role !== "researcher" && transcript.length ? evidence() : undefined;
     const invocationUsage = new HarnessUsage(input.agent.harness);
+    const incompleteOutput = () => {
+      transcriptComplete = false;
+      // A lost packet can hide an entire later OpenCode charge.
+      if (input.agent.harness === "opencode") invocationUsage.markUnknown();
+    };
     const toolLimit = new AbortController();
     let callLimitReached = false;
     const toolCallFailure = () =>
@@ -1239,10 +1244,7 @@ class LocalRuntime implements RuntimePort {
         timeoutMs: input.timeoutMs,
         maxOutputBytes: input.maxOutputBytes ?? 4_000_000,
         processLimit: 16,
-        onOutputLimit() {
-          // A clipped stream may hide an entire later OpenCode charge.
-          if (input.agent.harness === "opencode") invocationUsage.markUnknown();
-        },
+        onIncompleteOutput: incompleteOutput,
         onLine(line) {
           let raw: unknown;
           let unfiltered: unknown;
@@ -1258,12 +1260,10 @@ class LocalRuntime implements RuntimePort {
               }
             }
           } catch {
-            transcriptComplete = false;
-            return;
+            return incompleteOutput();
           }
           if (!record(raw)) {
-            transcriptComplete = false;
-            return;
+            return incompleteOutput();
           }
           const conflicts = packetConflicts(
             input.agent.harness,

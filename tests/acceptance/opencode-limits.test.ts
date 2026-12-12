@@ -30,7 +30,7 @@ const finish = (messageID: string) => ({
   },
 });
 
-async function setup(packets: object[]) {
+async function setup(packets: object[], tail = Buffer.alloc(0)) {
   const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-opencode-limits-"));
   const local = createRuntime({ stateDirectory: dataDirectory });
   const runtime = fixtureRuntime({
@@ -38,9 +38,10 @@ async function setup(packets: object[]) {
     close: local.close.bind(local),
   });
   const app = await createApplication({ dataDirectory, runtime });
-  const output = packets
+  const lines = packets
     .map((packet) => JSON.stringify({ sessionID: "fixture", ...packet }) + "\n")
     .join("");
+  const output = Buffer.concat([Buffer.from(lines), tail]).toString("base64");
   const run = ProcessSupervisor.prototype.run;
   const spy = vi
     .spyOn(ProcessSupervisor.prototype, "run")
@@ -50,7 +51,10 @@ async function setup(packets: object[]) {
       return run.call(this, {
         ...spec,
         executable: process.execPath,
-        args: ["-e", "process.stdout.write(" + JSON.stringify(output) + ")"],
+        args: [
+          "-e",
+          `process.stdout.write(Buffer.from('${output}', 'base64'))`,
+        ],
       });
     });
   onTestFinished(async () => {
@@ -72,6 +76,35 @@ async function setup(packets: object[]) {
     },
   };
 }
+
+it.each([
+  { damage: "invalid UTF-8", tail: Buffer.from([255, 10]) },
+  { damage: "broken JSON", tail: Buffer.from('{"type":"step_finish"') },
+  { damage: "non-object", tail: Buffer.from("null") },
+])(
+  "stops capped research after an OpenCode charge followed by $damage",
+  async ({ tail }) => {
+    const { app, baseline } = await setup([finish("first")], tail);
+    const { session } = await app.execute<"research.launch">(
+      "research.launch",
+      {
+        baseline: { ...baseline, repetitions: 2 },
+        researcher: fixtureAgent,
+        objective: "Improve",
+        maxCostUsd: 0.15,
+      },
+    );
+    await app.waitForIdle();
+    const view = await app.execute("runs.get", {
+      runId: session.baselineRunId,
+    });
+    expect(view.attempts).toHaveLength(1);
+    expect(view.performance?.target.costUsd).toBeNull();
+    expect(view.events.filter((event) => event.type === "usage")).toHaveLength(
+      1,
+    );
+  },
+);
 
 it("stops spending when the output limit cuts off a later OpenCode step", async () => {
   const { app, baseline } = await setup([

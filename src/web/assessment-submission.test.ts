@@ -1,3 +1,5 @@
+import { fixtureRuntime } from "../../tests/fixtures/application.js";
+import { resolveJudge } from "../application/llm-judge.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { judgeSchema } from "../contracts.js";
 import { judgeSystemPrompt } from "./drafts.js";
@@ -5,7 +7,7 @@ import { submitAssessment } from "./assessment-submission.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("mirrors the visible rubric unless the original judge has a separate prompt", () => {
+it("mirrors only the prompts that followed the original rubric", () => {
   expect(judgeSystemPrompt(undefined, "New")).toBe("New");
   expect(judgeSystemPrompt(judgeSchema.parse({}), "New")).toBe("New");
   const saved = (systemPrompt: string) =>
@@ -22,7 +24,9 @@ it("mirrors the visible rubric unless the original judge has a separate prompt",
   expect(judgeSystemPrompt(inherited, "Old")).toBe(
     inherited.agent!.systemPrompt,
   );
-  expect(judgeSystemPrompt(inherited, "New")).toBe("New");
+  expect(judgeSystemPrompt(inherited, "New")).toBe(
+    inherited.agent!.systemPrompt,
+  );
   expect(judgeSystemPrompt(saved("Old"), "New")).toBe("New");
   expect(judgeSystemPrompt(saved("Independent"), "New")).toBe("Independent");
 });
@@ -75,22 +79,20 @@ it("recovers an edited historical judge request without merging later edits or d
     instructions: "Earlier",
     agent: { harness: "codex", model: "judge" },
   });
-  const send = (instructions: string, prompt = instructions) =>
-    submitAssessment(
-      "workspace",
-      "runs.assess",
-      {
-        runId: "run",
-        source: "llm",
-        name: "Score",
-        judge: {
-          ...original,
-          instructions,
-          agent: { ...original.agent!, systemPrompt: prompt },
-        },
+  const send = (
+    instructions: string,
+    prompt = judgeSystemPrompt(original, instructions),
+  ) =>
+    submitAssessment("workspace", "runs.assess", {
+      runId: "run",
+      source: "llm",
+      name: "Score",
+      judge: {
+        ...original,
+        instructions,
+        agent: { ...original.agent!, systemPrompt: prompt },
       },
-      original,
-    );
+    });
   await expect(send("Edited", original.agent!.systemPrompt)).rejects.toThrow(
     /confirm/i,
   );
@@ -101,5 +103,9 @@ it("recovers an edited historical judge request without merging later edits or d
   expect(
     new Set(bodies.map((body) => JSON.parse(body).idempotencyKey)).size,
   ).toBe(3);
-  expect(JSON.parse(bodies[3]!).judge.agent.systemPrompt).toBe("Edited");
+  const judge = judgeSchema.parse(JSON.parse(bodies[3]!).judge);
+  expect(judge.agent?.systemPrompt).toBe(original.agent!.systemPrompt);
+  expect(
+    (await resolveJudge(fixtureRuntime(), judge)).agent?.systemPrompt,
+  ).toBe("Edited");
 });

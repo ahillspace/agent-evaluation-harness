@@ -1,5 +1,4 @@
 import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
-import { separateJudgePrompt } from "../contracts/answer-only-judge.js";
 import {
   questionSchema,
   launchSchema,
@@ -212,10 +211,11 @@ export function judgeSystemPrompt(
   original: JudgeConfig | undefined,
   instructions: string,
 ): string {
-  // Preserve the wire value and retry identity of an unchanged saved rubric.
-  if (original?.agent && original.instructions === instructions)
-    return original.agent.systemPrompt;
-  return separateJudgePrompt(original) ?? instructions;
+  // Retain the saved request for replay. The engine resolves inherited prompts after hashing.
+  return original?.agent &&
+    original.agent.systemPrompt !== original.instructions
+    ? original.agent.systemPrompt
+    : instructions;
 }
 
 export function hasConnection(

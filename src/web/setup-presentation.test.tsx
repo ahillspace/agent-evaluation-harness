@@ -1,3 +1,5 @@
+import { fixtureRuntime } from "../../tests/fixtures/application.js";
+import { resolveJudge } from "../application/llm-judge.js";
 import { RunTools } from "./run-tools.js";
 import { JevConfiguration } from "./jev-configuration.js";
 import { expect, it } from "vitest";
@@ -142,9 +144,9 @@ it("links connection management to Settings while preserving setup drafts", () =
   expect(jev).not.toContain("Add Jev connection</button>");
 });
 
-it.each([undefined, "Independent policy."])(
+it.each([undefined, "Original rubric", "Independent policy."])(
   "shows only independent judge prompts when editing a restored rubric (%s)",
-  (systemPrompt) => {
+  async (systemPrompt) => {
     const agent = { harness: "codex", model: "fixture" };
     const launch = launchSchema.parse({
       bankRevisionId: "bank",
@@ -171,11 +173,19 @@ it.each([undefined, "Independent policy."])(
     };
     const html = renderEvaluation(draft);
     expect(html.includes('aria-label="Saved judge system prompt"')).toBe(
-      systemPrompt !== undefined,
+      systemPrompt === "Independent policy.",
     );
-    if (systemPrompt) expect(html).toContain(systemPrompt);
-    expect(createLaunch(draft).judge.agent?.systemPrompt).toBe(
-      systemPrompt ?? "Edited rubric",
+    if (systemPrompt === "Independent policy.")
+      expect(html).toContain(systemPrompt);
+    const { judge } = createLaunch(draft);
+    expect(judge.agent?.systemPrompt).toBe(
+      systemPrompt === "Original rubric"
+        ? "Edited rubric"
+        : original.agent!.systemPrompt,
+    );
+    const resolved = await resolveJudge(fixtureRuntime(), judge);
+    expect(resolved.agent?.systemPrompt).toBe(
+      systemPrompt === "Independent policy." ? systemPrompt : "Edited rubric",
     );
     expect(launch.judge).toEqual(original);
   },

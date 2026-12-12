@@ -1,3 +1,5 @@
+import { fixtureRuntime } from "../../tests/fixtures/application.js";
+import { resolveJudge } from "../application/llm-judge.js";
 import { managedAgent } from "../contracts/targets.js";
 import {
   updateSetupConnection,
@@ -179,7 +181,9 @@ it.each([false, true])(
     const fresh = await prepare("Reviewed");
     const launch =
       "baseline" in fresh.input ? fresh.input.baseline : fresh.input;
-    expect(launch.judge.agent?.systemPrompt).toBe("Reviewed");
+    expect(fresh.input).toEqual(previous);
+    const resolved = await resolveJudge(fixtureRuntime(), launch.judge);
+    expect(resolved.agent?.systemPrompt).toBe("Reviewed");
     expect(reserveLaunchKey("w", fresh.digest)).not.toBe(key);
   },
 );

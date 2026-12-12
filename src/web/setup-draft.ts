@@ -2,7 +2,6 @@ import { z } from "zod";
 import {
   clearRequestKey,
   pendingRequests,
-  previousJudgeRequest,
   requestDigest,
   reserveRequestKey,
   sha256,
@@ -96,10 +95,6 @@ export async function launchDigest(
   if (draft && Object.keys(draft.reviewedSettings).length) {
     const unbound = { ...draft, reviewedSettings: {} };
     const baseline = createLaunch(unbound);
-    // Rebuilding connections must preserve the judge prompt of this retry candidate.
-    const judge = ("baseline" in input ? input.baseline : input).judge;
-    if (baseline.judge.agent && judge.agent)
-      baseline.judge.agent.systemPrompt = judge.agent.systemPrompt;
     previous.push(
       "baseline" in input ? createResearchLaunch(unbound, baseline) : baseline,
     );
@@ -140,22 +135,12 @@ export async function prepareSetupLaunch(
         digest === hashes.current || hashes.aliases.includes(digest),
     );
   const prepare = async (value: SetupDraft) => {
-    const prepareBaseline = async (baseline: LaunchInput) => {
-      const input =
-        value.research && value.targetKind === "managed"
-          ? createResearchLaunch(value, baseline)
-          : baseline;
-      return { input, digest: await launchDigest(input, source, value) };
-    };
     const baseline = createLaunch(value, connections);
-    const current = await prepareBaseline(baseline);
-    if (!pending.length || matches(current.digest)) return current;
-    const previous = previousJudgeRequest(baseline, value.originalJudge);
-    if (previous) {
-      const prior = await prepareBaseline(previous);
-      if (matches(prior.digest)) return prior;
-    }
-    return current;
+    const input =
+      value.research && value.targetKind === "managed"
+        ? createResearchLaunch(value, baseline)
+        : baseline;
+    return { input, digest: await launchDigest(input, source, value) };
   };
   const ids = selectedQuestionIds(draft, questions);
   if (

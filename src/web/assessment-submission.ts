@@ -1,38 +1,18 @@
-import type { CommandInput, JudgeConfig } from "../contracts.js";
+import type { CommandInput } from "../contracts.js";
 import { command } from "./api.js";
 import {
   clearRequestKey,
   requestDigest,
-  pendingRequests,
-  previousJudgeRequest,
   reserveRequestKey,
 } from "./pending-requests.js";
 
 export async function submitAssessment<
   K extends "runs.assess" | "runs.retry-assessment",
->(
-  workspaceId: string | undefined,
-  operation: K,
-  input: CommandInput<K>,
-  originalJudge?: JudgeConfig,
-) {
+>(workspaceId: string | undefined, operation: K, input: CommandInput<K>) {
   if (!workspaceId)
     throw new Error("Wait for the workspace to load before scoring.");
   const storageKey = `aeh.${operation}.v1:${workspaceId}:${input.runId}`;
-  let digest = await requestDigest(input);
-  const previous = previousJudgeRequest<CommandInput<K>>(input, originalJudge);
-  const pending = previous ? pendingRequests(storageKey) : [];
-  if (
-    previous &&
-    pending.length &&
-    !pending.some((entry) => entry.digest === digest)
-  ) {
-    const old = await requestDigest(previous);
-    if (pending.some((entry) => entry.digest === old)) {
-      input = previous;
-      digest = old;
-    }
-  }
+  const digest = await requestDigest(input);
   const idempotencyKey = reserveRequestKey(storageKey, digest);
   let pass;
   try {

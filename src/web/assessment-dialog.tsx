@@ -141,7 +141,6 @@ export function AssessmentDialog({
               : undefined,
           jevJudge: source === "jev" ? jev : undefined,
         },
-        run.manifest.judge,
       );
       onSaved(result.id, dismissed.current);
     } catch (cause) {

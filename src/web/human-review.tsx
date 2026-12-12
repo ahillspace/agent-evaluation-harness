@@ -1,7 +1,12 @@
 import { useMemo, useState } from "react";
-import { maxReviewOverrides } from "../contracts.js";
+import {
+  MAX_COMMAND_BYTES,
+  serializeCommand,
+} from "../contracts/command-input.js";
+import { maxReviewOverrides, maxNameLength } from "../contracts.js";
 import type {
   AssessmentPass,
+  CommandInput,
   CommandResultMap,
   RunView,
 } from "../contracts.js";
@@ -24,6 +29,28 @@ export function unansweredReviewResultIds(view: RunView, pass: AssessmentPass) {
   return view.results
     .filter((result) => result.status === "failed" && eligible.has(result.id))
     .map((result) => result.id);
+}
+
+export function unansweredReviewBatch(
+  ids: string[],
+  header: Omit<CommandInput<"runs.review-assessment">, "overrides">,
+  note: string,
+) {
+  const encoder = new TextEncoder();
+  const bytes = (value: unknown) =>
+    encoder.encode(serializeCommand(value)).length;
+  const shared = { verdict: false, note, exclude: false };
+  // Count the escaped reason once. Each entry adds its own JSON ID and a separator.
+  const fixed = bytes({ resultId: "", ...shared }) - bytes("");
+  let remaining = MAX_COMMAND_BYTES - bytes({ ...header, overrides: [] });
+  const batch = [];
+  for (const resultId of ids) {
+    if (batch.length === maxReviewOverrides) break;
+    remaining -= fixed + bytes(resultId) + (batch.length ? 1 : 0);
+    if (remaining < 0) break;
+    batch.push({ resultId, ...shared });
+  }
+  return batch;
 }
 
 export function ReviewDialog({
@@ -50,30 +77,44 @@ export function ReviewDialog({
       ? unansweredReviewResultIds(view, pass)
       : view.results.map((result) => result.id),
   );
-  const resultIds = useMemo(
-    () =>
-      unansweredOnly ? eligibleIds.slice(0, maxReviewOverrides) : eligibleIds,
-    [eligibleIds, unansweredOnly],
-  );
-  const remaining = eligibleIds.length - resultIds.length;
-  const reviewResults = useMemo(() => {
-    const included = new Set(resultIds);
-    return view.results.filter((item) => included.has(item.id));
-  }, [view.results, resultIds]);
-  const [selected, setSelected] = useState(resultId ?? resultIds[0] ?? "");
-  const [changes, setChanges] = useState<Record<string, ReviewChange>>(() =>
-    unansweredOnly
-      ? Object.fromEntries(
-          resultIds.map((id) => [id, { choice: "incorrect", note: "" }]),
-        )
-      : {},
-  );
-  const [name, setName] = useState(
-    unansweredOnly
-      ? `Unanswered marked incorrect - ${pass.name}`
-      : `Human review of ${pass.name}`,
-  );
+  const [name, setName] = useState(() => {
+    const prefix = unansweredOnly
+      ? "Unanswered marked incorrect"
+      : "Human review";
+    const suggested = unansweredOnly
+      ? `${prefix} - ${pass.name}`
+      : `${prefix} of ${pass.name}`;
+    return suggested.length <= maxNameLength
+      ? suggested
+      : `${prefix} - ${eligibleIds.length} eligible`;
+  });
   const [reviewer, setReviewer] = useState("Local reviewer");
+  const [reason, setReason] = useState("");
+  const header = {
+    runId: view.run.id,
+    parentPassId: pass.id,
+    expectedParentVersion: pass.reviewVersion,
+    name,
+    reviewer,
+  };
+  const batch = unansweredOnly
+    ? unansweredReviewBatch(eligibleIds, header, reason)
+    : undefined;
+  const count = batch?.length ?? eligibleIds.length;
+  const remaining = eligibleIds.length - count;
+  const included = useMemo(
+    () => new Set(eligibleIds.slice(0, count)),
+    [eligibleIds, count],
+  );
+  const reviewResults = useMemo(
+    () => view.results.filter((item) => included.has(item.id)),
+    [view.results, included],
+  );
+  const [selection, setSelected] = useState(resultId ?? eligibleIds[0] ?? "");
+  const selected = included.has(selection)
+    ? selection
+    : (reviewResults[0]?.id ?? "");
+  const [changes, setChanges] = useState<Record<string, ReviewChange>>({});
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const change = changes[selected] ?? { choice: "note", note: "" };
@@ -107,22 +148,20 @@ export function ReviewDialog({
     setError(null);
     try {
       const saved = await command("runs.review-assessment", {
-        runId: view.run.id,
-        parentPassId: pass.id,
-        expectedParentVersion: pass.reviewVersion,
-        name,
-        reviewer,
-        overrides: edited.map(([id, item]) => ({
-          resultId: id,
-          verdict:
-            item.choice === "correct"
-              ? true
-              : item.choice === "incorrect"
-                ? false
-                : null,
-          note: item.note,
-          exclude: item.choice === "excluded",
-        })),
+        ...header,
+        overrides:
+          batch ??
+          edited.map(([id, item]) => ({
+            resultId: id,
+            verdict:
+              item.choice === "correct"
+                ? true
+                : item.choice === "incorrect"
+                  ? false
+                  : null,
+            note: item.note,
+            exclude: item.choice === "excluded",
+          })),
       });
       onSaved(saved.id);
     } catch (cause) {
@@ -144,14 +183,15 @@ export function ReviewDialog({
       </p>
       {unansweredOnly && (
         <p className="notice">
-          {resultIds.length} unanswered question
-          {resultIds.length === 1 ? "" : "s"} will count as incorrect in this
-          reviewed score. Excluded questions and those already marked incorrect
-          stay unchanged. Original attempts and scores remain available.
+          {count} unanswered question
+          {count === 1 ? "" : "s"} will count as incorrect in this reviewed
+          score. Excluded questions and those already marked incorrect stay
+          unchanged. Original attempts and scores remain available.
           {remaining > 0 && (
             <>
               {" "}
-              This batch covers the first {resultIds.length} eligible results.
+              The reason and review details determine how many results fit in
+              one request. This batch covers the first {count} eligible results.
               To review {remaining} more, save this score and choose Mark
               unanswered incorrect again on the new score.
             </>
@@ -188,6 +228,7 @@ export function ReviewDialog({
         <Field label="Review name">
           <input
             aria-label="Review name"
+            maxLength={maxNameLength}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
@@ -201,7 +242,7 @@ export function ReviewDialog({
             {reviewResults.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.questionId} · repetition {item.repetition}
-                {changes[item.id] ? " · edited" : ""}
+                {unansweredOnly || changes[item.id] ? " · edited" : ""}
               </option>
             ))}
           </select>
@@ -291,15 +332,10 @@ export function ReviewDialog({
                 : "Reason or review note"
             }
             rows={4}
-            value={change.note}
+            value={unansweredOnly ? reason : change.note}
             onChange={(event) => {
               const note = event.target.value;
-              if (unansweredOnly)
-                setChanges(
-                  Object.fromEntries(
-                    resultIds.map((id) => [id, { choice: "incorrect", note }]),
-                  ),
-                );
+              if (unansweredOnly) setReason(note);
               else update({ note });
             }}
           />
@@ -307,21 +343,22 @@ export function ReviewDialog({
         <Field label="Reviewer">
           <input
             aria-label="Reviewer"
+            maxLength={maxNameLength}
             value={reviewer}
             onChange={(event) => setReviewer(event.target.value)}
           />
         </Field>
-        <p className="subtle">
-          {edited.length} questions reviewed. Each change records the prior
-          judgment, reviewer, and reason. Excluded questions are reported
-          separately.
+        <p className="subtle" aria-live="polite">
+          {batch?.length ?? edited.length} questions reviewed. Each change
+          records the prior judgment, reviewer, and reason. Excluded questions
+          are reported separately.
         </p>
         <button
           className="button primary"
           disabled={
             resumed ||
             !!onLoadLatest ||
-            !edited.length ||
+            (batch ? !batch.length || !reason.trim() : !edited.length) ||
             !name.trim() ||
             !reviewer.trim() ||
             edited.some(([, item]) => !item.note.trim())

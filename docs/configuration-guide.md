@@ -230,6 +230,8 @@ When submitted table columns and rows disagree, the review shows the full record
 The new human score retains unchanged judgments and links to its parent.
 Original computed scores remain available.
 Choose **Mark unanswered incorrect** to apply a reason to up to 10,000 eligible failed executions in result order.
+The displayed batch size updates as you edit the reason, review name or reviewer so the full request fits the 8 MB limit.
+Check the count before saving.
 For a larger run, save the first batch and repeat the action on the new score for the remaining failures.
 Each batch preserves previously reviewed judgments.
 

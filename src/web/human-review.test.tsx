@@ -1,7 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AssessmentPass, RunView } from "../contracts.js";
-import { ReviewDialog, unansweredReviewResultIds } from "./human-review.js";
+import {
+  ReviewDialog,
+  unansweredReviewBatch,
+  unansweredReviewResultIds,
+} from "./human-review.js";
 import { RunQuestions } from "./observation-questions.js";
 import { JsonView } from "./ui.js";
 import { useResource } from "./api.js";
@@ -315,3 +319,49 @@ it.each([true, false])(
     expect(html).toContain("819");
   },
 );
+
+it("sizes bulk overrides by escaped UTF-8 request bytes including identifiers and review metadata", () => {
+  const header = {
+    runId: "run",
+    parentPassId: "parent",
+    expectedParentVersion: "v",
+    reviewer: "Léa",
+    name: "Å".repeat(180),
+  };
+  const ids = Array.from({ length: 10100 }, (_, i) => 'task-"' + i);
+  const note = '界"\n'.repeat(427) + "!";
+  const overrides = unansweredReviewBatch(ids, header, note);
+  expect(overrides.length).toBeGreaterThan(0);
+  expect(overrides.length).toBeLessThan(10000);
+  expect(overrides.map((o) => o.resultId)).toEqual(
+    ids.slice(0, overrides.length),
+  );
+  expect(overrides.every((o) => o.note === note && o.verdict === false)).toBe(
+    true,
+  );
+  expect(
+    Buffer.byteLength(JSON.stringify({ ...header, overrides })),
+  ).toBeLessThanOrEqual(8000000);
+  const more = [
+    ...overrides,
+    { ...overrides[0]!, resultId: ids[overrides.length] },
+  ];
+  expect(
+    Buffer.byteLength(JSON.stringify({ ...header, overrides: more })),
+  ).toBeGreaterThan(8000000);
+});
+
+it("suggests a usable review name even when the parent name is near the limit", () => {
+  const html = renderToStaticMarkup(
+    <ReviewDialog
+      view={view}
+      pass={{ ...pass, name: "A".repeat(180) }}
+      unansweredOnly
+      onClose={() => {}}
+      onSaved={() => {}}
+    />,
+  );
+  const name = html.match(/aria-label="Review name"[^>]*value="([^"]+)"/u)?.[1];
+  expect(name).toBeTruthy();
+  expect(name!.length).toBeLessThanOrEqual(200);
+});

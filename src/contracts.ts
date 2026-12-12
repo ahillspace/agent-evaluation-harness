@@ -40,7 +40,8 @@ import { hasCredentialFields } from "./contracts/public-settings.js";
 import { modelIdSchema } from "./contracts/harnesses.js";
 export { jsonSchema, type Json } from "./contracts/json.js";
 const identifier = z.string().min(1).max(200);
-const name = z.string().trim().min(1).max(200);
+export const maxNameLength = 200;
+const name = z.string().trim().min(1).max(maxNameLength);
 export const connectionBindingSchema = z
   .object({
     connectionId: identifier,

@@ -309,6 +309,7 @@ The baseline completes before the researcher starts.
 Each candidate launches an ordinary run with the same frozen evaluation basis.
 A resumed session keeps the exact judge configuration frozen in its baseline, including historical system prompts.
 Research compares effective settings, so explicitly enabling the default Codex Code Mode or adding a wildcard alongside named Tableau tools does not create a distinct candidate.
+For Bedrock, omitting `maxOutputTokens` and setting it to 4096 count as the same configuration.
 Reordering or repeating named tools leaves the selection unchanged and consumes no candidate slot.
 The researcher keeps one provider conversation and retrieves detailed evidence when needed.
 Explicit requests for expected answers are audited.

@@ -11,6 +11,8 @@ import { validateModelSettings } from "../contracts/model-settings.js";
 import { buildHarnessCommand } from "../runtime/harness.js";
 import { createApplication } from "./application.js";
 
+const bedrock = { ...fixtureAgent, harness: "bedrock" };
+const explicitDefault = { ...bedrock, settings: { maxOutputTokens: 4096 } };
 const openCode = {
   ...fixtureAgent,
   harness: "opencode",
@@ -108,6 +110,14 @@ it("compares effective defaults for both prompt-only and bounded setting changes
 });
 
 it.each<[string, AgentConfig, AgentConfig, number]>([
+  ["Bedrock explicit default", bedrock, explicitDefault, 1],
+  ["Bedrock omitted default", explicitDefault, bedrock, 1],
+  [
+    "Bedrock non-default",
+    bedrock,
+    { ...bedrock, settings: { maxOutputTokens: 4097 } },
+    2,
+  ],
   [
     "default Code Mode",
     fixtureAgent,

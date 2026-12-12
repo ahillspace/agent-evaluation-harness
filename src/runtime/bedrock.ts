@@ -12,7 +12,10 @@ import { isCleanupAdmissionError } from "../contracts/execution-failure.js";
 import { postOnce, readResponse } from "./http-transport.js";
 import { wireNumber } from "./wire-number.js";
 import { publicMcpResult } from "../contracts/mcp-result.js";
-import { validateModelSettings } from "../contracts/model-settings.js";
+import {
+  defaultBedrockMaxOutputTokens,
+  validateModelSettings,
+} from "../contracts/model-settings.js";
 import {
   ANSWER_BRIDGE,
   createHarnessBridges,
@@ -500,7 +503,8 @@ export async function invokeBedrock(input: {
           ],
           messages: state.messages,
           inferenceConfig: {
-            maxTokens: settings.maxOutputTokens ?? 4096,
+            maxTokens:
+              settings.maxOutputTokens ?? defaultBedrockMaxOutputTokens,
             ...(settings.temperature === undefined
               ? {}
               : { temperature: settings.temperature }),

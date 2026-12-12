@@ -9,6 +9,7 @@ import { AppError } from "./errors.js";
 import { canonical, digest } from "./identity.js";
 import { referenceAnswerValue } from "../contracts/answer-format.js";
 import {
+  defaultBedrockMaxOutputTokens,
   defaultMaxTurns,
   effectiveModel,
   usesCodeMode,
@@ -164,6 +165,8 @@ function effectiveAgent(agent: AgentConfig): AgentConfig {
   };
   // Resolution always derives this field from the immutable connections.
   delete settings.authSource;
+  if (agent.harness === "bedrock")
+    settings.maxOutputTokens ??= defaultBedrockMaxOutputTokens;
   if (agent.harness === "codex") settings.codeMode = usesCodeMode(settings);
   return { ...agent, settings, tools: effectiveTools(agent.tools) };
 }

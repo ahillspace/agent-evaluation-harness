@@ -4,6 +4,7 @@ import { supportsProvider } from "./harnesses.js";
 import type { AgentConfig } from "../contracts.js";
 
 export const defaultMaxTurns = 40;
+export const defaultBedrockMaxOutputTokens = 4096;
 
 export function usesCodeMode(settings: Record<string, unknown>) {
   return settings.codeMode !== false;

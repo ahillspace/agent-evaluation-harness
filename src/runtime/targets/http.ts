@@ -162,7 +162,8 @@ export async function executeHttpTarget(
       httpStatus < 200 ||
       httpStatus >= 300 ||
       httpStatus === 202 ||
-      httpStatus === 204
+      httpStatus === 204 ||
+      httpStatus === 206
     ) {
       response.destroy();
       throw failure(

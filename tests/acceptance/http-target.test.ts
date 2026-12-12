@@ -215,22 +215,25 @@ it("cancels locally without claiming that remote work stopped", async () => {
   expect(cancelled.progress.completed).toBe(0);
   expect(requests).toHaveLength(1);
 });
-it("does not retry protocol errors or count them as incorrect answers", async () => {
-  const { app, bank, target, requests } = await fixture(
-    () => ({ answer: 42 }),
-    429,
-  );
-  const launched = await app.execute("runs.launch", {
-    bankRevisionId: bank.id,
-    target,
-  });
-  await app.waitForIdle();
-  const failed = await app.execute("runs.get", { runId: launched.run.id });
-  expect(failed.attempts[0]?.status).toBe("failed");
-  expect(failed.progress.completed).toBe(0);
-  expect(failed.scoreSets.flatMap((set) => set.assessments)).toHaveLength(0);
-  expect(requests).toHaveLength(1);
-});
+it.each([206, 429])(
+  "does not retry HTTP %i or grade its body",
+  async (status) => {
+    const { app, bank, target, requests } = await fixture(
+      () => ({ answer: 42 }),
+      status,
+    );
+    const launched = await app.execute("runs.launch", {
+      bankRevisionId: bank.id,
+      target,
+    });
+    await app.waitForIdle();
+    const failed = await app.execute("runs.get", { runId: launched.run.id });
+    expect(failed.attempts[0]?.status).toBe("failed");
+    expect(failed.progress.completed).toBe(0);
+    expect(failed.scoreSets.flatMap((set) => set.assessments)).toHaveLength(0);
+    expect(requests).toHaveLength(1);
+  },
+);
 it("rejects excessive response nesting in samples and continues the Run at the storage boundary", async () => {
   const { app, bank, target, requests } = await fixture((_body, index) => {
     const depth = index < 2 ? 997 : 996;

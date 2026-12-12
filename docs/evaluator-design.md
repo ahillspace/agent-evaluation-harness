@@ -136,6 +136,7 @@ Use dates supplied in the input so the same saved answer can be graded again.
 The evaluator reports an error for `Date.now()`, `Date()`, `new Date()` without arguments, and `Math.random()`.
 Use ISO dates such as `2024-06-01` or ISO date-times with a `T` separator and an explicit offset such as `2024-06-01T12:00:00-04:00`.
 The evaluator also accepts dates produced by `toUTCString()`.
+An out-of-range ISO calendar date such as `2024-01-00` produces `NaN` from `Date.parse` and an invalid date from `new Date`.
 It rejects legacy formats such as `01-Jan-2024` that can depend on the host time zone.
 Use `Date.UTC(...)` for date components, `getUTCHours()` for hours and `toISOString()` for display.
 Constructing, reading, changing or formatting dates in the host time zone produces an evaluator error.

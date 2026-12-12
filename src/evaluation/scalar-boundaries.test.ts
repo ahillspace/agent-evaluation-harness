@@ -224,3 +224,50 @@ it("preserves ISO dates, explicit instants and UTC string round trips", async ()
     details: [-62195904000000, 1717200000000, 253405152000000],
   });
 });
+
+it("keeps invalid ISO fields from falling back to host-local dates", async () => {
+  const invalid = [
+    "0000-00-00",
+    "2024-00",
+    "2024-00-00",
+    "2024-00-01",
+    "2024-01-00",
+    "+002024-00-01",
+    "-000001-01-00",
+    "-000000-01-01",
+    "+123456-13-01",
+    "2023-02-29",
+    "2024-04-31",
+    "2024-00-01T12:30:00Z",
+    "2024-01-01T24:01Z",
+    "2024-01-01T00:00:00+24:00",
+  ];
+  expect(
+    await custom(`${JSON.stringify(invalid)}.filter(s =>
+    !Number.isNaN(Date.parse(s)) || !Number.isNaN(new Date(s).getTime()))`),
+  ).toMatchObject({ status: "correct", details: [] });
+});
+
+it("preserves early years, leap dates, offsets across midnight and numeric epochs", async () => {
+  const dates = [
+    "0000-02-29",
+    "0099-12-31T23:59:00-01:00",
+    "2024",
+    "2024-06",
+    "2024-02-29T24:00Z",
+    "2024-03-01T00:30:00.12345+0145",
+    "-271821-04-20",
+    "+275760-09-13",
+  ];
+  expect(
+    await custom(
+      `${JSON.stringify(dates)}.map(s=>[Date.parse(s),new Date(s).getTime()])`,
+    ),
+  ).toMatchObject({
+    status: "correct",
+    details: dates.map((s) => [Date.parse(s), Date.parse(s)]),
+  });
+  expect(
+    await custom("[-1,0,1704067200000].map(t=>new Date(t).getTime())"),
+  ).toMatchObject({ status: "correct", details: [-1, 0, 1704067200000] });
+});

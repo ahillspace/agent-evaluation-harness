@@ -14,15 +14,34 @@ const deterministicGlobals = `{
   const localTime = () => {
     throw new Error("Deterministic evaluators require UTC methods, ISO dates, ISO times with explicit offsets, or toUTCString() dates.");
   };
-  // QuickJS can parse legacy strings in local time even with a trailing offset.
-  // Check the complete shape before handing calendar validation to the parser.
-  const iso = /^(?:[0-9]{4}|[+-][0-9]{6})(?:-[0-9]{2}){0,2}(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.][0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2}))?$/;
-  const utc = /^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} -?[0-9]{4,6} [0-9]{2}:[0-9]{2}:[0-9]{2} (?:GMT|UTC)$/;
-  const parse = Date.parse;
+  // QuickJS retries malformed ISO strings as local dates. Build timestamps
+  // from UTC fields instead, including for the output of toUTCString().
+  const iso = /^([0-9]{4}|[+-][0-9]{6})(?:-([0-9]{2})(?:-([0-9]{2}))?)?(?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:[.]([0-9]+))?)?(?:Z|([+-])([0-9]{2}):?([0-9]{2})))?$/;
+  const utc = /^[A-Z][a-z]{2}, ([0-9]{2}) ([A-Z][a-z]{2}) (-?[0-9]{4,6}) ([0-9]{2}):([0-9]{2}):([0-9]{2}) (?:GMT|UTC)$/;
+  const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+  const timestamp = (year, month, day, hour, minute, second, fraction = "", offset = 0) => {
+    if (month < 1 || month > 12 || hour > 24 || minute > 59 || second > 59 ||
+        (hour === 24 && (minute || second || /[1-9]/.test(fraction)))) return NaN;
+    const date = new Date(0);
+    // Unlike Date.UTC, setUTCFullYear preserves years 0 through 99.
+    date.setUTCFullYear(year, month - 1, day);
+    if (date.getUTCDate() !== day) return NaN;
+    return date.setUTCHours(hour, minute - offset, second, +(fraction + "000").slice(0, 3));
+  };
   const parseDate = (value) => {
     const text = String(value);
-    if (!iso.test(text) && !utc.test(text)) localTime();
-    return parse(text);
+    const fields = iso.exec(text);
+    if (fields) {
+      const [, year, month = 1, day = 1, hour = 0, minute = 0, second = 0,
+        fraction, sign, zoneHour = 0, zoneMinute = 0] = fields;
+      if (year === "-000000" || +zoneHour > 23 || +zoneMinute > 59) return NaN;
+      const offset = (sign === "-" ? -1 : 1) * (zoneHour * 60 + +zoneMinute);
+      return timestamp(+year, +month, +day, +hour, +minute, +second, fraction, offset);
+    }
+    const printed = utc.exec(text);
+    if (!printed) localTime();
+    const [, day, month, year, hour, minute, second] = printed;
+    return timestamp(+year, months.indexOf(month) + 1, +day, +hour, +minute, +second);
   };
   Date.parse = parseDate;
   for (const name of Object.getOwnPropertyNames(Date.prototype)) {

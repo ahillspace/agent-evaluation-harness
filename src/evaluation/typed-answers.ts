@@ -6,6 +6,7 @@ import type {
   Verdict,
 } from "../contracts.js";
 import {
+  compareDecimals,
   decimalsMatch,
   isIntegerDecimal,
   parseDecimal,
@@ -422,6 +423,10 @@ function compareTables(
           (type === "integer" && rule.absoluteTolerance < 1)))
     );
   });
+  const varying =
+    gold.columns.length === fixedColumns.length + 1
+      ? gold.columns.find((column) => !fixedColumns.includes(column))
+      : undefined;
   const matchCandidates = (
     choices: ObjectValue[],
     submitted: ObjectValue[],
@@ -431,6 +436,27 @@ function compareTables(
     // Never consume partial exact assignments when tolerances can overlap.
     if (matchesByKey(choices, submitted, gold.columns, settings)) return true;
     if (fixedColumns.length === gold.columns.length) return false;
+    // Within one equality group, a fixed absolute bound permits uncrossing
+    // matched pairs. Partial cutoff groups still need a subset assignment.
+    if (
+      varying &&
+      choices.length === submitted.length &&
+      (settings.columnRules?.[varying.name]?.relativeTolerance ??
+        settings.relativeTolerance) === 0
+    ) {
+      const order = (a: ObjectValue, b: ObjectValue) => {
+        const x = a[varying.name]!,
+          y = b[varying.name]!;
+        if (x === y) return 0;
+        if (x === null) return -1;
+        if (y === null) return 1;
+        return compareDecimals(x, y);
+      };
+      const sorted = submitted.toSorted(order);
+      return choices
+        .toSorted(order)
+        .every((row, i) => matchRow(row, sorted[i]!));
+    }
     return rowsMatch(
       submitted.length,
       (i, j) => matchRow(choices[j]!, submitted[i]!),

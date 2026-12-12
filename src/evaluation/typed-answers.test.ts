@@ -368,6 +368,44 @@ describe("large complete tables", () => {
       )?.status,
     ).toBe("incorrect");
   });
+  it.each([
+    [708, 0.000001, "correct"],
+    [710, 0.000002, "incorrect"],
+  ] as const)(
+    "grades %i decimal rows independently of submission order",
+    (length, delta, status) => {
+      const rows = Array.from({ length }, (_, value) => ({ value }));
+      const answer = [...rows.slice(0, -1), { value: length - 1 + delta }];
+      const policy = evaluatorSettingsSchema.parse({});
+      for (const submitted of [answer, answer.toReversed()]) {
+        expect(
+          gradeTypedAnswer(expected(rows, "decimal"), submitted, policy)
+            ?.status,
+        ).toBe(status);
+      }
+    },
+  );
+  it("retains crossing assignments for relative tolerance and separates nulls", () => {
+    const reference = expected(
+      [{ value: null }, { value: 1 }, { value: 2 }],
+      "decimal",
+    );
+    const policy = { ...settings, relativeTolerance: 2 };
+    expect(
+      gradeTypedAnswer(
+        reference,
+        [{ value: 0 }, { value: null }, { value: -2 }],
+        policy,
+      )?.status,
+    ).toBe("correct");
+    expect(
+      gradeTypedAnswer(
+        reference,
+        [{ value: 1 }, { value: null }, { value: null }],
+        policy,
+      )?.status,
+    ).toBe("incorrect");
+  });
   it("supports large reordered numeric tables without relaxing tolerance assignment", () => {
     const rows = Array.from({ length: 10000 }, (_, i) => ({ value: i }));
     expect(

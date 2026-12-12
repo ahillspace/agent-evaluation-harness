@@ -89,6 +89,7 @@ Compatible comparison preserves a matching literal string or alias before interp
 It decodes JSON text only when all numbers retain their precision and each object has unique field names.
 
 Unordered comparison preserves duplicate counts by default.
+When only one numeric column uses a fixed absolute tolerance, complete groups of otherwise equal rows are paired in numeric order.
 With distinct rows and an explicit sort or top-k policy, the highest-ranked representative of each distinct row is retained.
 Text sorts by Unicode code point unless you select a language collation.
 The runtime must support the requested locale so that a change of system language cannot change the ordering.

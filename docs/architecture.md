@@ -357,6 +357,8 @@ The application reconciles sealed input against aggregate prompt classes or comp
 Both require matching sealed output.
 When only some Bedrock calls report a cache class, its total stays unknown while verified model calls and context sizes remain visible.
 Tool calls are counted per tool and split into connection tools and harness or client tools by the bridge that served them.
+Claude tool calls and errors remain visible when a text packet has only metering conflicts.
+The reader ignores text packets with ambiguous call or result fields.
 Connection tool errors are classified as schema validation, authentication, or query errors; harness tool errors stay separate.
 Projected activity for settled attempts is cached in a bounded least-recently-used map of 20,000 attempts.
 Copied judgments share a physical judgment identifier, so a retry does not double-count successful requests.

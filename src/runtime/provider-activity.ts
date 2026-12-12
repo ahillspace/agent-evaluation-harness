@@ -5,6 +5,7 @@ import type {
   ProviderToolCall,
   TokenClasses,
 } from "../contracts.js";
+import { claudeConflicts } from "./claude.js";
 import { harnessBridges, normalizeEvent } from "./harness.js";
 import { toolEventRejected } from "./execution-failure.js";
 import { codexPromptTokens } from "./usage.js";
@@ -84,6 +85,21 @@ function tool(
         ? "harness"
         : "connection",
   };
+}
+
+// A Claude packet with duplicate usage fields is sealed as redacted text.
+// Recover only its tool blocks, never the last JSON value of a repeated key.
+function claudeToolLine(text: string): Line | undefined {
+  let packet: unknown;
+  try {
+    packet = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!record(packet) || !record(packet.message)) return undefined;
+  const { metering, controls } = claudeConflicts(text);
+  if (!metering || controls) return undefined;
+  return { type: packet.type, message: { content: packet.message.content } };
 }
 
 /**
@@ -357,8 +373,13 @@ export function summarizeProviderActivity(
 ): ProviderActivity | undefined {
   const read = Object.hasOwn(readers, harness) ? readers[harness] : undefined;
   if (!read || !Array.isArray(transcript)) return undefined;
-  return read(
-    (transcript as unknown[]).filter(record),
-    new Set(connectionServers),
-  );
+  const lines: Line[] = [];
+  for (const entry of transcript) {
+    const line =
+      harness === "claude" && typeof entry === "string"
+        ? claudeToolLine(entry)
+        : entry;
+    if (record(line)) lines.push(line);
+  }
+  return read(lines, new Set(connectionServers));
 }

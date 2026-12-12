@@ -1,8 +1,11 @@
 import { canonical } from "../domain/identity.js";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { supportedVersion } from "../../tests/fixtures/harness-version.js";
+import { createRuntime } from "../runtime/index.js";
+import { ProcessSupervisor } from "../runtime/process-supervisor.js";
 import {
   fixtureAgent,
   fixtureRuntime,
@@ -258,3 +261,88 @@ it.each(["completed", "failed"])(
     }
   },
 );
+
+it("reopens Claude tool calls and errors independently of ambiguous metering", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "claude-activity-"));
+  const native = createRuntime({ stateDirectory: dataDirectory });
+  const runtime = fixtureRuntime({
+    execute: native.execute.bind(native),
+    normalizeRecordedUsage: HarnessUsage.replay,
+    summarizeActivity: (name, lines) =>
+      summarizeProviderActivity(name, lines, ["tableau"]),
+  });
+  const packet = (type: string, content: Json[]) =>
+    JSON.stringify({
+      type,
+      message: { id: type, content, usage: { input_tokens: 2 } },
+    }).replace('"input_tokens":2', '"input_tokens":100,"input_\\u0074okens":2');
+  const transcript = [
+    packet("assistant", [
+      { type: "tool_use", id: "q", name: "mcp__tableau__query" },
+      { type: "tool_use", id: "a", name: "mcp__answer__submit_answer" },
+    ]),
+    packet("user", [
+      {
+        type: "tool_result",
+        tool_use_id: "q",
+        is_error: true,
+        content: "Unknown Field: Sales.",
+      },
+    ]),
+    {
+      type: "result",
+      is_error: false,
+      usage: { input_tokens: 2, output_tokens: 3 },
+    },
+  ];
+  const runProcess = vi
+    .spyOn(ProcessSupervisor.prototype, "run")
+    .mockImplementation(async (spec) => {
+      if (spec.args[0] === "--version") return supportedVersion;
+      await writeFile(join(spec.cwd, "answer.json"), '{"answer":42}');
+      for (const line of transcript)
+        spec.onLine?.(
+          typeof line === "string" ? line : JSON.stringify(line),
+          () => {},
+        );
+      return { ...supportedVersion, stdout: "" };
+    });
+  let app = await createApplication({ dataDirectory, runtime });
+  try {
+    const bank = await app.execute("banks.create", {
+      name: "Test",
+      questions: [{ id: "q", text: "?", expected: 42 }],
+    });
+    const { run } = await app.execute("runs.launch", {
+      agent: { ...fixtureAgent, harness: "claude" },
+      bankRevisionId: bank.id,
+    });
+    await app.waitForIdle();
+    await app.close();
+    app = await createApplication({ dataDirectory, runtime });
+    const view = await app.execute("runs.get", { runId: run.id });
+    const { attempt } = await app.execute("runs.attempt", {
+      runId: run.id,
+      attemptId: view.attempts[0]!.id,
+    });
+    expect(attempt.output?.transcript).toEqual(transcript);
+    expect(attempt.output?.usage).toBeUndefined();
+    expect(view.performance?.target.toolCalls).toBe(2);
+    const { metrics } = await app.execute("runs.observe", { runId: run.id });
+    expect(metrics?.tokens.input.value).toBeNull();
+    expect(metrics?.tools).toMatchObject({
+      connectionCalls: 1,
+      harnessCalls: 1,
+      errors: { query: 1 },
+      byTool: [
+        { name: "query", calls: 1, errors: { query: 1 } },
+        { name: "submit_answer", calls: 1 },
+      ],
+    });
+  } finally {
+    runProcess.mockRestore();
+    await app.close();
+    await native.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});

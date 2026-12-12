@@ -384,3 +384,31 @@ it("counts Codex MCP result errors without treating ordinary text as a rejection
   expect(tools?.[0]?.error).toBe("Input validation error: bad");
   expect(tools?.[1]?.error).toBeUndefined();
 });
+
+it("only recovers Claude tool activity from text when metering alone conflicts", () => {
+  const raw = JSON.stringify(
+    claudeCall("m", { input_tokens: 1 }, [
+      { type: "tool_use", id: "a", name: "Read" },
+    ]),
+  );
+  const packet = raw.replace(
+    '"input_tokens":1',
+    '"input_tokens":3,"input_tokens":1',
+  );
+  const bad = packet.replace('"id":"a"', '"id":"a","id":"b"');
+  const error =
+    '{"type":"user","usage":{},"usage":{},"message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":false,"is_error":true,"content":"bad"}]}}';
+  const activity = summarizeProviderActivity("claude", [
+    packet,
+    bad,
+    error,
+    raw.replace('"a"', '"c"'),
+    "{invalid",
+    "null",
+  ]);
+  expect(activity).toEqual({
+    tokens: {},
+    modelCalls: [],
+    tools: [{ name: "Read", source: "harness" }],
+  });
+});

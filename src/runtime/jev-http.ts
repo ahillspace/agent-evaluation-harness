@@ -59,6 +59,21 @@ function redactJsonStrings(text: string, secrets: string[]) {
     return safe === decoded ? token : JSON.stringify(safe);
   });
 }
+function decodeResponse(
+  text: string,
+  secrets: string[],
+): { kind: "valid" | "duplicate" | "invalid"; value: Json } {
+  let duplicate = false;
+  try {
+    const parsed = JSON.parse(text) as Json;
+    duplicate = hasDuplicateJsonMembers(text);
+    if (duplicate)
+      return { kind: "duplicate", value: redactJsonStrings(text, secrets) };
+    return { kind: "valid", value: redactDecoded(parsed, secrets) };
+  } catch {
+    return { kind: duplicate ? "duplicate" : "invalid", value: text };
+  }
+}
 async function boundedBody(
   response: Response,
   maximum: number,
@@ -133,6 +148,33 @@ function tokenLimitResponse(status: number, response: Json): boolean {
             "token_limit_exceeded",
           ].includes(code),
       ),
+  );
+}
+
+function rejection(
+  status: number,
+  text: string,
+  tokenLimit: boolean,
+  overload: boolean,
+) {
+  if (tokenLimit)
+    return new JevFailure(
+      "token_limit_exceeded",
+      `TypeSafe did not judge this answer because the complete request exceeded its token limit (HTTP ${status}). The full request and response remain available; evidence was not truncated.`,
+    );
+  const message = `TypeSafe rejected the request (HTTP ${status}).`;
+  if (status === 422)
+    return new JevFailure(
+      /context|token|length|capacity|too (?:long|large)/i.test(text)
+        ? "capacity_exceeded"
+        : "invalid_request",
+      `${message} Check the preserved response for context capacity or request validation details; evidence was not truncated.`,
+    );
+  if (status === 401 || status === 403)
+    return new JevFailure("authentication_failed", message);
+  return new JevFailure(
+    overload ? "provider_unavailable" : "provider_failure",
+    message,
   );
 }
 
@@ -211,31 +253,21 @@ export async function jevHttp(input: {
             await boundedBody(response, input.maxResponseBytes ?? 1_048_576),
             secrets,
           );
-          let validJson = true;
-          let duplicate = false;
-          try {
-            const parsed = JSON.parse(text) as Json;
-            duplicate = hasDuplicateJsonMembers(text);
-            lastResponse = duplicate
-              ? redactJsonStrings(text, secrets)
-              : redactDecoded(parsed, secrets);
-          } catch {
-            lastResponse = text;
-            validJson = false;
-          }
+          const decoded = decodeResponse(text, secrets);
+          lastResponse = decoded.value;
           attempts.push({
             status,
-            response: lastResponse!,
+            response: lastResponse,
             ...(requestId ? { requestId } : {}),
             contextWindow,
           });
-          if (duplicate)
+          if (decoded.kind === "duplicate")
             throw new JevFailure(
               "invalid_provider_response",
               "TypeSafe returned duplicate JSON member names. Inspect the preserved response.",
             );
-          const tokenLimit = tokenLimitResponse(status, lastResponse!);
-          const usage = jevReportedUsage(lastResponse!);
+          const tokenLimit = tokenLimitResponse(status, lastResponse);
+          const usage = jevReportedUsage(lastResponse);
           const overload = status === 429 || status === 529;
           if (usage || (!overload && !tokenLimit)) reports.push({ usage });
           inFlight = false;
@@ -265,32 +297,14 @@ export async function jevHttp(input: {
             contextWindow = nextWindow;
             continue;
           }
-          if (!response.ok) {
-            const code = tokenLimit
-              ? "token_limit_exceeded"
-              : status === 422
-                ? /context|token|length|capacity|too (?:long|large)/i.test(text)
-                  ? "capacity_exceeded"
-                  : "invalid_request"
-                : status === 401 || status === 403
-                  ? "authentication_failed"
-                  : status === 429 || status === 529
-                    ? "provider_unavailable"
-                    : "provider_failure";
-            throw new JevFailure(
-              code,
-              tokenLimit
-                ? `TypeSafe did not judge this answer because the complete request exceeded its token limit (HTTP ${status}). The full request and response remain available; evidence was not truncated.`
-                : `TypeSafe rejected the request (HTTP ${status}).${status === 422 ? " Check the preserved response for context capacity or request validation details; evidence was not truncated." : ""}`,
-            );
-          }
-          if (!validJson)
+          if (!response.ok) throw rejection(status, text, tokenLimit, overload);
+          if (decoded.kind === "invalid")
             throw new JevFailure(
               "invalid_provider_response",
               "TypeSafe returned invalid JSON.",
             );
           return {
-            response: lastResponse!,
+            response: lastResponse,
             requestId,
             attempts,
             contextWindow,

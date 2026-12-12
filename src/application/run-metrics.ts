@@ -74,6 +74,14 @@ function sealedCacheRead(usage: AttemptUsage, harness?: string) {
     : undefined;
 }
 
+function promptTotal(classes: PromptTokenClasses) {
+  return (
+    (classes.newInputTokens ?? 0) +
+    (classes.cacheWriteTokens ?? 0) +
+    (classes.cacheReadTokens ?? 0)
+  );
+}
+
 function context(
   call: NonNullable<ProviderActivity["modelCalls"]>[number] | undefined,
 ) {
@@ -86,9 +94,8 @@ function context(
 }
 
 /**
- * Token evidence from a transcript counts only when its prompt classes sum to
- * the sealed input and its output matches the sealed output, so a truncated or
- * unrelated transcript never contradicts the sealed usage.
+ * Match sealed totals using aggregate classes or complete inclusive call records.
+ * A cache class omitted on one call is unavailable for the whole attempt.
  */
 function reconcile(
   activity: ProviderActivity,
@@ -96,13 +103,8 @@ function reconcile(
 ): AttemptActivity["reconciled"] {
   const { outputTokens, ...classes } = activity.tokens;
   const input = tokenCount(usage?.inputTokens);
-  const prompt =
-    (classes.newInputTokens ?? 0) +
-    (classes.cacheWriteTokens ?? 0) +
-    (classes.cacheReadTokens ?? 0);
   if (
     input === undefined ||
-    prompt !== input ||
     outputTokens === undefined ||
     outputTokens !== usage?.outputTokens
   )
@@ -113,12 +115,7 @@ function reconcile(
   const complete =
     records?.length &&
     records.reduce(
-      (sum, call) =>
-        sum +
-        (call.inputTokens ??
-          (call.newInputTokens ?? 0) +
-            (call.cacheWriteTokens ?? 0) +
-            (call.cacheReadTokens ?? 0)),
+      (sum, call) => sum + (call.inputTokens ?? promptTotal(call)),
       0,
     ) === input &&
     Object.entries(classes).every(
@@ -132,6 +129,11 @@ function reconcile(
         ) === total,
     );
   const calls = complete ? records : undefined;
+  if (
+    promptTotal(classes) !== input &&
+    !calls?.every((call) => call.inputTokens === promptTotal(call))
+  )
+    return undefined;
   const contexts = (calls ?? []).flatMap((call) => context(call) ?? []);
   const firstRead = calls?.[0]?.cacheReadTokens;
   return {

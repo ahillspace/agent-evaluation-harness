@@ -1,3 +1,4 @@
+import { summarizeProviderActivity } from "../runtime/provider-activity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -904,3 +905,30 @@ it("counts one pending original request per attempt, excluding settled and skipp
     reporting: { inputTokens: { reported: 2, pending: 1, missing: 0 } },
   });
 });
+
+it.each([1600, 1601])(
+  "reconciles mixed Bedrock cache reporting with %i sealed inputs",
+  async (inputTokens) => {
+    const { db, projection } = await setup("bedrock");
+    const activity = summarizeProviderActivity(
+      "bedrock",
+      [
+        { type: "usage", data: { inputTokens: 700, outputTokens: 1 } },
+        {
+          type: "usage",
+          data: { inputTokens: 900, outputTokens: 2, cacheReadTokens: 600 },
+        },
+      ],
+      [],
+    );
+    result(db, "r1", [
+      { id: "a1", usage: { inputTokens, outputTokens: 3 }, activity },
+    ]);
+    const { tokens } = projection.project(evidence(db)).metrics;
+    const matches = inputTokens === 1600;
+    expect(tokens.modelCalls.value).toBe(matches ? 2 : null);
+    expect(tokens.firstCallContext.median).toBe(matches ? 700 : null);
+    expect(tokens.peakCallContext).toBe(matches ? 900 : null);
+    expect(tokens.cacheRead.value).toBeNull();
+  },
+);

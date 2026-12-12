@@ -342,7 +342,9 @@ The runtime's `summarizeActivity` port reads one sealed provider transcript into
 Claude model calls are distinct assistant message identifiers, output comes from the result event, and OpenCode steps and built-in Bedrock responses each count as one call.
 Codex reports usage per turn, so its model call count remains unreported.
 When Codex includes a cache write count, the projection subtracts both cache reads and writes from inclusive input to obtain new input.
-The application accepts a transcript's token classes and per-call data only when its prompt classes sum to the sealed input and its output matches the sealed output.
+The application reconciles sealed input against aggregate prompt classes or complete inclusive per-call counts with matching individual prompt classes.
+Both require matching sealed output.
+When only some Bedrock calls report a cache class, its total stays unknown while verified model calls and context sizes remain visible.
 Tool calls are counted per tool and split into connection tools and harness or client tools by the bridge that served them.
 Connection tool errors are classified as schema validation, authentication, or query errors; harness tool errors stay separate.
 Projected activity for settled attempts is cached in a bounded least-recently-used map of 20,000 attempts.

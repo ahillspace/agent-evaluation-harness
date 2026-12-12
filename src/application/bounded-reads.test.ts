@@ -441,3 +441,32 @@ it("does not read the whole pass for every judgment in usage summaries", async (
     db.close();
   }
 });
+
+it("checks research spending without parsing attempt transcripts in SQLite", async () => {
+  const { app, launch, runtime, dataDirectory } = await setup();
+  const usage = { inputTokens: 1, outputTokens: 2, costUsd: 0.1 };
+  vi.spyOn(runtime, "execute").mockResolvedValue({
+    answer: 42,
+    text: "done",
+    usage,
+    transcript: [response],
+  });
+  const { id } = await launch();
+  await app.waitForIdle();
+  const db = new Database(join(dataDirectory, "workspace.sqlite"));
+  try {
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    expect(db.researchAttemptUsage([id])).toMatchObject([
+      { status: "completed", runId: id, usage },
+    ]);
+    const sql = prepare.mock.calls[0]![0];
+    const connection = prepare.mock.contexts[0] as DatabaseSync;
+    prepare.mockRestore();
+    const plan = connection.prepare("EXPLAIN " + sql).all(id);
+    expect(plan.some((op) => String(op.p4).includes("json_extract"))).toBe(
+      false,
+    );
+  } finally {
+    db.close();
+  }
+});

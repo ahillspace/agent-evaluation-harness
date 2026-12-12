@@ -181,7 +181,7 @@ const queryColumns = {
 // Older writers sealed the local Pause reason without the dispatch marker.
 // Only check those interruptions for contradictory evidence. The ordinary
 // reservation count can read the status from the index without parsing output.
-const historicalPause = `CASE WHEN status='interrupted' THEN
+const pauseCandidate = `CASE WHEN status='interrupted' THEN
   json_type(value,'$.notDispatched') IS NULL
   AND json_extract(value,'$.error') IS 'Paused before target admission.'
   AND json_extract(value,'$.failure.code') IS 'interrupted'
@@ -195,9 +195,12 @@ const historicalPause = `CASE WHEN status='interrupted' THEN
   AND json_type(value,'$.evidenceHash') IS NULL
   AND json_type(value,'$.remoteCompletion') IS NULL
   AND json_type(value,'$.adapterCheckpoint') IS NULL
-  AND NOT EXISTS (SELECT 1 FROM events WHERE attempt_id=records.id
+  ELSE 0 END`;
+const historicalPause = `CASE WHEN ${pauseCandidate} THEN
+  NOT EXISTS (SELECT 1 FROM events WHERE attempt_id=records.id
     AND type NOT IN ('question.started','target.waiting','question.interrupted'))
   ELSE 0 END`;
+const attemptUsage = `COALESCE(json_extract(value,'$.output.usage'),json_extract(value,'$.failure.classification.usage'))`;
 const reservedAttempt = "json_extract(value,'$.notDispatched') IS NOT 1";
 const countsTowardBudget = `${reservedAttempt} AND NOT (${historicalPause})`;
 
@@ -595,7 +598,8 @@ export class Database {
       CREATE INDEX IF NOT EXISTS retry_parent ON records(json_extract(value,'$.retryOf.runId'),id) WHERE kind='run';
       CREATE INDEX IF NOT EXISTS run_intent ON records(id,json_extract(value,'$.intent')) WHERE kind='run';
       CREATE INDEX IF NOT EXISTS attempt_owner ON records(id,run_id) WHERE kind='attempt';
-      CREATE INDEX IF NOT EXISTS research_attempts ON records(run_id,status) WHERE kind='attempt' AND ${reservedAttempt};
+      DROP INDEX IF EXISTS research_attempts;
+      CREATE INDEX IF NOT EXISTS research_usage ON records(run_id,status,id,${pauseCandidate},${attemptUsage}) WHERE kind='attempt' AND ${reservedAttempt};
       CREATE INDEX IF NOT EXISTS records_result ON records(kind,result_id,ordinal);
       CREATE INDEX IF NOT EXISTS assessment_attempt ON records(result_id,json_extract(value,'$.attemptId')) WHERE kind='assessment';
       CREATE INDEX IF NOT EXISTS records_bank ON records(kind,bank_id,ordinal);
@@ -1059,7 +1063,7 @@ export class Database {
       .prepare(
         `SELECT json_remove(value,'$.encodedTranscript','$.output','$.adapterCheckpoint','$.failure.transport') AS metadata,
       ${historicalPause} AS historical_pause,
-      COALESCE(json_extract(value,'$.output.usage'),json_extract(value,'$.failure.classification.usage')) AS usage,
+      ${attemptUsage} AS usage,
       json_type(value,'$.output') IS NOT NULL AS has_output,
       (SELECT created_at FROM events WHERE attempt_id=records.id AND type='conversation.created' ORDER BY sequence LIMIT 1) AS conversation_start
       FROM records WHERE kind='attempt' AND run_id=? ORDER BY ordinal`,
@@ -1423,7 +1427,7 @@ export class Database {
     return Number(
       this.db
         .prepare(
-          `SELECT COUNT(*) AS total FROM records INDEXED BY research_attempts
+          `SELECT COUNT(*) AS total FROM records INDEXED BY research_usage
            WHERE kind='attempt' AND ${countsTowardBudget} AND run_id IN (${runIds.map(() => "?").join(",")})`,
         )
         .get(...runIds)!.total,
@@ -1433,7 +1437,8 @@ export class Database {
     runIds: string[],
     summarizedLegacyRuns: string[] = [],
   ): Pick<AttemptSummary, "id" | "runId" | "status" | "usage">[] {
-    const { where, parameters } = recordFilter("attempt", { runId: runIds });
+    if (!runIds.length) return [];
+    const parameters: SQLInputValue[] = [...runIds];
     // Resumed runs can contain both historical attempts and new attempts.
     const live = summarizedLegacyRuns.length
       ? ` AND (ordinal>? OR run_id NOT IN (${summarizedLegacyRuns.map(() => "?").join(",")}))`
@@ -1441,9 +1446,8 @@ export class Database {
     if (live) parameters.push(this.legacyOrdinal, ...summarizedLegacyRuns);
     return this.db
       .prepare(
-        `SELECT id,run_id,status, COALESCE(json_extract(value,'$.output.usage'),
-          json_extract(value,'$.failure.classification.usage')) AS usage
-         FROM records WHERE ${where} AND ${countsTowardBudget}${live}`,
+        `SELECT id,run_id,status,${attemptUsage} AS usage FROM records INDEXED BY research_usage
+         WHERE kind='attempt' AND run_id IN (${runIds.map(() => "?").join(",")}) AND ${countsTowardBudget}${live}`,
       )
       .all(...parameters)
       .map((row) => ({

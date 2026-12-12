@@ -336,6 +336,9 @@ Recovery reads at most 4,096 usage events and 1 MiB per attempt, with a 1,000-en
 Research admission retains exact historical OpenCode subtotals for up to 128 runs once their pre-v6 attempts have all settled.
 New attempts on a resumed run count separately from that fixed subtotal.
 Missing or inconsistent breakdowns remain unreported, and sealed evidence is never rewritten.
+A partial SQLite index stores attempt identity, status, usage and the historical pause marker for research spending checks.
+Startup replaces the earlier count-only index transactionally without changing saved records.
+Admission reads compact index entries and checks event history only for possible legacy pauses.
 Performance reports sum known decimal charges using the same arithmetic as research spending checks.
 Strict budget accounting remains separate from partial display totals.
 Budget reads preserve accepted token and cost ceilings across restart, including values beyond the safe integer range of the SQLite driver.

@@ -1,4 +1,6 @@
 import type { EvaluatorSettings, Question } from "../contracts.js";
+import { defaultPublicFormat, deriveAnswerFormat } from "./answer-format.js";
+import { canonical } from "./canonical.js";
 
 type Prompt = Pick<Question, "text" | "context" | "evaluationGuidance">;
 
@@ -28,7 +30,14 @@ export function changedQuestionExclusions(
   const warnings: string[] = [];
   for (const question of questions) {
     const old = excluded.get(question.id);
-    if (old && !sameQuestionTask(old, question)) {
+    if (!old) continue;
+    const publishedFormat =
+      question.answerFormat ??
+      defaultPublicFormat(deriveAnswerFormat(question.expected));
+    if (
+      !sameQuestionTask(old, question) ||
+      canonical(old.answerFormat) !== canonical(publishedFormat)
+    ) {
       const reason =
         settings.questionOverrides[question.id]?.referenceNote ??
         settings.referenceNote;

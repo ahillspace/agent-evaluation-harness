@@ -125,3 +125,62 @@ it("requires review for inherited bank exclusions except where explicitly overri
     }),
   ).resolves.toMatchObject({ number: 3 });
 });
+
+it("reviews changes to the published answer format but allows equivalent derivation", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-exclusions-"));
+  const app = await createApplication({
+    dataDirectory,
+    runtime: fixtureRuntime(),
+  });
+  onTestFinished(async () => {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const question = {
+    id: "q",
+    text: "Count?",
+    expected: { type: "numeric", value: 3, value_type: "integer" },
+  };
+  const { bankId, name } = await app.execute<"banks.create">("banks.create", {
+    name: "Orders",
+    questions: [question],
+    evaluator: {
+      referenceDisposition: "needs_review",
+      referenceNote: "Review source",
+    },
+  });
+  const corrected = await app.execute<"banks.revise">("banks.revise", {
+    bankId,
+    name,
+    questions: [{ ...question, expected: { ...question.expected, value: 4 } }],
+  });
+  const change = { bankId, name, baseRevisionId: corrected.id };
+  const explicit = {
+    ...question,
+    answerFormat: {
+      type: "scalar" as const,
+      valueType: "integer" as const,
+      nullable: false,
+    },
+  };
+  for (const revised of [
+    explicit,
+    { ...question, expected: 3 },
+    { ...question, expected: { type: "numeric", value: 3 } },
+  ]) {
+    await expect(
+      app.execute<"banks.revise">("banks.revise", {
+        ...change,
+        questions: [revised],
+      }),
+    ).rejects.toThrow(/q - Review source/);
+  }
+  const { bank } = await app.execute("banks.get", { bankId });
+  await expect(
+    app.execute<"banks.revise">("banks.revise", {
+      ...change,
+      questions: [explicit],
+      retainExclusionsForEvaluatorId: bank.activeEvaluatorRevisionId,
+    }),
+  ).resolves.toMatchObject({ number: 3 });
+});

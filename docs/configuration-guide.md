@@ -73,6 +73,7 @@ Publishing edits creates another bank revision.
 An edit preserves the existing public answer format by default.
 Choose **Derive a new public format** when a changed reference needs a different shape.
 For an untyped reference this removes the previous format.
+If the public answer format changes, review any active accuracy exclusion before publishing.
 If another editor published first, copy your changes before reopening the latest revision.
 Existing runs retain their original questions, references, and grading settings.
 

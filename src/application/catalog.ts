@@ -203,6 +203,12 @@ export class CatalogService {
     return this.db.transaction(() => {
       const bank = this.requireUnchangedBank(captured);
       const previous = this.db.require("bankRevision", bank.latestRevisionId);
+      const revision = this.makeRevision(
+        bank.id,
+        previous.number + 1,
+        input.name,
+        input.questions,
+      );
       if (input.retainExclusionsForEvaluatorId !== undefined) {
         if (
           !input.baseRevisionId ||
@@ -215,7 +221,7 @@ export class CatalogService {
       } else {
         const exclusions = changedQuestionExclusions(
           previous.questions,
-          input.questions,
+          revision.questions,
           evaluator.settings,
         );
         if (exclusions.length)
@@ -224,12 +230,6 @@ export class CatalogService {
             `Changed questions would remain excluded from accuracy. ${exclusions.join("\n")}\nReview the evaluator or supply baseRevisionId ${previous.id} and retainExclusionsForEvaluatorId ${evaluator.id} to keep these exclusions.`,
           );
       }
-      const revision = this.makeRevision(
-        bank.id,
-        previous.number + 1,
-        input.name,
-        input.questions,
-      );
       this.db.insert("bankRevision", revision, true);
       this.db.update("bank", {
         ...bank,

@@ -18,6 +18,11 @@ import { startServer } from "../../src/server.js";
 import { runCli } from "../../src/cli.js";
 import { commandSchemas } from "../../src/contracts.js";
 
+// Server imports build the discovery catalog before the first test starts.
+const startupWarn = vi.hoisted(() => vi.spyOn(console, "warn"));
+const startupWarnings = startupWarn.mock.calls.slice();
+startupWarn.mockRestore();
+
 const executeFile = promisify(execFile);
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -257,6 +262,7 @@ describe("agent and browser application parity", () => {
 });
 
 it("discovers every operation repeatedly without recursive conversion warnings", async () => {
+  expect(startupWarnings).toEqual([]);
   const { server } = await fixture();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   try {

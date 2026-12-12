@@ -1,3 +1,4 @@
+import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import { JsonEditor } from "./json-editor.js";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
@@ -9,6 +10,15 @@ import { command } from "./api.js";
 import { notifyJevProfileChange } from "./bank-detail.js";
 import { ErrorNotice, Field, Status, date, SectionIntro } from "./ui.js";
 import { answerOnlyJevSettings } from "../contracts/answer-only-judge.js";
+
+export function parseJevOverrides(text: string) {
+  const value: unknown = JSON.parse(text);
+  if (hasDuplicateJsonMembers(text))
+    throw new Error(
+      "Remove duplicate question IDs or fields from the Jev overrides.",
+    );
+  return jevProfileSettingsSchema.shape.questionOverrides.parse(value);
+}
 
 export function JevProfileEditor({
   bankId,
@@ -61,7 +71,7 @@ export function JevProfileEditor({
           settings: jevProfileSettingsSchema.parse({
             ...settings,
             evidenceRequirement: "answer",
-            questionOverrides: JSON.parse(overrides),
+            questionOverrides: parseJevOverrides(overrides),
           }),
         }),
       );
@@ -177,9 +187,7 @@ export function JevProfileEditor({
           label="Jev question overrides"
           value={overrides}
           onChange={setOverrides}
-          validate={(value) => {
-            jevProfileSettingsSchema.shape.questionOverrides.parse(value);
-          }}
+          parse={parseJevOverrides}
           guide={{
             description:
               "Override judging instructions for specific question IDs. Omitted fields inherit the bank's criteria.",

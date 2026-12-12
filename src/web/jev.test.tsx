@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ConnectionEditor } from "./connection-editor.js";
 import { JevAssessment, jevErrorLabel } from "./jev-assessment.js";
 import { RoleProvider } from "./model-fields.js";
-import { JevProfileEditor } from "./jev-profile.js";
+import { JevProfileEditor, parseJevOverrides } from "./jev-profile.js";
 import { JudgeSavedAnswers } from "./judge-saved.js";
 import { AgentSettings } from "./agent-settings.js";
 import { initialSetup } from "./drafts.js";
@@ -257,4 +257,18 @@ describe("Jev presentation boundaries", () => {
     expect(html).not.toContain('aria-label="API base URL"');
     expect(html).not.toContain("Advanced connection settings");
   });
+});
+
+it("rejects duplicate Jev override IDs and nested fields without merging distinct questions", () => {
+  expect(() => parseJevOverrides('{"q":{},"\\u0071":{}}')).toThrow(
+    /duplicate/i,
+  );
+  expect(() =>
+    parseJevOverrides('{"q":{"instructions":"First","instructions":"Second"}}'),
+  ).toThrow(/duplicate/i);
+  const overrides = {
+    q: { instructions: "First" },
+    r: { instructions: "Second" },
+  };
+  expect(parseJevOverrides(JSON.stringify(overrides))).toMatchObject(overrides);
 });

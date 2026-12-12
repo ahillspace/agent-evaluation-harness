@@ -24,6 +24,7 @@ Select Jev in Run setup and choose a published judging profile for the question 
 Each profile defines editable instructions and criteria for comparing the submitted answer with the answer key.
 New profiles use the same answer comparison defaults in the browser and CLI.
 Question overrides must name a question in a current or earlier revision of the same bank.
+In the profile editor, enter each question ID once and remove duplicate fields before publishing.
 Each override replaces only the fields it specifies.
 Selecting a profile for a run leaves the bank's active profile unchanged.
 Each completed comparison returns acceptable or incorrect, producing a correct or incorrect answer grade.

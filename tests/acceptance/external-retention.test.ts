@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import {
@@ -85,13 +86,15 @@ async function workspace(endpoint = "https://fixture.invalid/") {
   return { ...current, dataDirectory, values, open, saved, input, secrets };
 }
 
-it("resumes unsent questions after credential access returns during a Run", async () => {
+async function credentialRun(waitMs: number, fails: boolean) {
   let requests = 0;
   const server = createServer((_request, response) => {
     requests++;
     if (requests === 1)
-      secrets.read = async () => {
-        throw new Error("Store unavailable");
+      secrets.read = async (reference) => {
+        await delay(waitMs);
+        if (fails) throw new Error("Store unavailable");
+        return read(reference);
       };
     response.end('{"answer":42}');
   });
@@ -120,33 +123,51 @@ it("resumes unsent questions after credential access returns during a Run", asyn
   const { run } = await app.execute("runs.launch", {
     ...input,
     target: saved.target,
-    repetitions: 3,
+    repetitions: fails ? 4 : 2,
+    limits: { timeoutMs: 1000 },
   });
-  const runId = run.id;
   await app.waitForIdle();
-  const halted = await app.execute("runs.get", { runId });
-  expect(requests).toBe(1);
-  expect(halted.run.status).toBe("halted");
-  expect(halted.attempts[1]).toMatchObject({
-    status: "interrupted",
-    remoteCompletion: "not-dispatched",
-    failure: {
-      code: "credentials_unavailable",
-      classification: {
-        category: "authentication",
-        retrySafety: "not-started",
-      },
-    },
-  });
   secrets.read = read;
-  await app.execute("runs.control", { runId, action: "resume" });
-  await app.waitForIdle();
-  const finished = await app.execute("runs.get", { runId });
-  expect(finished.run.status).toBe("completed");
-  expect(finished.progress.completed).toBe(3);
-  expect(finished.attempts).toHaveLength(4);
-  expect(requests).toBe(3);
+  return { app, runId: run.id, requests: () => requests };
+}
+it("keeps the request deadline for a successful but late credential read", async () => {
+  const { app, runId, requests } = await credentialRun(1230, false);
+  const view = await app.execute("runs.get", { runId });
+  expect(requests()).toBe(1);
+  expect(view.run.status).toBe("completed");
+  expect(view.attempts[1]).toMatchObject({
+    status: "failed",
+    remoteCompletion: "not-dispatched",
+    failure: { code: "timeout" },
+  });
 });
+it.each([0, 1230])(
+  "resumes unsent questions after a credential outage reported in %i ms",
+  async (waitMs) => {
+    const { app, runId, requests } = await credentialRun(waitMs, true);
+    const halted = await app.execute("runs.get", { runId });
+    expect(requests()).toBe(1);
+    expect(halted.run.status).toBe("halted");
+    expect(halted.attempts[1]).toMatchObject({
+      status: "interrupted",
+      remoteCompletion: "not-dispatched",
+      failure: {
+        code: "credentials_unavailable",
+        classification: {
+          category: "authentication",
+          retrySafety: "not-started",
+        },
+      },
+    });
+    await app.execute("runs.control", { runId, action: "resume" });
+    await app.waitForIdle();
+    const finished = await app.execute("runs.get", { runId });
+    expect(finished.run.status).toBe("completed");
+    expect(finished.progress.completed).toBe(4);
+    expect(finished.attempts).toHaveLength(5);
+    expect(requests()).toBe(4);
+  },
+);
 
 it("releases an unused credential when a competing managed launch wins the same key", async () => {
   const { app, runtime, values, open, saved, input } = await workspace();

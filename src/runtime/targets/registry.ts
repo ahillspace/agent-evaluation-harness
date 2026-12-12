@@ -204,14 +204,19 @@ export class TargetRegistry {
       cleaned = output.cleanup === "complete";
       return output;
     } catch (error) {
-      if (
-        error &&
-        typeof error === "object" &&
-        "code" in error &&
-        error.code === "cleanup_failed"
-      ) {
-        cleaned = isCleanupAdmissionError(error);
-        throw error;
+      if (error && typeof error === "object" && "code" in error) {
+        if (error.code === "cleanup_failed") {
+          cleaned = isCleanupAdmissionError(error);
+          throw error;
+        }
+        // A failed credential lookup still blocks future dispatches even if
+        // the store took longer to respond than this invocation allowed.
+        if (
+          error.code === "credentials_unavailable" &&
+          "remoteCompletion" in error &&
+          error.remoteCompletion === "not-dispatched"
+        )
+          throw error;
       }
       if (deadline.aborted && !input.signal.aborted)
         throw invocationTimeout(

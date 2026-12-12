@@ -10,6 +10,7 @@ import {
 import type { BankRevision, RuntimePort } from "../contracts.js";
 import { Database } from "../storage/database.js";
 import { AssessmentSelector } from "../web/assessment-controls.js";
+import { BankEvaluator } from "../web/bank-evaluator.js";
 import { EvaluationService } from "./evaluations.js";
 import { createApplication, type Application } from "./application.js";
 
@@ -417,4 +418,38 @@ it("counts only represented repetitions when comparing a retry with its source",
     expect(comparison.rows.map((row) => row.repetitions)).toEqual([3, 1]);
     expect(comparison.comparable).toBe(false);
   }
+});
+
+it("reopens the last evaluator edit after a restart even when save times tie", async () => {
+  const { bankId } = bank;
+  const save = (name: string, draftId?: string) =>
+    app.execute<"evaluators.draft">("evaluators.draft", {
+      bankId,
+      name,
+      draftId,
+      settings: {},
+    });
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    const first = await save("First");
+    const second = await save("Second");
+    const previous = await save("Previous", second.id);
+    const latest = await save("Latest", first.id);
+    expect(latest.updatedAt).toBe(previous.updatedAt);
+  } finally {
+    vi.useRealTimers();
+  }
+  await app.close();
+  app = await open();
+  const detail = await app.execute("banks.get", { bankId });
+  const html = renderToStaticMarkup(
+    <BankEvaluator
+      workspace={{ ...detail, runs: [], totalRuns: 0 }}
+      refresh={() => {}}
+    />,
+  );
+  expect(html).toMatch(
+    /aria-label="Evaluator revision name"[^>]+value="Latest"/,
+  );
+  expect(html).toContain("Previous");
 });

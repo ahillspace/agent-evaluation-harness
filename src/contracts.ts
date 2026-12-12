@@ -875,6 +875,7 @@ export interface EvaluatorRevision {
   digest: string;
 }
 export interface EvaluatorDraft {
+  saveOrder?: number;
   id: string;
   version?: number;
   publishedRevisionId?: string;

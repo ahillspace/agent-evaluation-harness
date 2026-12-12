@@ -248,6 +248,7 @@ export class CatalogService {
     settings: EvaluatorSettings;
   }): EvaluatorDraft {
     this.db.require("bank", input.bankId);
+    const saveOrder = this.db.latestDraftOrder(input.bankId) + 1;
     if (input.draftId) {
       const existing = readEvaluatorDraft(
         this.db,
@@ -265,6 +266,7 @@ export class CatalogService {
         publishedRevisionId: undefined,
         name: input.name,
         settings: input.settings,
+        saveOrder,
         updatedAt: now(),
       });
     }
@@ -280,6 +282,7 @@ export class CatalogService {
       name: input.name,
       settings: input.settings,
       createdAt: now(),
+      saveOrder,
       updatedAt: now(),
     });
   }

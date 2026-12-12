@@ -883,6 +883,15 @@ export class Database {
         .get(...parameters)?.total ?? 0,
     );
   }
+  latestDraftOrder(bankId: string): number {
+    const row = this.db
+      .prepare(
+        `SELECT max(json_extract(value,'$.saveOrder')) AS latest FROM records
+       WHERE kind='evaluatorDraft' AND bank_id=?`,
+      )
+      .get(bankId);
+    return Number(row?.latest ?? 0);
+  }
   checkpointJudgment(passId: string, judgment: PassJudgment): void {
     const result = this.db
       .prepare(

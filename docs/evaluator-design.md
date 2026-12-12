@@ -224,6 +224,8 @@ Activation checks policy compatibility with the latest bank.
 An empty calibration collection provides no evidence of evaluator accuracy.
 
 The editor opens the most recently saved unpublished draft, or the active evaluator when there are no drafts.
+New saves record their order within the bank even when their timestamps match.
+Older drafts without a saved order remain available in timestamp order.
 Activating another revision updates an untouched form and preserves selected drafts and unsaved edits.
 Under **Advanced table and question rules**, edit **Column aliases** to change the bank-wide mapping or clear the field to remove it.
 Question-specific alias mappings replace the bank-wide mapping for those questions.

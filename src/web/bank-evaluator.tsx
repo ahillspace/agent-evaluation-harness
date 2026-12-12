@@ -83,7 +83,11 @@ export function BankEvaluator({
   const drafts = workspace.evaluatorDrafts
     .filter((item) => item.bankId === bankId && !item.publishedRevisionId)
     .reverse()
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    .sort(
+      (a, b) =>
+        (b.saveOrder ?? 0) - (a.saveOrder ?? 0) ||
+        b.updatedAt.localeCompare(a.updatedAt),
+    );
   const [draft, setDraft] = useState<EvaluatorDraft | null>(drafts[0] ?? null);
   const [edits, setEdits] = useState<{ inputs: Inputs; base: number } | null>(
     null,

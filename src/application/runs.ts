@@ -775,18 +775,18 @@ export class RunService {
         attempt.number,
         savedTarget(run.manifest).kind,
       );
-      if (
-        delay === undefined ||
-        this.closing ||
-        this.db.runIntent(run.id) !== "run"
-      )
-        return;
+      if (delay === undefined || this.closing) return;
+      const intent = this.db.runIntent(run.id);
+      if (intent !== "run" && intent !== "pause") return;
       if (this.stopForResearchBudget(run)) return;
       this.admissionLimits.set(
         run.id,
         Math.max(1, Math.floor((this.admissionLimits.get(run.id) ?? 1) / 2)),
       );
-      result = { ...latest, status: "running" };
+      result = {
+        ...latest,
+        status: intent === "pause" ? "interrupted" : "running",
+      };
       retry = this.db.transaction(() => {
         this.db.update("result", result);
         const event = this.db.append({
@@ -803,6 +803,7 @@ export class RunService {
         });
         return { createdAt: event.createdAt, delayMs: delay };
       });
+      if (intent === "pause") return;
     }
   }
   private stopForCleanup(

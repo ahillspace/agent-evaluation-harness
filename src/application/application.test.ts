@@ -1661,3 +1661,50 @@ describe("evaluator revision lifecycle", () => {
     ).rejects.toMatchObject({ code: "conflict" });
   });
 });
+
+it("retains a safe capacity retry when Pause drains an active attempt", async () => {
+  let calls = 0;
+  let release!: () => void;
+  const drain = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { app, bank } = await setup(
+    runtime(async () => {
+      if (++calls === 1) {
+        await drain;
+        throw Object.assign(new Error("Busy"), {
+          code: "target_failure",
+          executionFailure: {
+            category: "provider-capacity",
+            transient: true,
+            retrySafety: "not-started",
+          },
+        });
+      }
+      return { answer: 42, text: "42" };
+    }),
+  );
+  const { run } = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+  });
+  const runId = run.id;
+  try {
+    await vi.waitFor(() => expect(calls).toBe(1));
+    await app.execute("runs.control", { runId, action: "pause" });
+  } finally {
+    release();
+  }
+  await app.waitForIdle();
+  const paused = await app.execute("runs.get", { runId });
+  expect(paused.results[0]?.status).toBe("interrupted");
+  expect(paused.attempts[0]?.status).toBe("failed");
+  expect(paused.events.some((e) => e.type === "question.retry.waiting")).toBe(
+    true,
+  );
+  expect(calls).toBe(1);
+  await app.execute("runs.control", { runId, action: "resume" });
+  await app.waitForIdle();
+  expect((await app.execute("runs.get", { runId })).progress.completed).toBe(1);
+  expect(calls).toBe(2);
+});

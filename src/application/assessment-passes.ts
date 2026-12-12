@@ -189,28 +189,35 @@ function retryEligibility(pass: AssessmentPass) {
 
 export function measurePass(pass: AssessmentPass): AssessmentPass {
   const eligible = new Set(pass.basis.eligibleResultIds);
-  const judgments = pass.judgments.filter((j) => eligible.has(j.resultId));
-  const correct = judgments.filter((j) => j.status === "correct").length;
-  const incorrect = judgments.filter((j) => j.status === "incorrect").length;
-  const judged = correct + incorrect;
+  const coverage = {
+    eligible: eligible.size,
+    answered: 0,
+    judged: 0,
+    correct: 0,
+    incorrect: 0,
+    unjudged: 0,
+    errors: 0,
+    excluded: pass.basis.excludedResultIds.length,
+    reviewed: pass.coverage.reviewed,
+    overridden: pass.coverage.overridden,
+  };
+  for (const { resultId, attemptId, status } of pass.judgments) {
+    if (!eligible.has(resultId)) continue;
+    if (attemptId) coverage.answered++;
+    if (status === "error") coverage.errors++;
+    else if (
+      status === "correct" ||
+      status === "incorrect" ||
+      status === "unjudged"
+    )
+      coverage[status]++;
+  }
+  coverage.judged = coverage.correct + coverage.incorrect;
   return {
     ...pass,
     ...retryEligibility(pass),
-    coverage: {
-      eligible: eligible.size,
-      answered: judgments.filter((j) => j.attemptId).length,
-      judged,
-      correct,
-      incorrect,
-      unjudged: judgments.filter((j) => j.status === "unjudged").length,
-      errors: judgments.filter((j) => j.status === "error").length,
-      excluded: pass.basis.excludedResultIds.length,
-      reviewed: pass.coverage.reviewed,
-      overridden: pass.coverage.overridden,
-    },
-    eligibleOutcome: eligible.size ? correct / eligible.size : null,
-    accuracy: judged ? correct / judged : null,
-    judgedAccuracy: judged ? correct / judged : null,
+    coverage,
+    ...passRates(coverage),
   };
 }
 export class AssessmentPassService {

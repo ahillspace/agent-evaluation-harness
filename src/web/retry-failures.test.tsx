@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RunView } from "../contracts.js";
+import { requestDigest } from "./pending-requests.js";
 import { RetryFailures, retryFailed } from "./retry-failures.js";
 
 function view(status: string, available: boolean) {
@@ -75,3 +76,72 @@ it("retains only unconfirmed requests and sends a compact selection", async () =
     vi.unstubAllGlobals();
   }
 });
+
+it.each([false, true])(
+  "keeps the pending retry key when acknowledgment changes from %s",
+  async (prior) => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("sessionStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    const requests: Array<Record<string, unknown>> = [];
+    vi.stubGlobal("fetch", async (_url: string, { body }: { body: string }) => {
+      requests.push(JSON.parse(body));
+      if (requests.length === 1)
+        return Response.json(
+          { error: { code: "internal_error", message: "Lost reply" } },
+          { status: 500 },
+        );
+      if (requests.length === 3)
+        return Response.json(
+          {
+            error: {
+              code: "duplicate_work_acknowledgment_required",
+              message: "Review prior work",
+            },
+          },
+          { status: 400 },
+        );
+      return Response.json({ run: { id: "child" } });
+    });
+    try {
+      const input = {
+        runId: "parent",
+        selectionDigest: "a".repeat(64),
+        acknowledgeDuplicateWork: prior,
+      };
+      const key = crypto.randomUUID();
+      storage.set(
+        "aeh.retry-failed.v1:workspace:parent",
+        JSON.stringify({ key, digest: await requestDigest(input) }),
+      );
+      await expect(retryFailed("workspace", input)).rejects.toThrow(
+        "Lost reply",
+      );
+      await retryFailed("workspace", {
+        ...input,
+        acknowledgeDuplicateWork: !prior,
+      });
+      expect(requests[0]?.idempotencyKey).toBe(key);
+      expect(requests[1]).toEqual({
+        ...requests[0],
+        acknowledgeDuplicateWork: !prior,
+      });
+      expect(storage.size).toBe(0);
+      await expect(
+        retryFailed("workspace", { ...input, acknowledgeDuplicateWork: false }),
+      ).rejects.toThrow("Review prior work");
+      expect(storage.size).toBe(0);
+      await retryFailed("workspace", {
+        ...input,
+        acknowledgeDuplicateWork: true,
+      });
+      expect(requests[3]?.idempotencyKey).not.toBe(requests[0]?.idempotencyKey);
+      expect(storage.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);

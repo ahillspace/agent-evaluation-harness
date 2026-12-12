@@ -1691,6 +1691,7 @@ export class Database {
     key: string,
     hash: string,
     input?: unknown,
+    alternateHash?: string,
   ): { kind: string; id: string } | undefined {
     const row = this.db
       .prepare(
@@ -1701,6 +1702,7 @@ export class Database {
     if (!row) return undefined;
     if (
       row.hash !== hash &&
+      row.hash !== alternateHash &&
       !(
         Number(row.ordinal) <= this.legacyOrdinal &&
         input !== undefined &&

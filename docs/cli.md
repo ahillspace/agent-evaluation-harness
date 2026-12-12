@@ -177,6 +177,8 @@ An optional `resultIds` array restricts the selection.
 To confirm all currently failed slots, pass `retryEligibility.selectionDigest` from `runs.get` as `selectionDigest` and omit `resultIds`.
 The engine rejects a changed selection.
 Use the same idempotency key and input to recover an unconfirmed retry.
+A change to `acknowledgeDuplicateWork` alone still returns the saved retry.
+The engine checks the current acknowledgment before creating a new run.
 The retry retains the original tool mode as well as its other frozen settings.
 To try different agent settings, such as Codex `"codeMode": false`, reuse the configuration and create a new launch with the desired `questionIds` instead.
 If the engine requires acknowledgment of possible repeated actions, inspect the prior attempts before setting `acknowledgeDuplicateWork` to `true`.

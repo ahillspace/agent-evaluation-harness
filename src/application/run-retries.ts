@@ -60,7 +60,15 @@ export class RunRetries {
   async create(input: CommandInput<"runs.retry-failed">): Promise<RunRecord> {
     const key = `retry:${input.idempotencyKey}`,
       requestHash = digest(input);
-    const previous = this.db.idempotent(key, requestHash, input);
+    // Acknowledgment controls admission to new work.
+    // Existing keys include the permission in their hash, so match either value.
+    const alternateHash = digest({
+      ...input,
+      acknowledgeDuplicateWork: !input.acknowledgeDuplicateWork,
+    });
+    const replay = () =>
+      this.db.idempotent(key, requestHash, input, alternateHash);
+    const previous = replay();
     if (previous) return this.db.require("run", previous.id);
     const source = this.db.require("run", input.runId);
     const target = savedTarget(source.manifest);
@@ -106,7 +114,7 @@ export class RunRetries {
     if (target.kind === "external")
       await this.runtime.externalTargets.retain(target);
     const retry = this.db.transaction(() => {
-      const existing = this.db.idempotent(key, requestHash, input);
+      const existing = replay();
       if (existing) return this.db.require("run", existing.id);
       const current = this.db.require("run", source.id);
       // Failed slots are final. A concurrent Resume can only add failures.

@@ -219,6 +219,12 @@ it("pins a compact retry to the confirmed failures and respects external dispatc
       ...input,
       selectionDigest,
     });
+    const replay = await app.execute("runs.retry-failed", {
+      ...input,
+      selectionDigest,
+      acknowledgeDuplicateWork: false,
+    });
+    expect(replay.run.id).toBe(linked.run.id);
     expect(linked.run.retryOf?.resultIds).toEqual(
       original.results.map((r) => r.id),
     );
@@ -337,10 +343,14 @@ it("checks later external dispatches before retrying the original slot again", a
     const runId = run.id;
     const original = await app.execute("runs.get", { runId });
     expect(original.retryEligibility?.requiresAcknowledgment).toBe(false);
-    const retrySecondSlot = (idempotencyKey: string) =>
+    const retrySecondSlot = (
+      idempotencyKey: string,
+      acknowledgeDuplicateWork = false,
+    ) =>
       app.execute("runs.retry-failed", {
         runId,
         resultIds: [original.results[1]!.id],
+        acknowledgeDuplicateWork,
         idempotencyKey,
       });
     const retry = await retrySecondSlot("first");
@@ -352,6 +362,15 @@ it("checks later external dispatches before retrying the original slot again", a
         ?.requiresAcknowledgment,
     ).toBe(true);
     expect((await retrySecondSlot("first")).run.id).toBe(retry.run.id);
+    expect((await retrySecondSlot("first", true)).run.id).toBe(retry.run.id);
+    await expect(
+      app.execute("runs.retry-failed", {
+        runId,
+        resultIds: [original.results[0]!.id],
+        idempotencyKey: "first",
+        acknowledgeDuplicateWork: true,
+      }),
+    ).rejects.toMatchObject({ code: "idempotency_conflict" });
     await expect(retrySecondSlot("second")).rejects.toMatchObject({
       code: "duplicate_work_acknowledgment_required",
     });

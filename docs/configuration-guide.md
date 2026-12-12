@@ -272,6 +272,8 @@ A queued retry reserves the selected slots before it starts, so a concurrent req
 For an external agent, the app skips the warning only when every attempt was confirmed unsent.
 Resume also checks whether another linked run performed or started the same external work while this retry was stopped.
 If the retry response is lost, repeat the same selection in the same tab to recover the linked run, even after reloading.
+The warning may change while the request is pending.
+Confirming the same selection recovers the saved run even if the warning changed.
 If the list of failed slots changes while the dialog is open, reopen it to confirm the new selection.
 Incorrect answers do not trigger automatic execution retries.
 

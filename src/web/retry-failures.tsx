@@ -30,14 +30,33 @@ export async function retryFailed(
   },
 ) {
   const storageKey = `aeh.retry-failed.v1:${encodeURIComponent(workspaceId)}:${input.runId}`;
-  const idempotencyKey = reserveRequestKey(
-    storageKey,
-    await requestDigest(input),
-  );
-  const result = await command("runs.retry-failed", {
-    ...input,
-    idempotencyKey,
-  });
+  // A saved retry can change the warning before its response reaches this tab.
+  const [digest, alternate] = await Promise.all([
+    requestDigest(input),
+    requestDigest({
+      ...input,
+      acknowledgeDuplicateWork: !input.acknowledgeDuplicateWork,
+    }),
+  ]);
+  const idempotencyKey = reserveRequestKey(storageKey, digest, [alternate]);
+  let result;
+  try {
+    result = await command("runs.retry-failed", {
+      ...input,
+      idempotencyKey,
+    });
+  } catch (cause) {
+    // Only a definitive rejection can release a key before a successful reply.
+    if (
+      cause instanceof Error &&
+      "code" in cause &&
+      (cause.code === "duplicate_work_acknowledgment_required" ||
+        cause.code === "invalid_input" ||
+        cause.code === "invalid_state")
+    )
+      clearRequestKey(storageKey, idempotencyKey);
+    throw cause;
+  }
   try {
     clearRequestKey(storageKey, idempotencyKey);
   } catch {
@@ -151,7 +170,7 @@ function RetrySelection({
                 void retryFailed(workspaceId, {
                   runId,
                   selectionDigest,
-                  acknowledgeDuplicateWork: acknowledge,
+                  acknowledgeDuplicateWork: uncertain && acknowledge,
                 })
                   .then((result) => navigate(`/observe/${result.run.id}`))
                   .catch(setError)

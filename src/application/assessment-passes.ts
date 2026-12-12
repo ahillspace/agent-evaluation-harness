@@ -1064,10 +1064,10 @@ export class AssessmentPassService {
   ): Promise<AssessmentPass> {
     const run = this.db.require("run", input.runId);
     const bank = this.db.require("bank", run.manifest.bank.bankId);
-    const evaluator = this.db.require(
-      "evaluator",
-      input.evaluatorRevisionId ?? bank.activeEvaluatorRevisionId,
-    );
+    const evaluator =
+      input.evaluatorRevisionId === undefined
+        ? run.manifest.evaluator
+        : this.db.require("evaluator", input.evaluatorRevisionId);
     if (evaluator.bankId !== bank.id)
       throw new AppError(
         "incompatible_basis",

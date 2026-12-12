@@ -200,6 +200,8 @@ Save `score.json` with the evaluator revision you want to apply:
 node dist/cli.js runs.assess --file score.json
 ```
 
+If you omit `evaluatorRevisionId`, saved scoring uses the evaluator frozen at launch.
+To apply later rules or exclusions, specify the reviewed evaluator revision explicitly.
 Add `bankRevisionId` when applying a corrected compatible reference revision.
 The operation creates a named assessment pass without another target invocation.
 Deterministic assessment uses no model calls.

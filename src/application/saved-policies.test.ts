@@ -685,3 +685,63 @@ it("rejects corrected Exact references outside the managed submission format", a
   });
   expect(allowed.assessments[0]?.deterministic.status).toBe("correct");
 });
+
+it("defaults saved scoring to the frozen evaluator when a reused question ID is later excluded", async () => {
+  const questions = [
+    { id: "correct", text: "Count?", expected: 1 },
+    { id: "reused", text: "Total?", expected: 2 },
+  ];
+  const bank = await app.execute<"banks.create">("banks.create", {
+    name: "Orders",
+    questions,
+  });
+  runtime.execute = async () => ({ answer: 1, text: "1" });
+  const { run } = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+  });
+  await app.waitForIdle();
+  const revised = await app.execute<"banks.revise">("banks.revise", {
+    bankId: bank.bankId,
+    name: bank.name,
+    questions: questions.map((q) =>
+      q.id === "reused" ? { ...q, text: "Shipping?" } : q,
+    ),
+  });
+  const finding = await app.execute<"banks.report-finding">(
+    "banks.report-finding",
+    {
+      bankId: bank.bankId,
+      bankRevisionId: revised.id,
+      questionId: "reused",
+      kind: "reference",
+      title: "Shipping unavailable",
+    },
+  );
+  const { evaluator } = await app.execute<"banks.resolve-finding">(
+    "banks.resolve-finding",
+    {
+      findingId: finding.id,
+      status: "accepted",
+      exclude: true,
+    },
+  );
+  const input = { runId: run.id, source: "deterministic" as const };
+  await expect(
+    app.execute("runs.assess", { ...input, name: "Default" }),
+  ).resolves.toMatchObject({
+    basis: { evaluatorRevisionId: run.manifest.evaluator.id },
+    coverage: { eligible: 2 },
+    accuracy: 0.5,
+  });
+  await expect(
+    app.execute("runs.assess", {
+      ...input,
+      name: "Explicit",
+      evaluatorRevisionId: evaluator!.id,
+    }),
+  ).resolves.toMatchObject({
+    coverage: { eligible: 1 },
+    accuracy: 1,
+  });
+});

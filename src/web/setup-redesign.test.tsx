@@ -1,3 +1,4 @@
+import { filterQuestions } from "./setup-draft.js";
 import { expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ResearchSettings } from "./research-settings.js";
@@ -51,4 +52,31 @@ it("makes representation, duplicate grain, and collation configurable without re
   expect(html).toContain("Answer representation");
   expect(html).toContain("Duplicate rows");
   expect(html).toContain("Collation");
+});
+it("distinguishes blank and repeated-space tags in the filter and exact matches", () => {
+  const tags = ["", "   ", " x ", "a  b", "a b"];
+  const questions = tags.map((tag, index) => ({
+    id: "q" + index,
+    text: "Question",
+    tags: [tag],
+    expected: index,
+  }));
+  const html = renderToStaticMarkup(
+    <RunQuestions
+      draft={initialSetup()}
+      set={() => {}}
+      setDraft={() => {}}
+      bank={{ questions } as unknown as BankRevision}
+      published={[]}
+      workspace={{ banks: [], connections: [] }}
+    />,
+  );
+  const select = html
+    .split('aria-label="Question tag"')[1]!
+    .split("</select>")[0]!;
+  expect(select).toContain("&quot;&quot;");
+  expect(select).toContain("␠␠␠");
+  expect(select).toContain("a␠␠b");
+  for (const [index, tag] of tags.entries())
+    expect(filterQuestions(questions, "", "", tag)).toEqual([questions[index]]);
 });

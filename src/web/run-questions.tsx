@@ -10,6 +10,12 @@ import {
 import { expectedAnswerSize } from "../contracts/answer-size.js";
 import { AnswerSize } from "./answer-size.js";
 
+function tagLabel(tag: string) {
+  if (tag && tag !== "All tags" && !/^\s|\s$| {2}|[^\S ]|["␠]/u.test(tag))
+    return tag;
+  return JSON.stringify(tag).replaceAll("␠", "\\u2420").replaceAll(" ", "␠");
+}
+
 export function RunQuestions({
   draft,
   set,
@@ -24,7 +30,7 @@ export function RunQuestions({
 }) {
   const [query, setQuery] = useState("");
   const [type, setType] = useState("");
-  const [tag, setTag] = useState("");
+  const [tag, setTag] = useState<string>();
   const [minimum, setMinimum] = useState(0);
   const [maximum, setMaximum] = useState<number | undefined>();
   const questions = bank?.questions ?? [];
@@ -79,7 +85,7 @@ export function RunQuestions({
             }));
             setQuery("");
             setType("");
-            setTag("");
+            setTag(undefined);
             setMinimum(0);
             setMaximum(undefined);
           }}
@@ -150,14 +156,22 @@ export function RunQuestions({
             <Field label="Tag">
               <select
                 aria-label="Question tag"
-                value={tag}
-                onChange={(event) => setTag(event.target.value)}
+                value={tag === undefined ? "" : "tag:" + tag}
+                onChange={(event) =>
+                  setTag(
+                    event.target.value
+                      ? event.target.value.slice("tag:".length)
+                      : undefined,
+                  )
+                }
               >
                 <option value="">All tags</option>
                 {[...new Set(questions.flatMap((question) => question.tags))]
                   .sort()
                   .map((value) => (
-                    <option key={value}>{value}</option>
+                    <option key={value} value={"tag:" + value}>
+                      {tagLabel(value)}
+                    </option>
                   ))}
               </select>
             </Field>
@@ -256,7 +270,7 @@ export function RunQuestions({
                   <small>
                     {question.id} · {questionType(question)}
                     {question.tags.length
-                      ? " · " + question.tags.join(", ")
+                      ? " · " + question.tags.map(tagLabel).join(", ")
                       : ""}
                   </small>
                   <AnswerSize answer={question.expected} />

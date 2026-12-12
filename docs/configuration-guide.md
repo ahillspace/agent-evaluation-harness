@@ -94,6 +94,8 @@ Use the setup sections in **Run**:
 6. Review the configuration and start the run.
 
 Question filters cover search text, answer type, tags, and estimated answer size.
+The tag filter matches tags exactly.
+An empty tag appears as `""`, and quoted tags show spaces as `␠`.
 Filtering changes visibility, not your existing selection.
 Use **Select filtered**, **Deselect filtered**, or individual checkboxes to change selected questions.
 

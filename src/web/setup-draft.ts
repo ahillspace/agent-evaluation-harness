@@ -372,13 +372,13 @@ export function filterQuestions(
   questions: Question[],
   query: string,
   type: string,
-  tag: string,
+  tag?: string,
 ): Question[] {
   const search = query.trim().toLocaleLowerCase();
   return questions.filter(
     (question) =>
       (!type || questionType(question) === type) &&
-      (!tag || question.tags.includes(tag)) &&
+      (tag === undefined || question.tags.includes(tag)) &&
       `${question.id} ${question.text} ${question.tags.join(" ")}`
         .toLocaleLowerCase()
         .includes(search),

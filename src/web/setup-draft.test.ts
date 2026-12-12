@@ -141,7 +141,7 @@ describe("durable setup draft", () => {
       { id: "q1", text: "Revenue", expected: 1, tags: ["finance"] },
       { id: "q2", text: "Region", expected: "west", tags: ["geography"] },
     ];
-    expect(filterQuestions(questions, "q1", "", "")).toEqual([questions[0]]);
+    expect(filterQuestions(questions, "q1", "")).toEqual([questions[0]]);
     expect(filterQuestions(questions, "", "number", "finance")).toEqual([
       questions[0],
     ]);

@@ -21,6 +21,18 @@ vi.mock("./api.js", () => ({
         attemptId: "failed",
         passId: "score-after-retry",
       } satisfies BankFinding,
+      {
+        id: "incomplete",
+        bankId: "bank",
+        bankRevisionId: "other",
+        questionId: "q2",
+        kind: "reference",
+        title: "Check reference",
+        note: "",
+        status: "open",
+        createdAt: "2026-10-04T12:00:00Z",
+        runId: "uncertain",
+      } satisfies BankFinding,
     ],
   }),
 }));
@@ -36,4 +48,12 @@ it("links the reported attempt independently of the selected score", () => {
     attempt: "failed",
     score: "score-after-retry",
   });
+});
+
+it("explains an unavailable source", () => {
+  const html = renderToStaticMarkup(
+    <BankFindings bankId="bank" onSaved={() => {}} />,
+  );
+  expect(html).not.toContain("#/observe/uncertain");
+  expect(html).toContain("Source evidence unavailable");
 });

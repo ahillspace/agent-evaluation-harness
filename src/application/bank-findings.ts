@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type {
+  AssessmentPass,
   BankFinding,
   BankRevision,
   CommandInput,
@@ -22,6 +23,19 @@ type Report = CommandInput<"banks.report-finding">;
 type Decision = CommandInput<"banks.resolve-finding">;
 type Publication = { bankRevisionId: string } | { evaluatorRevisionId: string };
 
+function matchesPass(
+  pass: AssessmentPass,
+  runId: string,
+  bankRevisionId: string,
+  resultId: string,
+) {
+  return (
+    pass.runId === runId &&
+    pass.basis.bankRevisionId === bankRevisionId &&
+    pass.judgments.some((j) => j.resultId === resultId)
+  );
+}
+
 export class BankFindingService {
   constructor(
     private readonly db: Database,
@@ -30,14 +44,45 @@ export class BankFindingService {
   ) {}
   list(bankId: string): BankFinding[] {
     this.db.require("bank", bankId);
-    // Older reports without a score were tied to the run's frozen reference.
-    return this.db
-      .list("bankFinding", { bankId })
-      .map((finding) =>
-        finding.runId && !finding.passId
-          ? { ...finding, passId: originalDeterministicId(finding.runId) }
-          : finding,
-      );
+    return this.db.list("bankFinding", { bankId }).map((finding) => {
+      const { runId, passId, bankRevisionId } = finding;
+      if (!runId || (finding.resultId && passId)) return finding;
+      // Older reports allowed a Run without a specific result or score.
+      // Resolve only links supported by that Run, never its current selection.
+      const run = this.db.get("run", runId);
+      if (!run || run.manifest.bank.bankId !== bankId) return finding;
+      const result = this.evidenceResult(runId, finding);
+      if (!result) return finding;
+      const original = originalDeterministicId(runId);
+      if (passId && passId !== original) {
+        const pass = this.db.get("assessmentPass", passId);
+        if (!pass || !matchesPass(pass, runId, bankRevisionId, result.id))
+          return finding;
+      } else if (run.manifest.bank.id !== bankRevisionId) return finding;
+      return { ...finding, resultId: result.id, passId: passId ?? original };
+    });
+  }
+  private evidenceResult(
+    runId: string,
+    input: Pick<Report, "resultId" | "questionId" | "attemptId">,
+  ) {
+    const { resultId, questionId, attemptId } = input;
+    let result;
+    if (resultId) result = this.db.get("result", resultId);
+    else {
+      const matches = this.db
+        .list("result", { runId })
+        .filter((result) => result.questionId === questionId);
+      if (matches.length !== 1) return;
+      result = matches[0];
+    }
+    if (
+      result?.runId !== runId ||
+      result.questionId !== questionId ||
+      (attemptId && !result.attemptIds.includes(attemptId))
+    )
+      return;
+    return result;
   }
   report(input: Report): BankFinding {
     // A live assessment snapshot and its finding must be saved together.
@@ -58,18 +103,13 @@ export class BankFindingService {
     let passId = input.passId;
     if (input.runId) {
       const run = this.db.require("run", input.runId);
-      if (!resultId) {
-        const matches = this.db
-          .list("result", { runId: run.id })
-          .filter((result) => result.questionId === input.questionId);
-        if (matches.length !== 1)
-          throw new AppError(
-            "invalid_input",
-            "Select one result for this question in the evidence run.",
-          );
-        resultId = matches[0]!.id;
-      }
-      const result = this.db.require("result", resultId);
+      const result = this.evidenceResult(run.id, input);
+      if (!result)
+        throw new AppError(
+          "invalid_input",
+          "Select one result for this question in the evidence run. If you specify an attempt, it must belong to that result.",
+        );
+      resultId = result.id;
       const pass = this.passes.snapshot(
         run.id,
         passId ?? originalDeterministicId(run.id),
@@ -77,11 +117,7 @@ export class BankFindingService {
       );
       if (
         run.manifest.bank.bankId !== input.bankId ||
-        result.runId !== run.id ||
-        result.questionId !== input.questionId ||
-        (input.attemptId && !result.attemptIds.includes(input.attemptId)) ||
-        pass.basis.bankRevisionId !== bank.id ||
-        !pass.judgments.some((j) => j.resultId === result.id)
+        !matchesPass(pass, run.id, bank.id, result.id)
       )
         throw new AppError(
           "invalid_input",

@@ -148,7 +148,8 @@ it("binds evidence to an actual result and the run or selected pass reference", 
 });
 
 it("pins omitted scores to the original reference, including older findings", async () => {
-  const view = await launch(bank.id, ["q2"]);
+  const view = await launch(bank.id, ["q1", "q2"]);
+  const repeated = await launch(bank.id, ["q2"], 2);
   const runId = view.run.id;
   const originalId = view.assessmentPasses![0]!.id;
   const finding = await report("q2", { runId });
@@ -163,20 +164,45 @@ it("pins omitted scores to the original reference, including older findings", as
     bankRevisionId: revised.id,
   });
   await app.execute("runs.select-assessment", { runId, passId: corrected.id });
+  const { finding: resolved } = await app.execute("banks.resolve-finding", {
+    findingId: finding.id,
+    status: "accepted",
+    note: "Reviewed",
+  });
+  const legacy = { ...resolved, passId: undefined, resultId: undefined };
+  const records = [
+    { ...legacy, id: "legacy", resultId: finding.resultId },
+    { ...legacy, id: "unique" },
+    {
+      ...legacy,
+      id: "corrected",
+      passId: corrected.id,
+      bankRevisionId: revised.id,
+    },
+    { ...legacy, id: "mismatch", bankRevisionId: revised.id },
+    { ...legacy, id: "ambiguous", runId: repeated.run.id },
+    { ...legacy, id: "missing", questionId: "q3" },
+  ];
   await app.close();
   const db = new DatabaseSync(join(dataDirectory, "workspace.sqlite"));
   try {
-    db.prepare(
-      "INSERT INTO records(kind,id,value) VALUES('bankFinding','legacy',?)",
-    ).run(JSON.stringify({ ...finding, id: "legacy", passId: undefined }));
+    const insert = db.prepare(
+      "INSERT INTO records(kind,id,value) VALUES('bankFinding',?,?)",
+    );
+    for (const record of records) insert.run(record.id, JSON.stringify(record));
   } finally {
     db.close();
   }
   app = await open();
-  expect(await findings()).toMatchObject([
-    { id: finding.id, passId: originalId },
-    { id: "legacy", passId: originalId },
+  const listed = await findings();
+  const resultId = view.results.find((r) => r.questionId === "q2")!.id;
+  expect(listed.slice(0, 4)).toMatchObject([
+    { id: finding.id, passId: originalId, resultId },
+    { id: "legacy", passId: originalId, resultId },
+    { id: "unique", passId: originalId, resultId },
+    { id: "corrected", passId: corrected.id, resultId },
   ]);
+  expect(listed.slice(4)).toEqual(records.slice(3));
   expect(
     (await app.execute("runs.get", { runId })).selectedAssessmentPassId,
   ).toBe(corrected.id);

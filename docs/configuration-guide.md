@@ -251,6 +251,8 @@ Each batch preserves previously reviewed judgments.
 
 For a suspected reference, wording, duplicate, or datasource problem, report a finding from question details.
 Open the bank's **Findings** section to inspect source evidence, accept it, or dismiss it.
+Older reports link to source evidence only when the saved Run identifies one matching result and the score uses the reported reference revision.
+If the source is unavailable, the finding and its decision remain visible.
 An accepted correction can publish a new reference revision.
 For findings linked to a Run, keep the original task and table ordering instructions when correcting the answer.
 An exclusion can publish evaluator rules that mark the question as needing review.

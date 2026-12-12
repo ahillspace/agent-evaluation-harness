@@ -91,10 +91,14 @@ function Finding({
   const stale = !question || !review || review.revisionId !== revision?.id;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const sourceQuery = new URLSearchParams();
-  if (finding.resultId) sourceQuery.set("result", finding.resultId);
-  if (finding.attemptId) sourceQuery.set("attempt", finding.attemptId);
-  if (finding.passId) sourceQuery.set("score", finding.passId);
+  const sourceQuery =
+    finding.resultId && finding.passId
+      ? new URLSearchParams({
+          result: finding.resultId,
+          ...(finding.attemptId ? { attempt: finding.attemptId } : {}),
+          score: finding.passId,
+        })
+      : null;
   const resolve = async (status: "accepted" | "dismissed") => {
     const publish = status === "accepted" && action !== "record";
     if (publish && stale) return;
@@ -130,14 +134,20 @@ function Finding({
             {finding.questionId} · {date(finding.createdAt)}
           </p>
         </div>
-        {finding.runId && (
-          <a
-            className="button secondary"
-            href={`#/observe/${finding.runId}${sourceQuery.size ? `?${sourceQuery.toString()}` : ""}`}
-          >
-            Open source evidence
-          </a>
-        )}
+        {finding.runId &&
+          (sourceQuery ? (
+            <a
+              className="button secondary"
+              href={`#/observe/${finding.runId}?${sourceQuery.toString()}`}
+            >
+              Open source evidence
+            </a>
+          ) : (
+            <p className="subtle">
+              Source evidence unavailable. This report does not identify a
+              unique result and score for the recorded question revision.
+            </p>
+          ))}
       </div>
       <p>{finding.note}</p>
       {finding.resolution ? (

@@ -1,3 +1,4 @@
+import { canonical } from "../contracts/canonical.js";
 import { useSetupCopyLink } from "./setup-source.js";
 import { savedTarget, targetLabel } from "../contracts/targets.js";
 import { suggestedName } from "./drafts.js";
@@ -391,7 +392,7 @@ export function Results({
             evaluation bases require careful interpretation.
           </p>
           {comparisonIsCurrent ? (
-            <Comparison value={comparison} />
+            <Comparison value={comparison} runs={currentRuns ?? []} />
           ) : (
             <p role="alert">
               The saved scores changed or could not be refreshed. Check the
@@ -481,7 +482,38 @@ function SaveBlueprint({
   );
 }
 
-export function Comparison({ value }: { value: RunComparison }) {
+export function Comparison({
+  value,
+  runs,
+}: {
+  value: RunComparison;
+  runs: RunSummary[];
+}) {
+  // The original pass can gain judgments without changing its ID.
+  const stale = value.rows.some((row) => {
+    const run = runs.find((item) => item.id === row.runId);
+    if (!run) return false;
+    const pass = selectedAssessment(
+      run.assessmentPasses ?? [],
+      run.selectedAssessmentPassId,
+    );
+    return (
+      run.status !== row.status ||
+      run.completed !== row.completed ||
+      run.failed !== row.failed ||
+      run.total !== row.total ||
+      pass?.status !== row.assessmentPass?.status ||
+      pass?.judgedAccuracy !== row.assessmentPass?.judgedAccuracy ||
+      canonical(pass?.coverage) !== canonical(row.assessmentPass?.coverage)
+    );
+  });
+  if (stale)
+    return (
+      <p role="alert">
+        Run progress or score coverage changed. Close this window and compare
+        again.
+      </p>
+    );
   return (
     <div className="stack">
       <div className={`notice ${value.comparable ? "" : "error"}`}>

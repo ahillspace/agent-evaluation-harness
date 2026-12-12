@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import type { RunComparison, WorkspaceView } from "../contracts.js";
+import type { RunComparison, RunSummary, WorkspaceView } from "../contracts.js";
 import { Results, Comparison } from "./results.js";
 
 const { resource } = vi.hoisted(() => ({ resource: vi.fn() }));
@@ -60,6 +60,7 @@ const comparison = {
       repetitions: 1,
       assessmentPass: {
         id: "rules+1",
+        status: "completed",
         name: "Rules",
         coverage: { correct: 1, judged: 1, eligible: 1 },
         judgedAccuracy: 1,
@@ -68,7 +69,9 @@ const comparison = {
   ],
 } as unknown as RunComparison;
 it("opens the exact assessment displayed in comparison even after a preference change", () => {
-  const html = renderToStaticMarkup(<Comparison value={comparison} />);
+  const html = renderToStaticMarkup(
+    <Comparison value={comparison} runs={[]} />,
+  );
   expect(html).toContain('href="#/observe/first?score=rules%2B1"');
 });
 
@@ -79,10 +82,43 @@ it.each([
 ])("explains a blocked comparison using the actual warning: %s", (warning) => {
   const html = renderToStaticMarkup(
     <Comparison
+      runs={[]}
       value={{ ...comparison, comparable: false, warnings: [warning] }}
     />,
   );
   expect(html).toContain(warning);
   expect(html).not.toContain("different evaluation bases");
   expect(html).not.toContain("share a compatible comparison basis");
+});
+
+it("withdraws stale comparison results after a list refresh even with the same pass ID", () => {
+  const row = comparison.rows[0]!;
+  const pass = row.assessmentPass!;
+  const run = {
+    id: row.runId,
+    status: row.status,
+    completed: row.completed,
+    total: row.total,
+    failed: row.failed,
+    assessmentPasses: [pass],
+  } as RunSummary;
+  const render = (runs: RunSummary[]) =>
+    renderToStaticMarkup(<Comparison value={comparison} runs={runs} />);
+  expect(render([run])).toContain("100.0%");
+  expect(render([])).toContain("100.0%");
+  for (const changed of [
+    { ...run, status: "running" as const },
+    { ...run, failed: 1, completed: 0 },
+    { ...run, assessmentPasses: [{ ...pass, status: "running" as const }] },
+    {
+      ...run,
+      assessmentPasses: [
+        { ...pass, coverage: { ...pass.coverage, judged: 0, correct: 0 } },
+      ],
+    },
+  ]) {
+    const html = render([changed]);
+    expect(html).toContain("compare again");
+    expect(html).not.toContain("100.0%");
+  }
 });

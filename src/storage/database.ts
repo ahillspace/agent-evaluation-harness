@@ -366,10 +366,30 @@ const unmarkedJudgments = `CASE WHEN json_extract(records.value,'$.coverage.unju
       AND (json_extract(records.value,'$.source')='deterministic' OR (${pendingOriginalJudgment})))
   ELSE 0 END`;
 
+// SQLite text substr and some Node SQLite text reads stop at NUL. Read
+// bounded UTF-8 bytes, then count Unicode code points as SQLite would.
+const eventPreviewLimit = 1000;
+const assessmentPreviewLimit = 300;
+function previewBytes(sql: string, limit: number) {
+  // Each code point takes at most four bytes. SQLite slices an empty blob to NULL.
+  return `coalesce(substr(CAST(${sql} AS BLOB),1,${4 * limit}),x'')`;
+}
+function messageText(bytes: Uint8Array, limit?: number): string {
+  const text = Buffer.from(
+    bytes.buffer,
+    bytes.byteOffset,
+    bytes.byteLength,
+  ).toString("utf8");
+  return limit !== undefined && text.length > limit
+    ? [...text].slice(0, limit).join("")
+    : text;
+}
 function assessmentProjection(value: string): string {
-  const base = `json_set(json_remove(${value},'$.deterministic.details','$.judge.custom','$.judge.usage','$.judgeRequest','$.judgeResponse','$.encodedEvidence'),'$.deterministic.explanation',substr(json_extract(${value},'$.deterministic.explanation'),1,300))`;
-  const judge = `CASE WHEN json_type(${value},'$.judge.explanation')='text' THEN json_set(${base},'$.judge.explanation',substr(json_extract(${value},'$.judge.explanation'),1,300)) ELSE ${base} END`;
-  return `CASE WHEN json_type(${value},'$.judgeError')='text' THEN json_set(${judge},'$.judgeError',substr(json_extract(${value},'$.judgeError'),1,300)) ELSE ${judge} END`;
+  const preview = (path: string) =>
+    `assessment_preview(${previewBytes(`json_extract(${value},'${path}')`, assessmentPreviewLimit)})`;
+  const base = `json_set(json_remove(${value},'$.deterministic.details','$.judge.custom','$.judge.usage','$.judgeRequest','$.judgeResponse','$.encodedEvidence'),'$.deterministic.explanation',${preview("$.deterministic.explanation")})`;
+  const judge = `CASE WHEN json_type(${value},'$.judge.explanation')='text' THEN json_set(${base},'$.judge.explanation',${preview("$.judge.explanation")}) ELSE ${base} END`;
+  return `CASE WHEN json_type(${value},'$.judgeError')='text' THEN json_set(${judge},'$.judgeError',${preview("$.judgeError")}) ELSE ${judge} END`;
 }
 type RecordFilter = Omit<RecordQuery, "limit" | "offset" | "descending">;
 function recordFilter(
@@ -549,6 +569,9 @@ export class Database {
           "This catalog requires a newer application version.",
         );
       this.db.function("activity_fields", activityFields);
+      this.db.function("assessment_preview", (data) =>
+        messageText(data as Uint8Array, assessmentPreviewLimit),
+      );
       this.initialize(version);
       this.legacyOrdinal = Number(
         this.db
@@ -1740,14 +1763,14 @@ export class Database {
     }
     if (clauses.length === 1) return [];
     const projection = options.summary
-      ? `sequence,created_at,type,substr(message,1,1000) AS message,run_id,session_id,attempt_id,
+      ? `sequence,created_at,type,${previewBytes("message", eventPreviewLimit)} AS message,run_id,session_id,attempt_id,
          CASE WHEN type='research.gold.retrieved' AND session_id IS NOT NULL
            AND run_id IS NOT NULL AND attempt_id IS NULL
            AND json_extract(data,'$.source') IN ('researcher','operator')
          THEN json_object('source',json_extract(data,'$.source'),
              'turn',json_extract(data,'$.turn'),'resultId',json_extract(data,'$.resultId'))
          END AS data`
-      : "*";
+      : "sequence,created_at,type,CAST(message AS BLOB) AS message,run_id,session_id,attempt_id,data";
     return this.db
       .prepare(
         `SELECT ${projection} FROM events WHERE ${clauses.join(" AND ")} ORDER BY sequence LIMIT ?`,
@@ -1757,7 +1780,10 @@ export class Database {
         sequence: Number(row.sequence),
         createdAt: row.created_at as string,
         type: row.type as string,
-        message: row.message as string,
+        message: messageText(
+          row.message as Uint8Array,
+          options.summary ? eventPreviewLimit : undefined,
+        ),
         ...(row.run_id ? { runId: row.run_id as string } : {}),
         ...(row.session_id ? { sessionId: row.session_id as string } : {}),
         ...(row.attempt_id ? { attemptId: row.attempt_id as string } : {}),

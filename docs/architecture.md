@@ -105,7 +105,8 @@ Saved judge usage reads the pass status and harness once per pass before iterati
 An original judge request remains pending until its attempt appears in the Run's assessed attempts.
 Initial Run reads include the frozen manifest; live observation reads omit that immutable payload.
 SQL projections remove transcripts, custom grading details, and evaluator code before deserializing observation summaries.
-Event previews are bounded and use durable cursors.
+Event previews use durable cursors and show up to 1,000 Unicode code points, including embedded zero bytes.
+Assessment previews show up to 300 code points, and attempt history retains complete event messages.
 Activity counts extract call identifiers from deeply nested journal events without changing the recorded payload.
 Selected attempt queries return full evidence and assessments, while scoped event queries provide live tool details.
 Research observation omits prior turn inputs and transcripts; a deliberate turn query retrieves full conversation evidence.

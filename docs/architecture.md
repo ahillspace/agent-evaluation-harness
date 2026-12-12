@@ -170,6 +170,7 @@ Bidirectional JSON-RPC request IDs are independent; a server request cannot cons
 Claude retains restricted access to its own native result files and read-only MCP resource helpers, without granting access to unrelated files or sessions.
 OpenCode uses the version 2.3.2 configuration and CLI contract, native tool schemas, connection-scoped resource permissions, and the invocation's output budget.
 Resuming OpenCode first checks local session metadata without starting MCP servers or calling a model, because its native resume command otherwise creates a missing session with the requested ID.
+Repeated OpenCode completions for the same tool and message count once toward the allowance when their part IDs match, using the provider call ID if the part ID is missing.
 When OpenCode exceeds the tool call limit or truncates a tool result, the runtime stops the process and records the failure without grading the answer.
 It still processes complete usage packets received during shutdown within the process output limit.
 Buffered steps count toward usage without clearing or replacing the response saved at the tool failure.

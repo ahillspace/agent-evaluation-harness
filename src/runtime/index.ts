@@ -86,6 +86,7 @@ import { withInvocationDeadline } from "./deadline.js";
 import { JevClassifier } from "./jev.js";
 import {
   openCodeConversationExists,
+  openCodeToolKey,
   openCodeToolOutputTruncated,
   writeOpenCodeInstructions,
 } from "./opencode.js";
@@ -1200,6 +1201,7 @@ class LocalRuntime implements RuntimePort {
       if (input.agent.harness === "opencode") invocationUsage.markUnknown();
     };
     const toolLimit = new AbortController();
+    const openCodeCalls = new Set<string>();
     let callLimitReached = false;
     const toolCallFailure = () =>
       new RuntimeFailure(
@@ -1332,11 +1334,15 @@ class LocalRuntime implements RuntimePort {
             }
             return;
           }
-          const admitted = reserveNativeTools(
-            input.agent.harness,
-            event,
-            reserveTool,
-          );
+          const toolKey =
+            input.agent.harness === "opencode"
+              ? openCodeToolKey(record(unfiltered) ? unfiltered : raw)
+              : undefined;
+          const repeated = toolKey !== undefined && openCodeCalls.has(toolKey);
+          if (toolKey !== undefined) openCodeCalls.add(toolKey);
+          const admitted =
+            repeated ||
+            reserveNativeTools(input.agent.harness, event, reserveTool);
           if (
             input.agent.harness === "claude" &&
             raw.type === "result" &&
@@ -1404,6 +1410,7 @@ class LocalRuntime implements RuntimePort {
           if (
             !admitted ||
             (event?.type === "tool.completed" &&
+              !repeated &&
               !isAnswerReceipt(event.data) &&
               ++toolCalls > limits.maxTurns)
           ) {

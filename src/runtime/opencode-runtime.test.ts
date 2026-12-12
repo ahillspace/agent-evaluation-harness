@@ -447,6 +447,51 @@ it("records the tool completion that exceeds the limit and keeps the measured us
   ).toHaveLength(3);
 });
 
+it.each([
+  { id: "part", name: "fixture_lookup" },
+  { id: undefined, name: "opencode_read_mcp_resource" },
+])(
+  "charges repeated $name completions once and retains all packets",
+  async ({ id, name }) => {
+    const repeated = {
+      type: "tool_use",
+      part: {
+        ...tool("a").part,
+        id,
+        callID: "call",
+        messageID: "one",
+        tool: name,
+      },
+    };
+    const submission = {
+      type: "tool_use",
+      part: { ...tool("b").part, tool: "answer_submit_answer" },
+    };
+    const f = await fixture([repeated, repeated, repeated, submission], {
+      inspect: async (spec) => {
+        await writeFile(join(spec.cwd, "answer.json"), '{"answer":42}');
+      },
+    });
+    await expect(f.execute()).resolves.toMatchObject({ answer: 42 });
+    expect(
+      f.events.filter((event) => event.type === "tool.completed"),
+    ).toHaveLength(4);
+  },
+);
+
+it("charges reused OpenCode tool IDs in separate messages", async () => {
+  const f = await fixture(
+    ["one", "two", "three"].map((messageID) => ({
+      type: "tool_use",
+      part: { ...tool("a").part, messageID },
+    })),
+  );
+  await expect(f.execute()).rejects.toMatchObject({
+    code: "target_failure",
+    message: expect.stringMatching(/tool call limit/),
+  });
+});
+
 it("preserves a recorded answer on a duplicate immutable receipt at the limit", async () => {
   const lines = [
     tool("a"),

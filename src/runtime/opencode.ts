@@ -22,6 +22,24 @@ export function writeOpenCodeInstructions(cwd: string, system: string) {
   );
 }
 
+export function openCodeToolKey(raw: Record<string, unknown>) {
+  const part = object(raw.part);
+  if (
+    raw.type !== "tool_use" ||
+    part?.type !== "tool" ||
+    typeof part.tool !== "string"
+  )
+    return;
+  const id = typeof part.id === "string" ? part.id : part.callID;
+  if (typeof id !== "string" || !id) return;
+  // OpenCode can reuse call IDs across messages.
+  return JSON.stringify([
+    typeof part.messageID === "string" ? part.messageID : null,
+    id,
+    part.tool,
+  ]);
+}
+
 export function openCodeToolOutputTruncated(raw: Record<string, unknown>) {
   const part = object(raw.part);
   const state = object(part?.state);

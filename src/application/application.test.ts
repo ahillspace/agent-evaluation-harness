@@ -1724,3 +1724,55 @@ it("retains a safe capacity retry when Pause drains an active attempt", async ()
   expect((await app.execute("runs.get", { runId })).progress.completed).toBe(1);
   expect(calls).toBe(2);
 });
+
+it("rejects references too deep for a frozen bank before publication and explains legacy launch failures", async () => {
+  const { app, bank, directory } = await setup();
+  const nested = (depth: number) =>
+    JSON.parse(
+      "[".repeat(depth) + "42" + "]".repeat(depth),
+    ) as BankRevision["questions"][number]["expected"];
+  const questions = [
+    ...bank.questions,
+    { id: "deep", text: "Nested?", tags: [], expected: nested(996) },
+  ];
+  const legacy = {
+    ...bank,
+    id: "legacy-deep",
+    number: 2,
+    questions,
+    digest: digest(questions),
+  };
+  const db = new Database(join(directory, "workspace.sqlite"));
+  try {
+    db.insert("bankRevision", legacy);
+  } finally {
+    db.close();
+  }
+  const launch = (bankRevisionId: string) =>
+    app.execute("runs.launch", { agent, bankRevisionId, questionIds: ["q1"] });
+  const error = {
+    code: "invalid_input",
+    message: expect.stringMatching(/deep.*995/),
+  };
+  await expect(launch(legacy.id)).rejects.toMatchObject(error);
+  await expect(
+    app.execute("banks.create", { name: "Invalid", questions }),
+  ).rejects.toMatchObject(error);
+  await expect(
+    app.execute("banks.revise", {
+      bankId: bank.bankId,
+      name: "Invalid",
+      questions,
+    }),
+  ).rejects.toMatchObject(error);
+  expect((await app.execute("runs.list", {})).total).toBe(0);
+  const valid = await app.execute("banks.create", {
+    name: "Boundary",
+    questions: [...bank.questions, { ...questions[1]!, expected: nested(995) }],
+  });
+  const { run } = await launch(valid.id);
+  await app.waitForIdle();
+  expect(
+    (await app.execute("runs.get", { runId: run.id })).progress.completed,
+  ).toBe(1);
+});

@@ -1,3 +1,4 @@
+import { fitsJsonDepth, sqliteJsonDepth } from "../contracts/json.js";
 import { savedTarget } from "../contracts/targets.js";
 import { savedJudge } from "./llm-judge.js";
 import {
@@ -49,9 +50,22 @@ async function publicationCalibration(
   return calibration;
 }
 
+// A run stores the complete bank inside run -> manifest -> bank -> questions -> question.
+export function validateReferenceDepth(questions: Question[]): void {
+  const limit = sqliteJsonDepth - 5;
+  for (const question of questions) {
+    if (!fitsJsonDepth(question.expected, limit))
+      throw new AppError(
+        "invalid_input",
+        `Question ${question.id} exceeds the reference nesting limit of ${limit} levels. Simplify the expected answer and publish a new revision before launching.`,
+      );
+  }
+}
+
 export class CatalogService {
   constructor(private readonly db: Database) {}
   private checkQuestions(questions: Question[]): void {
+    validateReferenceDepth(questions);
     if (new Set(questions.map((q) => q.id)).size !== questions.length)
       throw new AppError(
         "invalid_input",

@@ -48,6 +48,7 @@ import {
   transportSummarySchema,
 } from "../contracts/targets.js";
 import { UsageProjection } from "./usage-projection.js";
+import { validateReferenceDepth } from "./catalog.js";
 import { RunRetries } from "./run-retries.js";
 import { stopAndDrain } from "./job-shutdown.js";
 import { TargetInvocations } from "./target-invocations.js";
@@ -231,6 +232,7 @@ export class RunService {
   ): Promise<RunRecord> {
     this.requireTargetAdmission(input.target.kind);
     const bank = this.db.require("bankRevision", input.bankRevisionId);
+    validateReferenceDepth(bank.questions);
     const catalogBank = this.db.require("bank", bank.bankId);
     const evaluator = this.db.require(
       "evaluator",

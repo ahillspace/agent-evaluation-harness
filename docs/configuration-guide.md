@@ -64,6 +64,7 @@ You can include an `id` column and separate entries in the `tags` column with `|
 Use JSON for public context, grading guidance or explicit answer formats.
 
 References can contain scalar values, JSON, or typed tables.
+Expected answers can nest arrays and objects up to 995 levels because every run saves the complete bank, including unselected questions.
 Typed declarations derive public answer formats without disclosing expected values or row counts.
 Imports can supply an explicit `answerFormat`.
 Published evaluation requirements describe applicable representation, duplicate, and ordering rules.

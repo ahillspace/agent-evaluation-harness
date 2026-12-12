@@ -169,7 +169,7 @@ Bidirectional JSON-RPC request IDs are independent; a server request cannot cons
 Claude retains restricted access to its own native result files and read-only MCP resource helpers, without granting access to unrelated files or sessions.
 OpenCode uses the version 2.3.2 configuration and CLI contract, native tool schemas, connection-scoped resource permissions, and the invocation's output budget.
 Resuming OpenCode first checks local session metadata without starting MCP servers or calling a model, because its native resume command otherwise creates a missing session with the requested ID.
-When OpenCode truncates a tool result, the runtime stops the process and records an execution-limit failure without grading the answer.
+When OpenCode exceeds the tool call limit or truncates a tool result, the runtime stops the process and records the failure without grading the answer.
 It still processes complete usage packets received during shutdown within the process output limit.
 Bedrock forwards initialization instructions, complete input schemas, recoverable JSON-RPC errors, and available resource readers through Converse.
 Its provider projection preserves text and structured data, renders supported image and PDF content, and excludes client-private `_meta` from model requests.

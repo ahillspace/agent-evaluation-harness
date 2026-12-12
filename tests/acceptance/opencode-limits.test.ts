@@ -123,3 +123,73 @@ it("retains the step charge emitted alongside a truncated OpenCode tool result",
   });
   expect(view.events.filter((event) => event.type === "usage")).toHaveLength(1);
 });
+
+const resource = (id: string, truncated = false) => ({
+  type: "tool_use",
+  part: {
+    id,
+    type: "tool",
+    tool: "opencode_read_mcp_resource",
+    state: { status: "completed", metadata: { metadata: { truncated } } },
+  },
+});
+
+async function limitedResearch(packets: object[]) {
+  const { app, baseline } = await setup(packets);
+  const { session } = await app.execute<"research.launch">("research.launch", {
+    baseline: {
+      ...baseline,
+      agent: { ...agent, settings: { maxTurns: 1 } },
+      repetitions: 2,
+    },
+    researcher: fixtureAgent,
+    objective: "Improve",
+    maxCostUsd: 0.15,
+  });
+  await app.waitForIdle();
+  const view = await app.execute("runs.get", { runId: session.baselineRunId });
+  const detail = await app.execute("runs.attempt", {
+    runId: view.run.id,
+    attemptId: view.attempts[0]!.id,
+  });
+  expect(detail.attempt.status).toBe("failed");
+  expect(detail.attempt.error).toMatch(/tool call limit/i);
+  expect(detail.attempt.failure?.code).toBe("target_failure");
+  expect(detail.assessments).toHaveLength(0);
+  return { view, usage: detail.attempt.failure?.classification?.usage };
+}
+
+it.each([true, false])(
+  "stops research after a tool limit followed by another charged step (clipped %s)",
+  async (clipped) => {
+    const { view, usage } = await limitedResearch([
+      finish("first"),
+      resource("a"),
+      resource("b"),
+      { type: "step_start", part: { messageID: "second" } },
+      { ...finish("second"), padding: clipped ? "x".repeat(1024) : "" },
+    ]);
+    expect(view.attempts).toHaveLength(1);
+    if (clipped) expect(usage).toBeUndefined();
+    else
+      expect(usage).toMatchObject({
+        inputTokens: 52,
+        outputTokens: 6,
+        costUsd: 0.2,
+      });
+  },
+);
+it("keeps a complete charge and admits the next question when the excess tool also reported truncation", async () => {
+  const { view, usage } = await limitedResearch([
+    { type: "step_start", part: { messageID: "one" } },
+    resource("a"),
+    resource("b", true),
+    finish("one"),
+  ]);
+  expect(usage).toMatchObject({
+    inputTokens: 26,
+    outputTokens: 3,
+    costUsd: 0.1,
+  });
+  expect(view.attempts).toHaveLength(2);
+});

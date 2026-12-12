@@ -1194,7 +1194,20 @@ class LocalRuntime implements RuntimePort {
     const partialEvidence = () =>
       input.role !== "researcher" && transcript.length ? evidence() : undefined;
     const invocationUsage = new HarnessUsage(input.agent.harness);
-    const truncatedTool = new AbortController();
+    const toolLimit = new AbortController();
+    let callLimitReached = false;
+    const toolCallFailure = () =>
+      new RuntimeFailure(
+        "target_failure",
+        "The configured tool call limit was reached.",
+        {
+          category: "harness",
+          transient: false,
+          retrySafety: "unsafe",
+          usage: invocationUsage.value(),
+        },
+        evidence(),
+      );
     const partialFailure = (
       code: string,
       message: string,
@@ -1220,7 +1233,7 @@ class LocalRuntime implements RuntimePort {
       admission.throwIfAborted();
       result = await this.supervisor.run({
         ...command,
-        signal: AbortSignal.any([input.signal, truncatedTool.signal]),
+        signal: AbortSignal.any([input.signal, toolLimit.signal]),
         admissionSignal: input.admissionSignal,
         beforeAdmission: input.beforeAdmission,
         timeoutMs: input.timeoutMs,
@@ -1305,9 +1318,9 @@ class LocalRuntime implements RuntimePort {
               "continuity_failed",
               "The provider changed conversations during a turn.",
             );
-          // After a truncated result only drain metering already in the pipe.
+          // After an OpenCode tool limit only drain metering already in the pipe.
           if (
-            truncatedTool.signal.aborted &&
+            toolLimit.signal.aborted &&
             raw.type !== "step_start" &&
             raw.type !== "step_finish"
           )
@@ -1388,29 +1401,22 @@ class LocalRuntime implements RuntimePort {
             (event?.type === "tool.completed" &&
               !isAnswerReceipt(event.data) &&
               ++toolCalls > limits.maxTurns)
-          )
-            throw new RuntimeFailure(
-              "target_failure",
-              "The configured tool call limit was reached.",
-              {
-                category: "harness",
-                transient: false,
-                retrySafety: "unsafe",
-                usage: invocationUsage.value(),
-              },
-              evidence(),
-            );
-          if (
+          ) {
+            if (input.agent.harness !== "opencode") throw toolCallFailure();
+            callLimitReached = true;
+            toolLimit.abort();
+          } else if (
             input.agent.harness === "opencode" &&
             openCodeToolOutputTruncated(raw)
           )
-            truncatedTool.abort();
+            toolLimit.abort();
         },
       });
       // OpenCode reports per step. The cut stream may hide an entire later charge.
       if (result.outputLimited && input.agent.harness === "opencode")
         invocationUsage.markUnknown();
-      if (truncatedTool.signal.aborted)
+      if (callLimitReached) throw toolCallFailure();
+      if (toolLimit.signal.aborted)
         throw new RuntimeFailure(
           "output_limit",
           "OpenCode truncated a tool result at the configured output limit. No partial answer will be graded.",

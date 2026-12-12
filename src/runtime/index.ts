@@ -905,6 +905,9 @@ class LocalRuntime implements RuntimePort {
         },
       });
       const output = await request.catch((error: unknown) => {
+        // Halt also interrupts execution during setup. Only an unsent turn can be withdrawn.
+        if (!admitted && record(error) && error.code === "interrupted")
+          input.admissionSignal?.throwIfAborted();
         // The invocation timer can also expire while waiting for capacity.
         if (!admitted && record(error) && error.code === "timeout") remaining();
         throw error;

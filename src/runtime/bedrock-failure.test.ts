@@ -398,84 +398,94 @@ it("limits checkpoint bytes before trying to parse legacy history", async () => 
   }
 });
 
-it("sends the initial bundle once after an empty acknowledgement and forwards failed evidence cleanup", async () => {
-  let halt = true;
-  const port = fixtureRuntime({
-    researcherNeedsInitialPrompt:
-      runtime.researcherNeedsInitialPrompt?.bind(runtime),
-    researcher: (input) =>
-      runtime.researcher({
-        ...input,
-        onEvent(event) {
-          input.onEvent(event);
-          if (halt && event.type === "conversation.created") {
-            halt = false;
-            void app.execute("research.control", {
-              sessionId: input.sessionId,
-              action: "halt",
-            });
-          }
-        },
-      }),
-  });
-  const open = () =>
-    createApplication({ runtime: port, dataDirectory: directory });
-  let app = await open();
-  try {
-    const bank = await app.execute("banks.create", {
-      name: "Research",
-      questions: [{ id: "q", text: "Value?", expected: 42 }],
+it.each(["halt", "pause"] as const)(
+  "sends the initial bundle once after %s at acknowledgement and forwards failed evidence cleanup",
+  async (action) => {
+    let first = true;
+    const port = fixtureRuntime({
+      researcherNeedsInitialPrompt:
+        runtime.researcherNeedsInitialPrompt?.bind(runtime),
+      researcher: (input) =>
+        runtime.researcher({
+          ...input,
+          onEvent(event) {
+            input.onEvent(event);
+            if (first && event.type === "conversation.created") {
+              first = false;
+              void app.execute("research.control", {
+                sessionId: input.sessionId,
+                action,
+              });
+            }
+          },
+        }),
     });
-    const { session } = await app.execute("research.launch", {
-      baseline: { bankRevisionId: bank.id, agent },
-      researcher: agent,
-      objective: "Reduce measured token usage",
-      allowedChanges: ["systemPrompt"],
-    });
-    const sessionId = session.id;
-    await app.waitForIdle();
-    const saved = await app.execute("research.get", { sessionId });
-    expect(saved.session.status).toBe("halted");
-    expect(converse).not.toHaveBeenCalled();
-    await app.close();
-    app = await open();
-    close.mockRejectedValueOnce(new Error("Failed to close"));
-    converse.mockResolvedValueOnce(
-      message("end_turn", {
-        text: JSON.stringify({ control: "stop", disposition: "keep" }),
-      }),
-    );
-    await app.execute("research.control", { sessionId, action: "resume" });
-    await app.waitForIdle();
-    const resumed = await app.execute("research.turn", { sessionId, index: 0 });
-    expect(resumed.output.conversationId).toBe(saved.session.conversationId);
-    const request = JSON.parse(String(converse.mock.calls[0]?.[1]?.body));
-    expect(request.messages).toHaveLength(1);
-    expect(request.messages[0].content[0].text).toBe(resumed.input);
-    expect(JSON.parse(resumed.input)).toMatchObject({
-      objective: "Reduce measured token usage",
-      allowedChanges: ["systemPrompt"],
-      baselineRun: { runId: session.baselineRunId },
-    });
-    expect(resumed.output).toMatchObject({
-      control: "stop",
-      cleanup: "unavailable",
-      usage,
-    });
-    expect(
-      (await app.execute("research.get", { sessionId })).session.status,
-    ).toBe("halted");
-    expect(
-      await runtime.researcherNeedsInitialPrompt?.(
+    const open = () =>
+      createApplication({ runtime: port, dataDirectory: directory });
+    let app = await open();
+    try {
+      const bank = await app.execute("banks.create", {
+        name: "Research",
+        questions: [{ id: "q", text: "Value?", expected: 42 }],
+      });
+      const { session } = await app.execute("research.launch", {
+        baseline: { bankRevisionId: bank.id, agent },
+        researcher: agent,
+        objective: "Reduce measured token usage",
+        allowedChanges: ["systemPrompt"],
+      });
+      const sessionId = session.id;
+      await app.waitForIdle();
+      const saved = await app.execute("research.get", { sessionId });
+      expect(saved.session.status).toBe(
+        action === "halt" ? "halted" : "paused",
+      );
+      expect(saved.session.conversationId).toBeTruthy();
+      expect(saved.session.researcherInvocations ?? 0).toBe(0);
+      expect(converse).not.toHaveBeenCalled();
+      await app.close();
+      app = await open();
+      close.mockRejectedValueOnce(new Error("Failed to close"));
+      converse.mockResolvedValueOnce(
+        message("end_turn", {
+          text: JSON.stringify({ control: "stop", disposition: "keep" }),
+        }),
+      );
+      await app.execute("research.control", { sessionId, action: "resume" });
+      await app.waitForIdle();
+      const resumed = await app.execute("research.turn", {
         sessionId,
-        "bedrock",
-        resumed.output.conversationId,
-      ),
-    ).toBe(false);
-  } finally {
-    await app.close();
-  }
-});
+        index: 0,
+      });
+      expect(resumed.output.conversationId).toBe(saved.session.conversationId);
+      const request = JSON.parse(String(converse.mock.calls[0]?.[1]?.body));
+      expect(request.messages).toHaveLength(1);
+      expect(request.messages[0].content[0].text).toBe(resumed.input);
+      expect(JSON.parse(resumed.input)).toMatchObject({
+        objective: "Reduce measured token usage",
+        allowedChanges: ["systemPrompt"],
+        baselineRun: { runId: session.baselineRunId },
+      });
+      expect(resumed.output).toMatchObject({
+        control: "stop",
+        cleanup: "unavailable",
+        usage,
+      });
+      expect(
+        (await app.execute("research.get", { sessionId })).session.status,
+      ).toBe("halted");
+      expect(
+        await runtime.researcherNeedsInitialPrompt?.(
+          sessionId,
+          "bedrock",
+          resumed.output.conversationId,
+        ),
+      ).toBe(false);
+    } finally {
+      await app.close();
+    }
+  },
+);
 it("passes only valid Retry-After delays to the scheduler", async () => {
   const now = Date.UTC(2026, 0, 1);
   vi.spyOn(Date, "now").mockReturnValue(now);

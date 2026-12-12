@@ -235,10 +235,10 @@ export class ResearchService {
       message: `${action} requested.`,
       data: { action },
     });
+    const controllers = this.controllers.get(sessionId);
+    if (action !== "resume") controllers?.admission.abort(new Error(action));
     if (action === "halt" || action === "cancel")
-      this.controllers.get(sessionId)?.execution.abort(new Error(action));
-    if (action === "pause")
-      this.controllers.get(sessionId)?.admission.abort(new Error(action));
+      controllers?.execution.abort(new Error(action));
     if (session.currentRunId) {
       const run = this.db.require("run", session.currentRunId);
       if (allowedActions(run.status).includes(action))
@@ -811,7 +811,11 @@ export class ResearchService {
       if (!output) {
         // Runtime setup yielded to controls, but the turn was never submitted.
         if (latest.intent !== "run")
-          return this.settle(sessionId, { ...session, intent: latest.intent });
+          return this.settle(sessionId, {
+            ...session,
+            conversationId: latest.conversationId,
+            intent: latest.intent,
+          });
         return this.stop(session, durationBudgetReached);
       }
       if (

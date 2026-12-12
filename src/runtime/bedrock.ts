@@ -522,8 +522,18 @@ export async function invokeBedrock(input: {
             "evidence_failure",
           );
         if (!admitted) {
-          admission.throwIfAborted();
-          input.beforeAdmission?.();
+          try {
+            admission.throwIfAborted();
+            input.beforeAdmission?.();
+          } catch (error) {
+            // Undo only the unsubmitted prompt, retaining the acknowledged conversation.
+            if (input.role === "researcher") {
+              state.messages.pop();
+              state.pending = false;
+              await save();
+            }
+            throw error;
+          }
           admitted = true;
         }
         awaitingUsage = true;

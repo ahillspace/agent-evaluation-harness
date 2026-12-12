@@ -328,7 +328,7 @@ it.each([0, 25])(
   },
 );
 
-it.each(["pause"] as const)(
+it.each(["pause", "halt"] as const)(
   "keeps a queued first researcher turn resumable on %s",
   async (action) => {
     const stateDirectory = await mkdtemp(join(tmpdir(), "research-queue-"));

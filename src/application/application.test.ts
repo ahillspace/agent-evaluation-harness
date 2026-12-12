@@ -1295,12 +1295,12 @@ it("cancels retry waiting without another invocation", async () => {
     bankRevisionId: bank.id,
     agent,
   });
-  for (let i = 0; i < 100; i++) {
+  await vi.waitFor(async () => {
     const view = await app.execute("runs.get", { runId: run.run.id });
-    if (view.events.some((event) => event.type === "question.retry.waiting"))
-      break;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+    expect(
+      view.events.some((event) => event.type === "question.retry.waiting"),
+    ).toBe(true);
+  });
   await app.execute("runs.control", { runId: run.run.id, action: "cancel" });
   await app.waitForIdle();
   expect(calls).toBe(1);

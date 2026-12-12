@@ -1,0 +1,90 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createApplication } from "../../src/application/application.js";
+import { createRuntime } from "../../src/runtime/index.js";
+import { ProcessSupervisor } from "../../src/runtime/process-supervisor.js";
+import { fixtureAgent, fixtureRuntime } from "../fixtures/application.js";
+import { supportedVersion } from "../fixtures/harness-version.js";
+
+const agent = {
+  ...fixtureAgent,
+  harness: "opencode" as const,
+  model: "openai/fixture",
+};
+const finish = (messageID: string) => ({
+  type: "step_finish",
+  part: {
+    id: "step-" + messageID,
+    messageID,
+    tokens: {
+      input: 10,
+      output: 3,
+      reasoning: 0,
+      cache: { read: 9, write: 7 },
+    },
+    cost: 0.1,
+  },
+});
+
+async function setup(packets: object[]) {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-opencode-limits-"));
+  const local = createRuntime({ stateDirectory: dataDirectory });
+  const runtime = fixtureRuntime({
+    execute: local.execute.bind(local),
+    close: local.close.bind(local),
+  });
+  const app = await createApplication({ dataDirectory, runtime });
+  const output = packets
+    .map((packet) => JSON.stringify({ sessionID: "fixture", ...packet }) + "\n")
+    .join("");
+  const run = ProcessSupervisor.prototype.run;
+  const spy = vi
+    .spyOn(ProcessSupervisor.prototype, "run")
+    .mockImplementation(function (this: ProcessSupervisor, spec) {
+      if (spec.args[0] === "--version")
+        return Promise.resolve(supportedVersion);
+      return run.call(this, {
+        ...spec,
+        executable: process.execPath,
+        args: ["-e", "process.stdout.write(" + JSON.stringify(output) + ")"],
+      });
+    });
+  onTestFinished(async () => {
+    await app.close();
+    spy.mockRestore();
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const bank = await app.execute("banks.create", {
+    name: "Limits",
+    questions: [{ id: "q", text: "Count?", expected: 42 }],
+  });
+  return {
+    app,
+    baseline: {
+      bankRevisionId: bank.id,
+      agent,
+      limits: { maxOutputBytes: 1024 },
+    },
+  };
+}
+
+it("stops spending when the output limit cuts off a later OpenCode step", async () => {
+  const { app, baseline } = await setup([
+    finish("first"),
+    { ...finish("second"), padding: "x".repeat(1024) },
+  ]);
+  const { session } = await app.execute<"research.launch">("research.launch", {
+    baseline: { ...baseline, repetitions: 2 },
+    researcher: fixtureAgent,
+    objective: "Improve",
+    maxCostUsd: 0.15,
+  });
+  await app.waitForIdle();
+  const view = await app.execute("runs.get", { runId: session.baselineRunId });
+  expect(view.attempts).toHaveLength(1);
+  expect(view.attempts[0]?.failure?.code).toBe("output_limit");
+  expect(view.attempts[0]?.failure?.classification?.usage).toBeUndefined();
+  expect(view.events.filter((event) => event.type === "usage")).toHaveLength(1);
+});

@@ -202,6 +202,8 @@ Context exhaustion or unavailable continuity stops the session without silently 
 Each provider invocation and its pending input are checkpointed before admission.
 Provider-native cumulative usage is counted once per conversation.
 OpenCode usage includes cache reads and writes in input tokens and separate reasoning tokens in output tokens.
+If the process output limit cuts off OpenCode reporting, completed steps remain visible but the invocation total is unknown.
+Research with a spending ceiling stops further admissions in this case.
 Identical step identifiers count once; conflicting duplicates or incomplete token components leave usage unknown.
 Native usage packets with duplicate JSON member names remain visible as redacted text and leave the invocation usage unknown.
 A Claude answer confirmed before a repeated submission remains valid at the native turn limit when only metering conflicts.

@@ -1409,6 +1409,9 @@ class LocalRuntime implements RuntimePort {
             );
         },
       });
+      // OpenCode reports per step. The cut stream may hide an entire later charge.
+      if (result.outputLimited && input.agent.harness === "opencode")
+        invocationUsage.markUnknown();
     } catch (error) {
       failure = error;
       // Scope cleanup and continuity checks can throw after a complete usage

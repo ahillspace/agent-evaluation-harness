@@ -30,6 +30,33 @@ async function setup(runtime = fixtureRuntime()) {
   return { app, launch };
 }
 
+it("rejects a verdict combined with exclusion without saving or selecting a review", async () => {
+  const { app, launch } = await setup();
+  const runId = await launch();
+  await app.waitForIdle();
+  const before = await app.execute("runs.get", { runId });
+  for (const verdict of [false, true]) {
+    await expect(
+      app.execute("runs.review-assessment", {
+        runId,
+        parentPassId: before.selectedAssessmentPassId!,
+        name: "Conflicting review",
+        overrides: [
+          {
+            resultId: before.results[0]!.id,
+            verdict,
+            exclude: true,
+            note: "Checked.",
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: "invalid_input" });
+  }
+  const after = await app.execute("runs.get", { runId });
+  expect(after.selectedAssessmentPassId).toBe(before.selectedAssessmentPassId);
+  expect(after.assessmentPasses).toEqual(before.assessmentPasses);
+});
+
 it("rejects blank human edits and counts changes against the immediate parent", async () => {
   const { app, launch } = await setup();
   const runId = await launch();

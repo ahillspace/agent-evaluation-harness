@@ -1329,6 +1329,11 @@ export class AssessmentPassService {
     const byResult = new Map(judgments.map((j) => [j.resultId, j]));
     let overridden = 0;
     for (const override of input.overrides) {
+      if (override.exclude && override.verdict !== null)
+        throw new AppError(
+          "invalid_input",
+          "Set verdict to null when excluding a result.",
+        );
       const judgment = byResult.get(override.resultId);
       if (!judgment)
         throw new AppError(

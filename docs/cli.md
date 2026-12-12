@@ -261,6 +261,8 @@ node dist/cli.js runs.review-assessment --file review.json
 The result is a new human assessment pass; unchanged judgments and the original score remain available.
 When `runs.assessment` returns a `reviewVersion` for a paused original, pass it as `expectedParentVersion` to check that the reviewed evidence is still current.
 On `invalid_state`, read the assessment again and confirm your edits against the updated answers.
+To exclude a result, set `"exclude": true`, use `"verdict": null` and explain the exclusion in `note`.
+Combining an exclusion with a boolean verdict rejects the entire review.
 For a failed execution with no valid answer, use `"verdict": false` and explain why it counts as incorrect in `note`.
 Multiple overrides can mark a reviewed group of unanswered questions incorrect in one derived pass.
 This records a human decision about the failure to answer, without inventing an answer or a Jev verdict.

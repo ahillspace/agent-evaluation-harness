@@ -99,7 +99,7 @@ export function ExternalAgentEditor({
   const questionBinding = (() => {
     try {
       return httpBindingsSchema
-        .parse(JSON.parse(bindings))
+        .parse(parseExactJson(bindings))
         .find((item) => item.source === "question")?.pointer;
     } catch {
       return undefined;
@@ -122,7 +122,7 @@ export function ExternalAgentEditor({
       delete template[questionField];
       template[field] = null;
       const mapped = httpBindingsSchema
-        .parse(JSON.parse(bindings))
+        .parse(parseExactJson(bindings))
         .map((item) =>
           item.pointer === questionBinding
             ? { ...item, pointer: `/${field}` }
@@ -155,9 +155,9 @@ export function ExternalAgentEditor({
               credentialReference: reference ?? "unbound",
             },
       body: parseExactJson(body),
-      bindings: JSON.parse(bindings),
+      bindings: parseExactJson(bindings),
       answerPointer: answer,
-      headers: JSON.parse(headers),
+      headers: parseExactJson(headers),
       ...(label ? { deploymentLabel: label } : {}),
     });
   };
@@ -364,6 +364,7 @@ export function ExternalAgentEditor({
               label="Public input bindings"
               value={bindings}
               onChange={setBindings}
+              parse={parseExactJson}
               shape="array"
               validate={(value) => httpBindingsSchema.parse(value)}
               guide={{
@@ -398,6 +399,7 @@ export function ExternalAgentEditor({
               label="Non-secret headers"
               value={headers}
               onChange={setHeaders}
+              parse={parseExactJson}
               guide={{
                 description:
                   "Optional headers required by your endpoint. Configure authentication in the credential fields, never here.",

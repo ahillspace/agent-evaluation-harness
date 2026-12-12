@@ -50,6 +50,8 @@ If a JSON number would lose precision when saved, the entire response fails vali
 Return exact decimal values or large identifiers as strings when the answer format allows them.
 An empty answer pointer selects the entire response.
 Advanced settings support a JSON body template, existing-slot JSON Pointer bindings, non-secret headers, and a deployment label.
+Use each field name only once per JSON object in the template, bindings, and headers.
+The editor flags duplicates and blocks preview, sample requests, and saving until you correct them.
 Quote large numeric identifiers in templates if the endpoint accepts strings.
 The editor rejects numbers that would lose precision.
 Bindings can use question text, public context, answer format, Run ID, question ID, repetition, and attempt ID.

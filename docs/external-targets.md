@@ -172,7 +172,7 @@ No implicit HTTP, rate-limit, authentication-refresh, or adapter retries occur.
 
 ### Response and answer extraction
 
-A successful response has a 2xx status other than 202 or 204, valid JSON, and a selected answer value.
+A successful response has a 2xx status other than 202, 204, or 206, valid JSON, and a selected answer value.
 The default response is `{ "answer": "Returned answer" }`.
 One JSON Pointer selects the answer; an empty pointer selects the complete JSON response.
 Preserve strings, numbers, booleans, arrays, objects, and explicit null without coercion.
@@ -398,7 +398,7 @@ Agentforce implementation is a separate future build after this plan, not an eig
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | Public input boundary | Deliberately tagged golds and private criteria cannot appear in serialized requests or previews                                               |
 | Mapping               | Nested values, escaped pointers, null, false, zero, empty strings, missing fields, overlap, and type preservation                             |
-| HTTP                  | Success, 202, 204, non-2xx, invalid JSON, truncated bodies, response limits, redirects, TLS failure, and slow body reads                      |
+| HTTP                  | Success, 202, 204, 206, non-2xx, invalid JSON, truncated bodies, response limits, redirects, TLS failure, and slow body reads                 |
 | Authentication        | Bearer and API-key fixtures; no credential disclosure in artifacts, events, previews, exports, or errors                                      |
 | Isolation             | Separate attempt identifiers, no cookies or shared conversation, independent repetitions                                                      |
 | Lifecycle             | Pause drain, queued halt, active halt, cancel, dispatch crash window, late response, uncertain Resume acknowledgment, and no implicit retry   |

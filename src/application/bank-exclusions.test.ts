@@ -184,3 +184,45 @@ it("reviews changes to the published answer format but allows equivalent derivat
     }),
   ).resolves.toMatchObject({ number: 3 });
 });
+
+it("reviews excluded tables when their effective ordering changes", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-exclusions-"));
+  const app = await createApplication({
+    dataDirectory,
+    runtime: fixtureRuntime(),
+  });
+  onTestFinished(async () => {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const expected = {
+    type: "table",
+    columns: [{ name: "n", type: "integer" }],
+    rows: [{ n: 1 }, { n: 2 }],
+    ordered: false,
+  };
+  const question = { id: "q", text: "List values", expected };
+  const masked = { ...question, id: "masked" };
+  const { bankId, name } = await app.execute<"banks.create">("banks.create", {
+    name: "Table",
+    questions: [question, masked],
+    evaluator: {
+      referenceDisposition: "needs_review",
+      referenceNote: "Order unspecified",
+      questionOverrides: { masked: { tableOrder: "unordered" } },
+    },
+  });
+  const ordered = { ...expected, ordered: true };
+  await app.execute("banks.revise", {
+    bankId,
+    name,
+    questions: [question, { ...masked, expected: ordered }],
+  });
+  await expect(
+    app.execute("banks.revise", {
+      bankId,
+      name,
+      questions: [{ ...question, expected: ordered }, masked],
+    }),
+  ).rejects.toThrow(/q - Order unspecified/);
+});

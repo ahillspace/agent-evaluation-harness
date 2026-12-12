@@ -348,6 +348,7 @@ Provider conversation continuity failure stops the session instead of opening an
 
 Open **Results**, select runs, and choose **Compare**.
 Choose each run's saved score deliberately and inspect comparison warnings for different evaluation bases.
+Open a run from the comparison to inspect the exact score shown there, even if another window has since selected a different score.
 Keep accuracy, coverage, and execution completion visible when choosing a configuration.
 
 Choose **Reuse** in Results or **Reuse configuration** in Observe to start a fresh copy of the saved settings without launching work.

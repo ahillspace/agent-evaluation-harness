@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
-import type { WorkspaceView } from "../contracts.js";
-import { Results } from "./results.js";
+import type { RunComparison, WorkspaceView } from "../contracts.js";
+import { Results, Comparison } from "./results.js";
 
 const { resource } = vi.hoisted(() => ({ resource: vi.fn() }));
 vi.mock("./api.js", () => ({ command: vi.fn(), useResource: resource }));
@@ -44,4 +44,30 @@ it("offers a retry instead of presenting stale scores after a failed list refres
   expect(html).toContain("Scores unavailable");
   expect(html).toContain("Retry");
   expect(html).not.toContain("Previous score");
+});
+
+const comparison = {
+  comparable: true,
+  warnings: [],
+  rows: [
+    {
+      runId: "first",
+      name: "Baseline",
+      status: "completed",
+      completed: 1,
+      failed: 0,
+      total: 1,
+      repetitions: 1,
+      assessmentPass: {
+        id: "rules+1",
+        name: "Rules",
+        coverage: { correct: 1, judged: 1, eligible: 1 },
+        judgedAccuracy: 1,
+      },
+    },
+  ],
+} as unknown as RunComparison;
+it("opens the exact assessment displayed in comparison even after a preference change", () => {
+  const html = renderToStaticMarkup(<Comparison value={comparison} />);
+  expect(html).toContain('href="#/observe/first?score=rules%2B1"');
 });

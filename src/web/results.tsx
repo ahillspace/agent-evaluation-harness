@@ -481,7 +481,7 @@ function SaveBlueprint({
   );
 }
 
-function Comparison({ value }: { value: RunComparison }) {
+export function Comparison({ value }: { value: RunComparison }) {
   return (
     <div className="stack">
       <div className={`notice ${value.comparable ? "" : "error"}`}>
@@ -509,7 +509,11 @@ function Comparison({ value }: { value: RunComparison }) {
             {value.rows.map((row) => (
               <tr key={row.runId}>
                 <td>
-                  <a href={`#/observe/${row.runId}`}>{row.name}</a>
+                  <a
+                    href={`#/observe/${row.runId}${row.assessmentPass ? `?score=${encodeURIComponent(row.assessmentPass.id)}` : ""}`}
+                  >
+                    {row.name}
+                  </a>
                   <small>{row.status}</small>
                 </td>
                 <td>

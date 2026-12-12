@@ -1241,7 +1241,7 @@ export class Database {
       .prepare(
         `SELECT json_remove(value,'$.judgments') AS metadata FROM records
          WHERE kind='assessmentPass' AND run_id=? AND id=? AND status!='running'
-           AND NOT (${originalPass} AND (${unmarkedJudgments}))`,
+           AND NOT (${unmarkedJudgments})`,
       )
       .get(runId, passId);
     return row

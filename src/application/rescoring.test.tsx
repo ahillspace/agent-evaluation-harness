@@ -12,6 +12,7 @@ import { Database } from "../storage/database.js";
 import { AssessmentSelector } from "../web/assessment-controls.js";
 import { BankEvaluator } from "../web/bank-evaluator.js";
 import { EvaluationService } from "./evaluations.js";
+import { measurePass } from "./assessment-passes.js";
 import { createApplication, type Application } from "./application.js";
 
 let app: Application,
@@ -453,3 +454,90 @@ it("reopens the last evaluator edit after a restart even when save times tie", a
   );
   expect(html).toContain("Previous");
 });
+
+it.each(["incorrect", "error"] as const)(
+  "limits an older published rescore to its captured %s judgment",
+  async (status) => {
+    const basis = await launch(["a", "b"]);
+    const { runId } = basis;
+    const other = await launch(["a", "b"]);
+    const score = await app.execute<"runs.rescore">("runs.rescore", basis);
+    const original = await app.execute("runs.assessment", {
+      runId,
+      passId: "scores_" + score.id,
+    });
+    const ref = { runId, passId: "scores_partial" };
+    // An earlier writer filled the second slot from the completed Run even
+    // though the saved rescore only captured the first answer.
+    const legacy = measurePass({
+      ...original,
+      id: ref.passId,
+      judgments: [
+        { ...original.judgments[0]!, status },
+        {
+          ...original.judgments[1]!,
+          status: "unjudged",
+          explanation: "Assessment pending.",
+        },
+      ],
+    });
+    await app.close();
+    const db = new Database(join(directory, "workspace.sqlite"));
+    try {
+      const first = score.assessments[0]!;
+      db.insert("scoreSet", {
+        ...score,
+        id: "partial",
+        assessments: [
+          { ...first, deterministic: { ...first.deterministic, status } },
+        ],
+      });
+      db.insert("assessmentPass", legacy);
+    } finally {
+      db.close();
+    }
+    app = await open();
+    await app.execute("runs.select-assessment", ref);
+    const expected = {
+      coverage: { answered: 1 },
+      retryableJudgments: status === "error" ? 1 : 0,
+    };
+    const listed = await app.execute("runs.list", {});
+    expect(
+      listed.runs
+        .find((r) => r.id === runId)
+        ?.assessmentPasses?.find((p) => p.id === ref.passId),
+    ).toMatchObject(expected);
+    const comparison = await app.execute("runs.compare", {
+      runIds: [runId, other.runId],
+    });
+    expect(comparison.rows[0]?.assessmentPass).toMatchObject(expected);
+    for (const pass of [
+      (await app.execute("runs.observe", { runId })).assessmentPasses!.find(
+        (p) => p.id === ref.passId,
+      )!,
+      await app.execute("runs.assessment", ref),
+      await app.execute("runs.export-assessment", ref),
+    ]) {
+      expect(pass).toMatchObject(expected);
+      expect(pass.judgments[1]).not.toHaveProperty("attemptId");
+      expect(pass.judgments[1]).not.toHaveProperty("evidenceHash");
+    }
+    if (status === "error") {
+      const retry = await app.execute<"runs.retry-assessment">(
+        "runs.retry-assessment",
+        ref,
+      );
+      expect(retry.coverage).toMatchObject({ answered: 1, judged: 1 });
+    } else
+      await expect(
+        app.execute("runs.retry-assessment", ref),
+      ).rejects.toMatchObject({ code: "invalid_state" });
+    const fresh = await app.execute("runs.assess", {
+      runId,
+      name: "Later",
+      source: "deterministic",
+    });
+    expect(fresh.coverage.answered).toBe(2);
+  },
+);

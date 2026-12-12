@@ -267,6 +267,7 @@ Saved scoring checks that the selected comparison rules work with the chosen ref
 For managed answers, deterministic scoring also checks that the frozen submission format can express the required result.
 A failed-question retry checks only its selected slots, even though its manifest preserves the full original question set.
 A published score covers the answers available when rescoring began.
+Retrying an older score also uses only the answers it captured, even if the original display counted later answers as pending.
 Later answers require a new score.
 Rescoring creates another score set with reference provenance and leaves target evidence and original assessments unchanged.
 An original LLM judge remains labeled as original when displayed beside a later deterministic rescore.

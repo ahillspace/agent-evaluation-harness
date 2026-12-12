@@ -117,6 +117,12 @@ export function summarizePass(
   } = basis;
   return { ...summary, ...passRates(pass.coverage), basis: referenceBasis };
 }
+const omittedAnswer = "No sealed answer was included in this score.";
+
+function scoreSnapshot(scores: { assessments: Assessment[] }) {
+  return new Map(scores.assessments.map((a) => [a.resultId, a]));
+}
+
 function deterministicJudgment(
   judgment: PassJudgment,
   verdict: Assessment["deterministic"],
@@ -228,6 +234,34 @@ export class AssessmentPassService {
     private readonly runtime: RuntimePort,
     private readonly directory: string,
   ) {}
+  private reconcileScore(pass: AssessmentPass, read?: RunView): AssessmentPass {
+    // Older published passes could take a pending or excluded slot's answer
+    // from the Run after rescoring. Only the saved score can establish membership.
+    if (
+      !pass.id.startsWith(scorePassPrefix) ||
+      !pass.judgments.some(
+        (j) =>
+          j.attemptId &&
+          (j.status === "excluded" || (j.status === "unjudged" && !j.reason)),
+      )
+    )
+      return pass;
+    const scoreId = pass.id.slice(scorePassPrefix.length);
+    const snapshot = scoreSnapshot(
+      read?.scoreSets.find((score) => score.id === scoreId) ??
+        this.db.require("scoreSet", scoreId),
+    );
+    const judgments = pass.judgments.map((j): PassJudgment => {
+      if (!j.attemptId || snapshot.get(j.resultId)?.attemptId === j.attemptId)
+        return j;
+      return {
+        resultId: j.resultId,
+        status: j.status === "excluded" ? "excluded" : "unjudged",
+        explanation: j.status === "excluded" ? j.explanation : omittedAnswer,
+      };
+    });
+    return measurePass({ ...pass, judgments });
+  }
   private withLegacyReasons(
     pass: AssessmentPass,
     observedRun?: RunRecord,
@@ -303,7 +337,7 @@ export class AssessmentPassService {
   private progress(
     pass: AssessmentPass,
     details: boolean,
-    run?: RunRecord,
+    read?: RunView,
   ): AssessmentPass {
     // A v6 read could freeze a failed run's originals before startup restored
     // its grades. Reconcile the missing slots without rewriting that pass.
@@ -341,7 +375,7 @@ export class AssessmentPassService {
         );
         return measurePass({ ...pass, judgments });
       }
-      return this.withLegacyReasons(pass, run);
+      return this.withLegacyReasons(this.reconcileScore(pass, read), read?.run);
     }
     return measurePass({
       ...pass,
@@ -472,7 +506,7 @@ export class AssessmentPassService {
         explanation: attemptId
           ? "Assessment pending."
           : snapshot
-            ? "No sealed answer was included in this score."
+            ? omittedAnswer
             : `Execution ${result.status}; no sealed answer.`,
       };
       if (excluded.has(resultId)) {
@@ -558,7 +592,7 @@ export class AssessmentPassService {
     const saved = this.db
       .assessmentPassObservations(run.id)
       .filter((pass) => this.visible(run, pass.id))
-      .map((pass) => this.progress(pass, false, run));
+      .map((pass) => this.progress(pass, false, read));
     return this.orderedPasses(read, saved, (pass) => pass).map((pass) => ({
       ...pass,
       ...passRates(pass.coverage),
@@ -677,7 +711,7 @@ export class AssessmentPassService {
     }
     for (const scoreId of rescored) {
       const scores = this.db.require("scoreSet", scoreId);
-      const snapshot = new Map(scores.assessments.map((a) => [a.resultId, a]));
+      const snapshot = scoreSnapshot(scores);
       const pass = this.skeleton(
         run,
         "deterministic",

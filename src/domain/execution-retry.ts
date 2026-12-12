@@ -2,6 +2,22 @@ import {
   executionFailureSchema,
   type ExecutionFailure,
 } from "../contracts/execution-failure.js";
+
+const failureCategories = new Map<string, ExecutionFailure["category"]>([
+  ["timeout", "timeout"],
+  ["tool_failure", "tool"],
+  ["tool_rejected", "tool"],
+  ["configuration_error", "configuration"],
+  ["answer_missing", "missing-answer"],
+  ["submission_rejected", "submission"],
+  ["authentication_failed", "authentication"],
+  ["credentials_unavailable", "authentication"],
+  ["target_failure", "harness"],
+  ["cleanup_failed", "harness"],
+  ["infrastructure_failure", "harness"],
+  ["output_limit", "harness"],
+]);
+
 export function classifyExecutionFailure(error: unknown): ExecutionFailure {
   const object =
     error !== null && typeof error === "object"
@@ -10,35 +26,13 @@ export function classifyExecutionFailure(error: unknown): ExecutionFailure {
   const declared = executionFailureSchema.safeParse(object.executionFailure);
   if (declared.success) return declared.data;
   const code = String(object.code ?? "unknown");
-  if (code === "credentials_unavailable")
-    return {
-      category: "authentication",
-      transient: false,
-      retrySafety: "not-started",
-    };
-  const category =
-    code === "timeout"
-      ? "timeout"
-      : ["tool_failure", "tool_rejected"].includes(code)
-        ? "tool"
-        : code === "configuration_error"
-          ? "configuration"
-          : code === "answer_missing"
-            ? "missing-answer"
-            : code === "submission_rejected"
-              ? "submission"
-              : code === "authentication_failed"
-                ? "authentication"
-                : [
-                      "target_failure",
-                      "cleanup_failed",
-                      "infrastructure_failure",
-                      "output_limit",
-                    ].includes(code)
-                  ? "harness"
-                  : "unknown";
-  return { category, transient: false, retrySafety: "unknown" };
+  return {
+    category: failureCategories.get(code) ?? "unknown",
+    transient: false,
+    retrySafety: code === "credentials_unavailable" ? "not-started" : "unknown",
+  };
 }
+
 export function automaticRetryDelay(
   failure: ExecutionFailure,
   attemptNumber: number,

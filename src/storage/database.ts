@@ -267,33 +267,38 @@ function readGrade<T extends Grade>(grade: T & { encodedEvidence?: true }): T {
 }
 // A transcript may fit the runtime output limit but exceed SQLite's JSON depth.
 // Keep the tag on the engine record, outside arbitrary provider data.
-function mapAttemptTranscript(
-  attempt: AttemptRecord & { encodedTranscript?: string },
-  reading: boolean,
-): AttemptRecord {
-  const transport = attempt.failure?.transport;
+function mapTranscript<
+  T extends AttemptRecord | ResearchRecord["turns"][number],
+>(item: T & { encodedTranscript?: string }, reading: boolean): T {
+  const failure = "failure" in item ? item.failure : undefined;
+  const transport = failure?.transport;
+  // Session, turns array, turn and output wrap a researcher transcript.
+  // An attempt wraps its output directly or under failure.transport.
+  const depth = "input" in item ? 4 : item.output ? 2 : 3;
   const evidence =
     transport && typeof transport === "object" && !Array.isArray(transport)
       ? transport
       : undefined;
-  const transcript = attempt.output
-    ? attempt.output.transcript
+  const transcript = item.output
+    ? item.output.transcript
     : evidence?.transcript;
   if (
     reading
-      ? attempt.encodedTranscript === undefined
-      : fitsJsonDepth(transcript, sqliteJsonDepth - (attempt.output ? 2 : 3))
+      ? item.encodedTranscript === undefined
+      : fitsJsonDepth(transcript, sqliteJsonDepth - depth)
   )
-    return attempt;
-  const { encodedTranscript, ...record } = attempt;
+    return item;
+  const { encodedTranscript } = item;
+  const record = { ...item };
+  delete record.encodedTranscript;
   const value: Json =
     encodedTranscript === undefined
       ? null
       : (JSON.parse(encodedTranscript) as Json);
-  if (attempt.output) record.output = { ...attempt.output, transcript: value };
-  else if (attempt.failure && evidence)
+  if (item.output) record.output = { ...item.output, transcript: value };
+  else if ("failure" in record && failure && evidence)
     record.failure = {
-      ...attempt.failure,
+      ...failure,
       transport: { ...evidence, transcript: value },
     };
   return reading
@@ -307,10 +312,17 @@ function mapRecordEvidence<K extends RecordKind>(
   mode: "read" | "store",
 ): RecordMap[K] {
   if (kind === "attempt")
-    return mapAttemptTranscript(
+    return mapTranscript(
       record as AttemptRecord,
       mode === "read",
     ) as RecordMap[K];
+  if (kind === "research")
+    return {
+      ...record,
+      turns: (record as ResearchRecord).turns.map((turn) =>
+        mapTranscript(turn, mode === "read"),
+      ),
+    };
   const transform = mode === "read" ? readGrade : storeGrade;
   if (kind === "jevAssessment")
     return transform(record as JevAssessmentRecord) as RecordMap[K];

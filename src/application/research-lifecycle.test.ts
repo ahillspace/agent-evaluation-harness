@@ -651,3 +651,31 @@ it("keeps the historical baseline judge when a paused proposal resumes after upg
   );
   expect((await f.run(baselineRunId)).run.manifest).toEqual(baseline);
 });
+
+it("recovers a received decision and its usage with an over-depth transcript", async () => {
+  const nested = "[".repeat(997) + "42" + "]".repeat(997);
+  const usage = { inputTokens: 321, outputTokens: 12 };
+  const f = await fixture({
+    researcher: async () => ({
+      ...stop,
+      usage,
+      transcript: JSON.parse(nested),
+    }),
+  });
+  const { id, baselineRunId } = await f.launch();
+  expect((await f.settled(id)).status).toBe("completed");
+  await f.restart();
+  const summary = await f.settled(id);
+  expect(summary.turns).toHaveLength(1);
+  expect(summary.turns[0]?.outcome?.control).toBe("stop");
+  expect(summary.turns[0]?.output).not.toHaveProperty("transcript");
+  const turn = await f.app.execute("research.turn", {
+    sessionId: id,
+    index: 0,
+  });
+  expect(JSON.stringify(turn.output.transcript)).toBe(nested);
+  expect((await f.run(baselineRunId)).performance?.researcher).toMatchObject({
+    ...usage,
+    turns: 1,
+  });
+});

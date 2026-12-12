@@ -96,6 +96,7 @@ export interface ExternalTargetInput {
   credential?: string;
 }
 export interface ExternalTargetCatalogPort {
+  readonly cleanupWarning?: string;
   setSnapshotReaders(
     read: (reference: string) => Iterable<ExternalTargetConfig>,
     samplePublished: (attemptId: string) => Promise<boolean>,

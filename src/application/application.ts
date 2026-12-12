@@ -209,7 +209,13 @@ export async function createApplication(options: {
       blueprints: db.list("blueprint"),
       researchSessions: db.researchSessions(),
       connections: await runtime.listConnections(),
-      connectionCleanupWarning: runtime.connectionCleanupWarning,
+      connectionCleanupWarning:
+        [
+          runtime.connectionCleanupWarning,
+          runtime.externalTargets.cleanupWarning,
+        ]
+          .filter(Boolean)
+          .join(" ") || undefined,
     };
   }
   function execute<K extends CommandName>(

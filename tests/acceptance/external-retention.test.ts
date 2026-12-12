@@ -181,7 +181,7 @@ it("protects a replacement credential from stale edits and deletes", async () =>
 it.each(["save", "delete"])(
   "reports a committed %s while retiring the prior credential on recovery",
   async (operation) => {
-    const { app, saved, values, secrets, catalog } = await workspace();
+    const { app, saved, values, secrets, open } = await workspace();
     const remove = secrets.delete;
     secrets.delete = async () => {
       throw new Error("Mock store unavailable");
@@ -202,8 +202,20 @@ it.each(["save", "delete"])(
       "target" in result ? [result.target] : [],
     );
     expect(values.size).toBe(listed.length + 1);
+    await app.close();
+    const restarted = await open();
+    const workspaceView = await restarted.app.execute("workspace.get", {});
+    expect(workspaceView.banks).toHaveLength(1);
+    expect(workspaceView.connectionCleanupWarning).toMatch(/external agent/i);
+    expect(await restarted.app.execute("targets.list", {})).toEqual(listed);
+    expect(values.size).toBe(listed.length + 1);
+    await restarted.app.close();
     secrets.delete = remove;
-    await catalog.recover();
+    const recovered = await open();
+    expect(
+      (await recovered.app.execute("workspace.get", {}))
+        .connectionCleanupWarning,
+    ).toBeUndefined();
     expect(values.size).toBe(listed.length);
   },
 );

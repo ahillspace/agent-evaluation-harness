@@ -103,6 +103,8 @@ Use the `revision` from `targets.list` or `targets.save` as `expectedRevision` o
 The editor does this automatically.
 A returned `cleanupWarning` means the catalog change succeeded and removal of an old credential is pending.
 The harness retries cleanup on restart.
+If the credential store is still unavailable, the workspace opens with a warning in Settings under Connections.
+Restore access and restart to finish cleanup before editing the endpoint catalog.
 Frozen Runs and sample snapshots retain their original version for execution, Resume, and resource recovery.
 Removing a saved endpoint removes its catalog entry; credentials retained by historical snapshots remain workspace-owned.
 There is no automatic purge of retained credential versions.

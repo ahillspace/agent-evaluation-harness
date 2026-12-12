@@ -40,6 +40,7 @@ import type { TargetCredentialBinding } from "./contracts.js";
 export type { TargetCredentialBinding } from "./contracts.js";
 
 class CredentialUnavailable extends Error {}
+class CredentialCleanupPending extends Error {}
 
 function assertPublicTarget(
   target: ExternalTargetConfig,
@@ -72,6 +73,7 @@ function requireRevision(
 }
 
 export class ExternalTargetCatalog {
+  cleanupWarning?: string;
   private readonly filename: string;
   private mutation: Promise<unknown> = Promise.resolve();
   private samplePublished?: (attemptId: string) => Promise<boolean>;
@@ -172,15 +174,23 @@ export class ExternalTargetCatalog {
       if (
         !referenced &&
         !file.retainedReferences.includes(reference) &&
-        !this.usedByRun(reference) &&
-        (await this.secrets.owns(reference))
-      )
-        await this.secrets.delete(reference);
+        !this.usedByRun(reference)
+      ) {
+        try {
+          if (await this.secrets.owns(reference))
+            await this.secrets.delete(reference);
+        } catch {
+          this.cleanupWarning =
+            "External agent credential cleanup is pending. Restore credential store access and restart to retry.";
+          throw new CredentialCleanupPending(this.cleanupWarning);
+        }
+      }
       file.pendingDeletes = file.pendingDeletes.filter(
         (item) => item !== reference,
       );
       await writePrivateJson(this.filename, file);
     }
+    this.cleanupWarning = undefined;
   }
   private async commit(file: CatalogFile): Promise<CredentialCleanup> {
     await writePrivateJson(this.filename, file);
@@ -195,7 +205,13 @@ export class ExternalTargetCatalog {
     }
   }
   recover(): Promise<void> {
-    return this.serialize(async () => this.cleanup(await this.read()));
+    return this.serialize(async () => {
+      try {
+        await this.cleanup(await this.read());
+      } catch (error) {
+        if (!(error instanceof CredentialCleanupPending)) throw error;
+      }
+    });
   }
   /** Published snapshots own their credential versions for the workspace lifetime. */
   retain(

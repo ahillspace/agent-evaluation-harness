@@ -327,6 +327,7 @@ Existing saved passes derive display rates from frozen counts without rewriting 
 Research selection separately uses `eligibleOutcome`, correct answers divided by frozen eligible slots, and requires coverage that matches or exceeds the baseline.
 Answered, judged, unjudged, failed, and excluded coverage remain visible independently.
 Comparisons require equivalent selected sources, settings, reference answers, and eligible slots.
+For LLM assessments and their reviews, the comparison uses frozen question guidance and eligible slots, ignoring unused deterministic settings from the selected evaluator.
 An empty eligible basis is not comparable.
 A deterministic score still requires a verdict for each eligible slot after human review.
 A note alone leaves a missing verdict unresolved.

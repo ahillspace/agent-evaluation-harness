@@ -457,3 +457,36 @@ it("compares equivalent inferred and explicit answer requirements without maskin
   await note(await score(ids[1]!, "unspecified"));
   expect((await compare(ids)).comparable).toBe(false);
 });
+
+it("compares LLM scores and their reviews when only unused deterministic tolerance differs", async () => {
+  const { app, bank, launch, compare, note } = await setup({
+    judge: async () => ({ verdict: true }),
+  });
+  const ids = [await launch(), await launch()];
+  await app.waitForIdle();
+  const draft = await app.execute<"evaluators.draft">("evaluators.draft", {
+    bankId: bank.bankId,
+    name: "Tolerance",
+    settings: { absoluteTolerance: 1 },
+  });
+  const evaluator = await app.execute("evaluators.publish", {
+    draftId: draft.id,
+    activate: false,
+  });
+  const score = (runId: string, evaluatorRevisionId?: string) =>
+    app.execute<"runs.assess">("runs.assess", {
+      runId,
+      source: "llm",
+      name: "LLM",
+      evaluatorRevisionId,
+      judge: { agent },
+    });
+  const left = await score(ids[0]!);
+  const right = await score(ids[1]!, evaluator.id);
+  expect(left.judgments[0]?.request).toBeDefined();
+  expect(left.judgments[0]?.request).toEqual(right.judgments[0]?.request);
+  expect((await compare(ids)).comparable).toBe(true);
+  await note(left);
+  await note(right);
+  expect((await compare(ids)).comparable).toBe(true);
+});

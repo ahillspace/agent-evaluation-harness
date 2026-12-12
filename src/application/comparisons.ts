@@ -131,7 +131,8 @@ export function compareRuns(
       digest({
         source: pass.source,
         settings: {
-          evaluator: evaluator?.settings,
+          // LLM requests use the frozen question. The evaluator only selects eligible slots.
+          evaluator: judge ? undefined : evaluator?.settings,
           judge: judge && {
             ...judge,
             evidenceRequirement: judgeEvidenceRequirement(judge),

@@ -64,6 +64,7 @@ import {
   normalizeEvent,
   record,
   redact,
+  redactJsonStrings,
   reserveNativeTools,
   settingsSchema,
 } from "./harness.js";
@@ -1190,7 +1191,20 @@ class LocalRuntime implements RuntimePort {
             transcriptComplete = false;
             return;
           }
-          transcript.push(raw as Json);
+          const event = normalizeEvent(input.agent.harness, raw);
+          const ambiguousMessage =
+            "Provider usage unavailable due to duplicate JSON members.";
+          const ambiguousUsage =
+            (event?.type === "usage" ||
+              (input.agent.harness === "claude" && raw.type === "result")) &&
+            hasDuplicateJsonMembers(line)
+              ? redact(redactJsonStrings(line, secrets), secrets)
+              : undefined;
+          transcript.push(ambiguousUsage ?? (raw as Json));
+          if (event?.type === "usage" && ambiguousUsage !== undefined) {
+            event.message = ambiguousMessage;
+            event.data = ambiguousUsage;
+          }
           const id =
             typeof raw.thread_id === "string"
               ? raw.thread_id
@@ -1216,7 +1230,6 @@ class LocalRuntime implements RuntimePort {
               "continuity_failed",
               "The provider changed conversations during a turn.",
             );
-          const event = normalizeEvent(input.agent.harness, raw);
           const admitted = reserveNativeTools(
             input.agent.harness,
             event,
@@ -1228,14 +1241,17 @@ class LocalRuntime implements RuntimePort {
             event?.type === "error" &&
             (record(raw.usage) || typeof raw.total_cost_usd === "number")
           ) {
-            const usage = {
+            const usage = ambiguousUsage ?? {
               ...(record(raw.usage) ? raw.usage : {}),
               cost: raw.total_cost_usd ?? null,
             };
             invocationUsage.add(usage);
             input.onEvent?.({
               type: "usage",
-              message: "Provider usage before failure.",
+              message:
+                ambiguousUsage === undefined
+                  ? "Provider usage before failure."
+                  : ambiguousMessage,
               data: usage as Json,
             });
           }

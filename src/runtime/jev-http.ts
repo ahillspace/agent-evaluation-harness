@@ -11,7 +11,7 @@ import type {
   UsageReport,
 } from "../contracts.js";
 import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
-import { redact } from "./harness.js";
+import { redact, redactJsonStrings } from "./harness.js";
 import { withInvocationDeadline } from "./deadline.js";
 
 export const TYPESAFE_ENDPOINT = "https://api.typesafe.ai/v1";
@@ -50,14 +50,6 @@ function redactDecoded(value: Json, secrets: string[]): Json {
       ]),
     );
   return value;
-}
-// Keep conflicting members visible, including escaped names, without leaking decoded secrets.
-function redactJsonStrings(text: string, secrets: string[]) {
-  return text.replace(/"(?:[^"\\]|\\.)*"/gu, (token) => {
-    const decoded = JSON.parse(token) as string;
-    const safe = redact(decoded, secrets);
-    return safe === decoded ? token : JSON.stringify(safe);
-  });
 }
 function decodeResponse(
   text: string,

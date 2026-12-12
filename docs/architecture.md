@@ -202,6 +202,7 @@ Each provider invocation and its pending input are checkpointed before admission
 Provider-native cumulative usage is counted once per conversation.
 OpenCode usage includes cache reads and writes in input tokens and separate reasoning tokens in output tokens.
 Identical step identifiers count once; conflicting duplicates or incomplete token components leave usage unknown.
+Native usage packets with duplicate JSON member names remain visible as redacted text and leave the invocation usage unknown.
 Missing cost stays unknown, and inclusive Codex counts do not receive additional cache or reasoning counts.
 Target and independent judge usage contribute separately to research spending checks.
 An interrupted invocation with unavailable usage stops further admissions under a configured spending ceiling.

@@ -31,7 +31,7 @@ async function execute(
     | "rejection"
     | "format"
     | "split"
-    | { events: unknown[]; answer?: number },
+    | { events: unknown[]; answer?: number; exitCode?: number },
 ) {
   const directory = await mkdtemp(join(tmpdir(), "aeh-claude-runtime-"));
   const runtime = createRuntime({ stateDirectory: directory });
@@ -40,7 +40,10 @@ async function execute(
     .mockImplementation(async (spec) => {
       if (spec.args[0] === "--version") return supportedVersion;
       const send = (event: unknown) =>
-        spec.onLine?.(JSON.stringify(event), () => {});
+        spec.onLine?.(
+          typeof event === "string" ? event : JSON.stringify(event),
+          () => {},
+        );
       let exitCode = 0;
       if (typeof mode === "object") {
         if (mode.answer !== undefined)
@@ -49,7 +52,7 @@ async function execute(
             JSON.stringify({ answer: mode.answer }),
           );
         for (const event of mode.events) send(event);
-        exitCode = 1;
+        exitCode = mode.exitCode ?? 1;
       } else if (mode === "answer" || mode === "extra") {
         await writeFile(
           join(spec.cwd, "answer.json"),
@@ -237,3 +240,28 @@ it("reassembles a split verdict from only the last Claude assistant message", as
     usage: { inputTokens: 10, outputTokens: 15 },
   });
 });
+
+it.each([false, true])(
+  "withholds ambiguous Claude usage on a result with is_error=%s",
+  async (failed) => {
+    const packet = JSON.stringify(result(failed)).replace(
+      '"input_tokens":10',
+      '"input_tokens":500,"input_\\u0074okens":10',
+    );
+    const call = execute({
+      events: [packet],
+      answer: 42,
+      exitCode: failed ? 1 : 0,
+    });
+    if (failed) {
+      await expect(call).rejects.not.toHaveProperty("executionFailure.usage");
+      await expect(call).rejects.toMatchObject({
+        evidence: { transcript: [packet] },
+      });
+    } else {
+      const output = await call;
+      expect(output.usage).toBeUndefined();
+      expect(output).toMatchObject({ answer: 42, transcript: [packet] });
+    }
+  },
+);

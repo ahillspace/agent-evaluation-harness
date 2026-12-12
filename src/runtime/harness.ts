@@ -518,3 +518,11 @@ export function normalizeEvent(
     };
   return undefined;
 }
+// Keep conflicting members visible, including escaped names, without leaking decoded secrets.
+export function redactJsonStrings(text: string, secrets: string[]) {
+  return text.replace(/"(?:[^"\\]|\\.)*"/gu, (token) => {
+    const decoded = JSON.parse(token) as string;
+    const safe = redact(decoded, secrets);
+    return safe === decoded ? token : JSON.stringify(safe);
+  });
+}

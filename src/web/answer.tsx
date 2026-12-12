@@ -112,6 +112,10 @@ export function Answer({
         <div className="typed-answer">
           <span className="tag">{title(value.type)}</span>
           {typeof value.reason === "string" && <p>{value.reason}</p>}
+          {typeof value.explanation === "string" &&
+            value.explanation !== value.reason && (
+              <p className="answer-value">{value.explanation}</p>
+            )}
         </div>
       );
     if (

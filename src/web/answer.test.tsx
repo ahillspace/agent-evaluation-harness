@@ -151,3 +151,19 @@ it("keeps ordinary JSON readable and avoids indentation expansion for deep or la
     expect(JSON.parse(displayed)).toEqual(expected);
   }
 });
+
+it.each(["empty_table", "null_scalar", "unanswerable", "clarification"])(
+  "shows authored explanations for %s alongside a reason when supplied",
+  (type) => {
+    const explanation = "No rows met the filter.";
+    for (const reason of [undefined, "Outside date range", explanation]) {
+      const value = { type, explanation, ...(reason ? { reason } : {}) };
+      const html = renderToStaticMarkup(<Answer value={value} reference />);
+      expect(html.split(explanation)).toHaveLength(2);
+      if (reason) expect(html).toContain(reason);
+      expect(renderToStaticMarkup(<Answer value={value} />)).toContain(
+        'class="json-view"',
+      );
+    }
+  },
+);

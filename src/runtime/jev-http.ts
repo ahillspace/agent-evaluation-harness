@@ -143,9 +143,32 @@ function tokenLimitResponse(status: number, response: Json): boolean {
   );
 }
 
+// Metering fields and echoed request values do not explain a rejection.
+function capacityDiagnostic(value: Json | undefined): boolean {
+  if (typeof value === "string") {
+    const message = value.replace(/[_-]/g, " ");
+    return /too (?:long|large|many tokens)|(?:context|tokens?|capacity|length).{0,60}exceed|exceed.{0,60}(?:context|tokens?|capacity|length)/i.test(
+      message,
+    );
+  }
+  if (Array.isArray(value)) return value.some(capacityDiagnostic);
+  return (
+    !!value &&
+    typeof value === "object" &&
+    [
+      value.error,
+      value.detail,
+      value.message,
+      value.msg,
+      value.code,
+      value.error_type,
+      value.type,
+    ].some(capacityDiagnostic)
+  );
+}
 function rejection(
   status: number,
-  text: string,
+  response: Json,
   tokenLimit: boolean,
   overload: boolean,
 ) {
@@ -155,13 +178,15 @@ function rejection(
       `TypeSafe did not judge this answer because the complete request exceeded its token limit (HTTP ${status}). The full request and response remain available; evidence was not truncated.`,
     );
   const message = `TypeSafe rejected the request (HTTP ${status}).`;
-  if (status === 422)
+  if (status === 422) {
+    const capacity = capacityDiagnostic(response);
     return new JevFailure(
-      /context|token|length|capacity|too (?:long|large)/i.test(text)
-        ? "capacity_exceeded"
-        : "invalid_request",
-      `${message} Check the preserved response for context capacity or request validation details; evidence was not truncated.`,
+      capacity ? "capacity_exceeded" : "invalid_request",
+      capacity
+        ? `${message} The request exceeded provider capacity. The full evidence was preserved.`
+        : `${message} Check the preserved response for request validation details.`,
     );
+  }
   if (status === 401 || status === 403)
     return new JevFailure("authentication_failed", message);
   return new JevFailure(
@@ -289,7 +314,8 @@ export async function jevHttp(input: {
             contextWindow = nextWindow;
             continue;
           }
-          if (!response.ok) throw rejection(status, text, tokenLimit, overload);
+          if (!response.ok)
+            throw rejection(status, lastResponse, tokenLimit, overload);
           if (decoded.kind === "invalid")
             throw new JevFailure(
               "invalid_provider_response",

@@ -76,6 +76,8 @@ Expand **Other Jev assessments for this attempt** to inspect previews and saved 
 Historical insufficient-evidence classifications remain unjudged; new requests offer only the two answer grades.
 The reference is the answer key for this comparison; reviewing or correcting that key is a separate bank-authoring action.
 Historical evidence-support and reference-quality warnings remain visible with their saved classifications.
+For HTTP 422 responses, capacity errors require a size or token limit diagnostic.
+Usage fields alone do not change a request validation error into a capacity error.
 Provider and capacity errors remain distinct from incorrect answers.
 
 ## Judge saved answers

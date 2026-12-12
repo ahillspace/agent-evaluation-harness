@@ -327,3 +327,30 @@ it("redacts both occurrences of credentials in ambiguous responses", async () =>
     response: '{"echo":"[REDACTED]","echo":"[REDACTED]"}',
   });
 });
+
+it.each([
+  [{ detail: "Missing model field" }, "invalid_request"],
+  [{ error: { message: "Unknown classifier" } }, "invalid_request"],
+  [{ detail: "Missing context field" }, "invalid_request"],
+  [{ detail: "Input exceeds the context window" }, "capacity_exceeded"],
+  [{ error: { message: "Too many tokens" } }, "capacity_exceeded"],
+] as const)(
+  "classifies 422 diagnostics independently of metering (%j)",
+  async (diagnostic, code) => {
+    const body = {
+      ...diagnostic,
+      usage: { input_tokens: 123, output_tokens: 4 },
+    };
+    const server = await fixture((response) =>
+      response.writeHead(422).end(JSON.stringify(body)),
+    );
+    await expect(
+      invoke(server.endpoint, { retryWithLongContext: true }),
+    ).rejects.toMatchObject({
+      code,
+      response: body,
+      usage: { inputTokens: 123, outputTokens: 4 },
+    });
+    expect(server.requests).toHaveLength(1);
+  },
+);

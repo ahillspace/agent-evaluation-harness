@@ -86,7 +86,10 @@ export function EvaluationSettings({
             min={draft.targetKind === "external" ? 1 : 0.1}
             max={draft.targetKind === "external" ? 600 : 3600}
             step="0.001"
-            value={draft.timeoutSeconds}
+            value={
+              draft.timeoutSeconds ??
+              (draft.targetKind === "external" ? 120 : 300)
+            }
             onChange={(event) =>
               set("timeoutSeconds", Number(event.target.value))
             }

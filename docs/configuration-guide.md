@@ -144,6 +144,8 @@ A successful launch clears the draft and its matching retry key.
 **Reset** discards the draft and all pending Setup retry keys for this tab and workspace.
 Unavailable saved dependencies stay visible so you can replace them deliberately.
 
+Changing the agent type preserves a timeout you set or copied.
+For an external agent, choose a timeout between 1 and 600 seconds.
 For external agents, configure request and response mapping in **Settings**.
 Request preview does not call the endpoint; an explicit sample request does.
 See [external HTTP agents](http-targets.md) for configuration and evidence limits.

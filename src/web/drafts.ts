@@ -52,7 +52,7 @@ export interface SetupDraft {
   originalConnections: AgentConfig["connections"];
   reviewedSettings: Record<string, ConnectionRecord["settings"]>;
   repetitions: number;
-  timeoutSeconds: number;
+  timeoutSeconds?: number;
   concurrency: number;
   maxOutputBytes: number;
   originalJudge?: JudgeConfig;
@@ -110,7 +110,6 @@ export function initialSetup(): SetupDraft {
     reviewedSettings: {},
     includeOtherTableau: true,
     repetitions: 1,
-    timeoutSeconds: 300,
     concurrency: 1,
     maxOutputBytes: 2_000_000,
     judge: false,
@@ -433,7 +432,10 @@ export function createLaunch(
             },
           },
     limits: {
-      timeoutMs: Math.round(draft.timeoutSeconds * 1000),
+      timeoutMs:
+        draft.timeoutSeconds === undefined
+          ? undefined
+          : Math.round(draft.timeoutSeconds * 1000),
       concurrency: draft.concurrency,
       maxOutputBytes: draft.maxOutputBytes,
     },

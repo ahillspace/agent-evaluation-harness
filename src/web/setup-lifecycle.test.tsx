@@ -230,3 +230,35 @@ it("requires a choice after an interrupted external save and preserves the previ
     ),
   ).toBe(key);
 });
+
+it("uses agent defaults only until a timeout is chosen and preserves a pending retry across switches", async () => {
+  session();
+  const external = {
+    ...draft,
+    targetKind: "external" as const,
+    externalTarget: {
+      kind: "external" as const,
+      adapterId: "http",
+      adapterVersion: 1,
+      name: "Alpha",
+      configuration: { endpoint: "https://example.invalid/a" },
+    },
+  };
+  expect(createLaunch(draft).limits.timeoutMs).toBe(300000);
+  expect(createLaunch(external).limits.timeoutMs).toBe(120000);
+  const original = { ...draft, timeoutSeconds: 5 };
+  const key = reserveLaunchKey(
+    "w",
+    await launchDigest(createLaunch(original), ""),
+  );
+  const switched = decodeSetupDraft(
+    encodeSetupDraft(
+      { ...external, timeoutSeconds: original.timeoutSeconds },
+      "evaluation",
+      "",
+    ),
+  )!.draft;
+  expect(createLaunch(switched).limits.timeoutMs).toBe(5000);
+  const restored = createLaunch({ ...switched, targetKind: "managed" });
+  expect(reserveLaunchKey("w", await launchDigest(restored, ""))).toBe(key);
+});

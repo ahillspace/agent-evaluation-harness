@@ -573,8 +573,6 @@ export function Setup({
                           targetKind: event.target.value as
                             "managed" | "external",
                           research: false,
-                          timeoutSeconds:
-                            event.target.value === "external" ? 120 : 300,
                         }))
                       }
                     >

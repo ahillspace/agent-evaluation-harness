@@ -3,6 +3,7 @@ import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import { once } from "node:events";
 import {
   invalidMcpOutput,
+  duplicateMcpOutput,
   oversizedMcpOutput,
   mcpLines,
 } from "./mcp-output.js";
@@ -208,6 +209,8 @@ if (mode === "connection") {
         "result" in parsed.data &&
         Array.isArray(parsed.data.result.tools)
       ) {
+        // Filtering rewrites the page, so reject ambiguous fields before they are lost.
+        if (hasDuplicateJsonMembers(line)) throw new Error(duplicateMcpOutput);
         try {
           return filterCatalog(line, selected);
         } catch {
@@ -283,7 +286,9 @@ if (mode === "connection") {
     if (!inputFailed) {
       const message =
         error instanceof Error &&
-        [invalidMcpOutput, oversizedMcpOutput].includes(error.message)
+        [invalidMcpOutput, duplicateMcpOutput, oversizedMcpOutput].includes(
+          error.message,
+        )
           ? error.message
           : "The MCP output stream failed.";
       process.stderr.write(message + "\n");

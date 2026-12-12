@@ -68,6 +68,7 @@ The bridge also checks provider responses for valid UTF-8 and applies the same f
 For each supervised MCP session, Bedrock counts earlier replies and the current incomplete frame against the same output limit.
 Use string IDs for MCP requests outside the safe integer range.
 Discovery and Bedrock reject MCP responses containing duplicate JSON fields or numbers that would lose precision when saved or forwarded.
+When a tool selection is active, the bridge checks each catalog page for duplicate fields before filtering its tools.
 The Run's output budget applies separately to captured evidence.
 
 `maxTurns` limits tool calls in managed adapters.

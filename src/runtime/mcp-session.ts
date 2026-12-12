@@ -2,7 +2,11 @@ import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import type { Json } from "../contracts.js";
 import { isCleanupAdmissionError } from "../contracts/execution-failure.js";
 import { preservesNumber } from "../contracts/json-numbers.js";
-import { invalidMcpOutput, oversizedMcpOutput } from "./mcp-output.js";
+import {
+  invalidMcpOutput,
+  duplicateMcpOutput,
+  oversizedMcpOutput,
+} from "./mcp-output.js";
 import {
   InitializeResultSchema,
   JSONRPCMessageSchema,
@@ -42,6 +46,8 @@ function terminationError(result: ProcessResult) {
   const diagnostic = result.exitCode === 1 ? result.stderr.trim() : "";
   if (result.outputLimited || diagnostic === oversizedMcpOutput)
     return new McpProcessError("output_limit");
+  if (diagnostic === duplicateMcpOutput)
+    return new McpProcessError("evidence_failure", duplicateMcpOutput);
   if (result.invalidOutput || diagnostic === invalidMcpOutput)
     return new McpProcessError("evidence_failure");
   if (result.timedOut) return new McpProcessError("timeout");
@@ -125,10 +131,7 @@ export class McpSession {
           this.writer = write;
           if (hasDuplicateJsonMembers(line)) {
             request.reject(
-              new McpProcessError(
-                "evidence_failure",
-                "MCP returned duplicate JSON fields.",
-              ),
+              new McpProcessError("evidence_failure", duplicateMcpOutput),
             );
           } else if (lostPrecision) {
             request.reject(

@@ -36,6 +36,15 @@ for await (const line of createInterface({ input: process.stdin })) {
       },
     });
   } else if (request.method === "tools/list") {
+    if (process.argv.includes("--ambiguous-catalog")) {
+      if (!request.params?.cursor)
+        reply(request.id, { result: { tools: [], nextCursor: "next" } });
+      else
+        process.stdout.write(
+          `{"jsonrpc":"2.0","id":${request.id},"result":{"tools":[{"name":"lookup","description":"First","description":"Second","inputSchema":{"type":"object"}}]}}\n`,
+        );
+      continue;
+    }
     reply(request.id, {
       result: {
         tools: [

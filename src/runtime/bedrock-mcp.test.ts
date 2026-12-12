@@ -26,10 +26,18 @@ interface WireRequest {
   }>;
 }
 
-it.each(["tools", "resources", "unsupported-audio", "duplicate-fields"])(
+it.each([
+  "tools",
+  "resources",
+  "unsupported-audio",
+  "duplicate-fields",
+  "selected-catalog",
+  "unfiltered-catalog",
+])(
   "delivers MCP context or an explicit evidence or content failure for %s",
   async (scenario) => {
     const resourcesOnly = scenario === "resources";
+    const ambiguousCatalog = scenario.endsWith("-catalog");
     const directory = await mkdtemp(path.join(tmpdir(), "aeh-bedrock-mcp-"));
     const supervisor = createProcessSupervisor({ stateDirectory: directory });
     const requests: WireRequest[] = [];
@@ -119,9 +127,10 @@ it.each(["tools", "resources", "unsupported-audio", "duplicate-fields"])(
               ...(scenario === "tools" ? ["--columns"] : []),
               ...(scenario === "unsupported-audio" ? ["--audio"] : []),
               ...(scenario === "duplicate-fields" ? ["--duplicate"] : []),
+              ...(ambiguousCatalog ? ["--ambiguous-catalog"] : []),
             ],
             env: {},
-            tools: [],
+            tools: scenario === "selected-catalog" ? ["lookup"] : [],
           },
         ],
         env: { AWS_BEARER_TOKEN_BEDROCK: "fixture-token" },
@@ -130,6 +139,15 @@ it.each(["tools", "resources", "unsupported-audio", "duplicate-fields"])(
         signal: AbortSignal.timeout(20_000),
         sanitize: (value) => value.replaceAll("fixture-token", "[REDACTED]"),
       });
+      if (ambiguousCatalog) {
+        await expect(invocation).rejects.toMatchObject({
+          code: "evidence_failure",
+          message: expect.stringMatching(/duplicate/i),
+          toolActivity: false,
+        });
+        expect(requests).toHaveLength(0);
+        return;
+      }
       if (scenario === "duplicate-fields") {
         await expect(invocation).rejects.toMatchObject({
           code: "evidence_failure",

@@ -3,6 +3,7 @@ import type { Readable } from "node:stream";
 
 // Only the bridge emits these diagnostics. Provider stderr stays private.
 export const invalidMcpOutput = "MCP returned invalid UTF-8.";
+export const duplicateMcpOutput = "MCP returned duplicate JSON fields.";
 export const oversizedMcpOutput = "The MCP process exceeded its output limit.";
 
 /** Bound each frame before decoding. A malformed request can receive a

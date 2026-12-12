@@ -1,4 +1,4 @@
-import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
+import { duplicateJsonMembers } from "../contracts/json-members.js";
 import path from "node:path";
 import type { Json, RuntimeEvent } from "../contracts.js";
 import type { ProcessSpec } from "./process-supervisor.js";
@@ -137,23 +137,29 @@ export function claudeCommand(input: {
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// Only metering can be discarded without weakening the receipt checks.
+// A nested tool argument named "usage" is not provider metering.
+export function claudeConflicts(line: string) {
+  let metering = false,
+    controls = false;
+  for (const [root, field] of duplicateJsonMembers(line)) {
+    if (
+      root === "usage" ||
+      root === "modelUsage" ||
+      root === "total_cost_usd" ||
+      (root === "message" && field === "usage")
+    )
+      metering = true;
+    else controls = true;
+  }
+  return { metering, controls };
+}
+
 // An immutable receipt is free, but Claude still counts its model turn.
 // Only excuse that native limit when every tool call settled and the final
 // turn exclusively repeated an already acknowledged submission.
 export function claudeReceiptAtLimit(transcript: Json[]): boolean {
-  const terminal = transcript.at(-1);
-  let result: unknown = terminal;
-  if (typeof terminal === "string") {
-    // Ambiguous metering is retained as redacted wire text. It cannot
-    // establish usage, but independent terminal controls can still be checked.
-    try {
-      result = JSON.parse(terminal);
-    } catch {
-      return false;
-    }
-    if (hasDuplicateJsonMembers(terminal, new Set(["usage", "total_cost_usd"])))
-      return false;
-  }
+  const result = transcript.at(-1);
   if (
     !record(result) ||
     result.type !== "result" ||

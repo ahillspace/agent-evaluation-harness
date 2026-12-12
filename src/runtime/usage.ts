@@ -150,6 +150,10 @@ export class HarnessUsage {
     else this.unknown = true;
   }
 
+  markUnknown(): void {
+    this.unknown = true;
+  }
+
   add(data: unknown): void {
     const usage = normalizeHarnessUsage(this.harness, data);
     if (!usage) {

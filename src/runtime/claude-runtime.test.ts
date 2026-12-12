@@ -1,3 +1,4 @@
+import { ConnectionService } from "./connections.js";
 import { supportedVersion } from "../../tests/fixtures/harness-version.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -198,12 +199,27 @@ it("accepts a turn limit only after a confirmed submission and a matched answer 
     usage: { inputTokens: 10, outputTokens: 15 },
   });
   const terminal = JSON.stringify(limit);
+  const repeated = JSON.stringify(call("b")).replace(
+    '"content":',
+    '"usage":{"input_tokens":500,"input_\\u0074okens":10},"content":',
+  );
+  const withUsage = await execute({
+    events: [...first, repeated, receipt, limit],
+    answer: 42,
+  });
+  expect(withUsage).toMatchObject({ answer: 42 });
+  expect(withUsage.usage).toBeUndefined();
+  expect(withUsage).toHaveProperty("transcript.2", repeated);
   const ambiguous = terminal.replace(
     '"input_tokens":10',
     '"input_tokens":500,"input_\\u0074okens":10',
   );
   for (const packet of [
     ambiguous,
+    terminal.replace(
+      '"usage":',
+      '"modelUsage":{"model":{"inputTokens":500,"inputTokens":10}},"usage":',
+    ),
     terminal.replace('"usage":', '"usage":{"input_tokens":500},"usage":'),
     terminal.replace(
       '"usage":',
@@ -219,6 +235,22 @@ it("accepts a turn limit only after a confirmed submission and a matched answer 
     expect(output).toHaveProperty("transcript.4", packet);
   }
   for (const invalid of [
+    [
+      ...first,
+      repeated.replace('"id":"b"', '"id":"other","id":"b"'),
+      receipt,
+      limit,
+    ],
+    [...first, repeated, reply("other", immutableAnswerReceipt, true), limit],
+    [
+      ...first,
+      repeated,
+      receipt,
+      terminal.replace(
+        '"terminal_reason":',
+        '"terminal_reason":"api_error","terminal_reason":',
+      ),
+    ],
     [...first, call("b"), receipt, ambiguous, ambiguous],
     [
       ...first,
@@ -312,3 +344,42 @@ it.each([false, true])(
     }
   },
 );
+
+it("retains conflicting assistant usage even when a later Claude result reports valid totals", async () => {
+  const packet = JSON.stringify(assistant("final", "done")).replace(
+    '"content":',
+    '"usage":{"input_tokens":100,"input_tokens":2},"content":',
+  );
+  const output = await execute({
+    events: [packet, result()],
+    answer: 42,
+    exitCode: 0,
+  });
+  expect(output).toMatchObject({ answer: 42, text: "done" });
+  expect(output.usage).toBeUndefined();
+  expect(output).toHaveProperty("transcript.0", packet);
+});
+
+it("redacts escaped values while retaining both assistant usage fields", async () => {
+  const materialize = vi
+    .spyOn(ConnectionService.prototype, "materialize")
+    .mockResolvedValue({ env: {}, mcp: [], secrets: ["synthetic-marker"] });
+  try {
+    const packet = JSON.stringify(assistant("final", "done")).replace(
+      '"content":',
+      '"usage":{"input_tokens":123,"input_tokens":4,"label":"synthetic-\\u006darker"},"content":',
+    );
+    const output = await execute({
+      events: [packet, result()],
+      answer: 42,
+      exitCode: 0,
+    });
+    expect(output.usage).toBeUndefined();
+    expect(output).toHaveProperty(
+      "transcript.0",
+      packet.replace("synthetic-\\u006darker", "[REDACTED]"),
+    );
+  } finally {
+    materialize.mockRestore();
+  }
+});

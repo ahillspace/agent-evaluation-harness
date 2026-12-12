@@ -204,6 +204,8 @@ OpenCode usage includes cache reads and writes in input tokens and separate reas
 Identical step identifiers count once; conflicting duplicates or incomplete token components leave usage unknown.
 Native usage packets with duplicate JSON member names remain visible as redacted text and leave the invocation usage unknown.
 A Claude answer confirmed before a repeated submission remains valid at the native turn limit when only metering conflicts.
+Claude metering includes per-message usage, per-model usage, final usage and cumulative cost.
+Conflicting counts in any of them remain in the redacted transcript and make the invocation total unknown.
 Duplicate receipt fields or conflicting terminal controls prevent this exception.
 Missing cost stays unknown, and inclusive Codex counts do not receive additional cache or reasoning counts.
 Target and independent judge usage contribute separately to research spending checks.

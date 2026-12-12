@@ -14,7 +14,11 @@ import {
   usesCodeMode,
   validateModelSettings,
 } from "../contracts/model-settings.js";
-import { claudeReceiptAtLimit, claudeToolNames } from "./claude.js";
+import {
+  claudeConflicts,
+  claudeReceiptAtLimit,
+  claudeToolNames,
+} from "./claude.js";
 import { namedTableauTools } from "../contracts/tableau-settings.js";
 import { testModelConnection } from "./model-providers.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -1129,6 +1133,8 @@ class LocalRuntime implements RuntimePort {
         "The saved OpenCode conversation is unavailable; refusing to create a replacement.",
       );
     const transcript: Json[] = [];
+    // Receipt checks need structured controls even when the saved evidence is wire text.
+    const claudePackets: Json[] = [];
     let transcriptComplete = true;
     let step: "ordinary" | "tool" | "length" = "ordinary";
     let prefix: { text: string; redacted: boolean } | undefined;
@@ -1209,25 +1215,27 @@ class LocalRuntime implements RuntimePort {
             return;
           }
           const event = normalizeEvent(input.agent.harness, raw);
-          // A repeated receipt must have unambiguous call and result IDs.
-          if (
-            input.agent.harness === "claude" &&
-            event?.type.startsWith("tool.") &&
-            hasDuplicateJsonMembers(line)
-          )
-            transcriptComplete = false;
+          const conflicts =
+            input.agent.harness === "claude"
+              ? claudeConflicts(line)
+              : undefined;
+          if (conflicts?.controls) transcriptComplete = false;
+          if (conflicts && input.role === "target")
+            claudePackets.push(raw as Json);
           const ambiguousMessage =
             "Provider usage unavailable due to duplicate JSON members.";
-          const ambiguousUsage =
-            (event?.type === "usage" ||
-              (input.agent.harness === "claude" && raw.type === "result")) &&
-            hasDuplicateJsonMembers(line)
-              ? redact(redactJsonStrings(line, secrets), secrets)
-              : undefined;
-          transcript.push(ambiguousUsage ?? (raw as Json));
-          if (event?.type === "usage" && ambiguousUsage !== undefined) {
+          const ambiguousUsage = conflicts
+            ? conflicts.metering ||
+              (conflicts.controls && raw.type === "result")
+            : event?.type === "usage" && hasDuplicateJsonMembers(line);
+          const wireEvidence = ambiguousUsage
+            ? redact(redactJsonStrings(line, secrets), secrets)
+            : undefined;
+          transcript.push(wireEvidence ?? (raw as Json));
+          if (ambiguousUsage) invocationUsage.markUnknown();
+          if (event?.type === "usage" && wireEvidence !== undefined) {
             event.message = ambiguousMessage;
-            event.data = ambiguousUsage;
+            event.data = wireEvidence;
           }
           const id =
             typeof raw.thread_id === "string"
@@ -1265,7 +1273,7 @@ class LocalRuntime implements RuntimePort {
             event?.type === "error" &&
             (record(raw.usage) || typeof raw.total_cost_usd === "number")
           ) {
-            const usage = ambiguousUsage ?? {
+            const usage = wireEvidence ?? {
               ...(record(raw.usage) ? raw.usage : {}),
               cost: raw.total_cost_usd ?? null,
             };
@@ -1273,7 +1281,7 @@ class LocalRuntime implements RuntimePort {
             input.onEvent?.({
               type: "usage",
               message:
-                ambiguousUsage === undefined
+                wireEvidence === undefined
                   ? "Provider usage before failure."
                   : ambiguousMessage,
               data: usage as Json,
@@ -1416,7 +1424,7 @@ class LocalRuntime implements RuntimePort {
       input.role === "target" &&
       result.exitCode === 1 &&
       transcriptComplete &&
-      claudeReceiptAtLimit(transcript);
+      claudeReceiptAtLimit(claudePackets);
     if ((result.exitCode !== 0 || providerError) && !receiptOnlyLimit) {
       const message = providerError
         ? redact(providerError.message, secrets)

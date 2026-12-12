@@ -202,6 +202,7 @@ Revising a bank repeats this check because a new question can inherit a default 
 Before calling a target, launch checks the graders for the selected questions on the requested bank revision, even when that revision predates the evaluator.
 A linked retry checks only the failed slots selected for retry against the original frozen evaluator.
 Saved deterministic scoring, retries and first publication check the custom graders that apply to the captured answers.
+Custom evaluator output and thrown diagnostics are limited to 64,000 UTF-8 bytes, including text after embedded zero bytes.
 The syntax check compiles the code without running it, so a grader can still fail on a particular answer.
 Publishing a draft checks the latest bank revision and rejects disagreements.
 Activation checks policy compatibility with the latest bank.

@@ -87,3 +87,25 @@ it("keeps structured QuickJS diagnostics and checks their serialized UTF-8 size"
       .status,
   ).toBe("error");
 });
+
+it.each(["", "Error: "])(
+  "preserves embedded zero bytes in %sdiagnostics and counts the full UTF-8 text",
+  async (prefix) => {
+    const diagnostic = (message: string) =>
+      custom(
+        "throw " +
+          (prefix
+            ? "new Error(" + JSON.stringify(message) + ")"
+            : JSON.stringify(message)),
+      );
+    const message = "bad\0漢" + "x".repeat(64000 - prefix.length - 7);
+    expect(await diagnostic(message)).toEqual({
+      status: "error",
+      explanation: prefix + message,
+    });
+    expect(await diagnostic(message + "x")).toEqual({
+      status: "error",
+      explanation: "Evaluator output exceeds the 64 KB limit.",
+    });
+  },
+);

@@ -80,11 +80,13 @@ async function evaluateCode(code: string, serialized?: string) {
     // the same memory and time limits as the evaluator itself.
     const result = context.evalCode(
       `${deterministicGlobals}
+      const encode = JSON.stringify, describe = String;
       try {
-        JSON.stringify((function(input) { "use strict"; ${code}\n})(JSON.parse(${JSON.stringify(serialized ?? "{}")})))
+        encode((function(input) { "use strict"; ${code}\n})(JSON.parse(${JSON.stringify(serialized ?? "{}")})))
       } catch (error) {
-        if (error === null || typeof error !== "object" || error instanceof Error) throw error;
-        throw JSON.stringify(error);
+        const diagnostic = error !== null && typeof error === "object" && !(error instanceof Error)
+          ? encode(error) : error;
+        throw encode(describe(diagnostic));
       }`,
       "evaluator.js",
       { compileOnly: serialized === undefined },
@@ -94,7 +96,11 @@ async function evaluateCode(code: string, serialized?: string) {
       return;
     }
     const handle = result.error ?? result.value;
-    const output = handle.consume((value) => context.getString(value));
+    // QuickJS getString stops at NUL. Unquote caught diagnostics before
+    // measuring them. Engine failures such as syntax errors arrive directly.
+    const raw = handle.consume((value) => context.getString(value));
+    const output: string =
+      result.error && raw.startsWith('"') ? JSON.parse(raw) : raw;
     if (Buffer.byteLength(output) > 64_000)
       throw new Error("Evaluator output exceeds the 64 KB limit.");
     if (result.error) throw new Error(output);

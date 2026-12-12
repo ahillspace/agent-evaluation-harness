@@ -349,16 +349,6 @@ export async function invokeBedrock(input: {
     failure.evidence = { transcript, text: lastText };
     return failure;
   };
-  let completed:
-    | {
-        text: string;
-        textRedacted: boolean;
-        conversationId: string;
-        transcript: Json[];
-        usage: BedrockUsage;
-        cleanup: "complete" | "unavailable";
-      }
-    | undefined;
   const emit = (event: RuntimeEvent) => {
     const encoded = input.sanitize(JSON.stringify(event));
     bytes += Buffer.byteLength(encoded);
@@ -652,15 +642,13 @@ export async function invokeBedrock(input: {
             );
           state.pending = false;
           await save();
-          completed = {
+          return {
             text,
             textRedacted: text !== rawText,
             conversationId: state.id,
             transcript,
             usage: totals(),
-            cleanup: "complete",
           };
-          return completed;
         }
         const ids = new Set<string>();
         const batch = calls.map(({ toolUse: call }) => {
@@ -794,38 +782,33 @@ export async function invokeBedrock(input: {
       throw withEvidence(failure);
     }
   };
-  let failure: unknown;
-  let failedExecution = false;
-  try {
-    await execute();
-  } catch (error) {
-    failure = error;
-    failedExecution = true;
-  }
-  const settled = await Promise.allSettled(
+  // Settle execution before closing the bridges, even on admission failure.
+  const [execution] = await Promise.allSettled([execute()]);
+  const closures = await Promise.allSettled(
     clients.map((client) => client.close()),
   );
   reservation?.release();
-  const failed = settled.find((result) => result.status === "rejected");
-  if (failed?.status === "rejected") {
-    if (completed && !input.signal.aborted) completed.cleanup = "unavailable";
-    else {
-      const cleanupFailure = new BedrockFailure(
+  const cleanupFailed = closures.some((result) => result.status === "rejected");
+  if (
+    cleanupFailed &&
+    (execution.status === "rejected" || input.signal.aborted)
+  )
+    throw withEvidence(
+      new BedrockFailure(
         "MCP cleanup could not be confirmed.",
         "cleanup_failed",
-      );
-      throw withEvidence(cleanupFailure);
-    }
-  }
-  if (failedExecution) throw failure;
+      ),
+    );
+  if (execution.status === "rejected") throw execution.reason;
   // Preserve provider evidence if cancellation won while the bridges were draining.
   if (input.signal.aborted)
     throw withEvidence(
       new BedrockFailure("The invocation was interrupted.", "interrupted"),
     );
-  if (!completed)
-    throw new BedrockFailure("Bedrock did not complete.", "target_failure");
-  return completed;
+  return {
+    ...execution.value,
+    cleanup: cleanupFailed ? ("unavailable" as const) : ("complete" as const),
+  };
 }
 
 const resourceTools: Array<{

@@ -269,6 +269,13 @@ function validateOrderingKeys(
     throw new Error("Ordering keys must name unique declared columns.");
 }
 
+function compareNumericCells(x: Json, y: Json) {
+  if (x === y) return 0;
+  if (x === null) return -1;
+  if (y === null) return 1;
+  return compareDecimals(x, y);
+}
+
 function compareTables(
   expected: ObjectValue,
   gold: ReferenceTable,
@@ -415,7 +422,9 @@ function compareTables(
     // Constant reference cells (including tied ranks) impose the same
     // requirement on every submission, so only varying cells affect assignment.
     const changing = tolerant.filter(({ name }) =>
-      choices.some((row) => row[name] !== choices[0]![name]),
+      choices.some(
+        (row) => compareNumericCells(row[name]!, choices[0]![name]!) !== 0,
+      ),
     );
     const varying = changing[0] ?? tolerant[0]!;
     if (
@@ -423,14 +432,8 @@ function compareTables(
       (settings.columnRules?.[varying.name]?.relativeTolerance ??
         settings.relativeTolerance) === 0
     ) {
-      const order = (a: ObjectValue, b: ObjectValue) => {
-        const x = a[varying.name]!,
-          y = b[varying.name]!;
-        if (x === y) return 0;
-        if (x === null) return -1;
-        if (y === null) return 1;
-        return compareDecimals(x, y);
-      };
+      const order = (a: ObjectValue, b: ObjectValue) =>
+        compareNumericCells(a[varying.name]!, b[varying.name]!);
       // With fixed absolute tolerance the earliest compatible choice is safe:
       // swapping crossed matches preserves both. A cutoff can leave choices unused.
       const candidates = choices.toSorted(order);

@@ -92,6 +92,7 @@ It decodes JSON text only when all numbers retain their precision and each objec
 Unordered comparison preserves duplicate counts by default.
 With `duplicateRows` set to `distinct`, the explanation reports that each distinct row is counted once.
 Within a group of otherwise equal rows, a single varying numeric column with fixed absolute tolerance is matched in numeric order.
+Equivalent numeric representations such as `1` and `"1.0"` count as the same source value when identifying which columns vary.
 At a partial top-k tie, each submitted value takes the earliest compatible unused candidate.
 With distinct rows and an explicit sort or top-k policy, the highest-ranked representative of each distinct row is retained.
 Text sorts by Unicode code point unless you select a language collation.

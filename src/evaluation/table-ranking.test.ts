@@ -154,26 +154,29 @@ it("reports an invalid submitted instant as incorrect before taking distinct row
   );
 });
 
-it("grades a partial tie at the absolute tolerance boundary in either pool order", async () => {
-  const pool = Array.from({ length: 3000 }, (_, amount) => ({
-    score: 1,
-    amount,
-  }));
-  const policy = settings({ topK: topK(100) });
-  const submitted = pool.slice(-100);
-  for (const candidates of [pool, pool.toReversed()]) {
-    const reference = {
-      type: "table",
-      columns: [
-        { name: "score", type: "decimal" },
-        { name: "amount", type: "decimal" },
-      ],
-      rows: candidates,
-    };
-    const compare = (amount: number) =>
-      grade(reference, submitted.with(-1, { score: 1, amount }), policy);
-    expect((await compare(2999.000001)).status).toBe("correct");
-    expect((await compare(2999.000002)).status).toBe("incorrect");
-    expect((await compare(2998.000001)).status).toBe("incorrect");
-  }
-});
+it.each([1, "1.0", "10e-1"])(
+  "grades a partial tie with score %j at the absolute tolerance boundary in either pool order",
+  async (score) => {
+    const pool = Array.from({ length: 3000 }, (_, amount) => ({
+      score: amount === 0 ? score : 1,
+      amount,
+    }));
+    const policy = settings({ topK: topK(100) });
+    const submitted = pool.slice(-100);
+    for (const candidates of [pool, pool.toReversed()]) {
+      const reference = {
+        type: "table",
+        columns: [
+          { name: "score", type: "decimal" },
+          { name: "amount", type: "decimal" },
+        ],
+        rows: candidates,
+      };
+      const compare = (amount: number) =>
+        grade(reference, submitted.with(-1, { score: 1, amount }), policy);
+      expect((await compare(2999.000001)).status).toBe("correct");
+      expect((await compare(2999.000002)).status).toBe("incorrect");
+      expect((await compare(2998.000001)).status).toBe("incorrect");
+    }
+  },
+);

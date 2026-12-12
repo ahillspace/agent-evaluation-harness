@@ -1194,6 +1194,7 @@ class LocalRuntime implements RuntimePort {
     const partialEvidence = () =>
       input.role !== "researcher" && transcript.length ? evidence() : undefined;
     const invocationUsage = new HarnessUsage(input.agent.harness);
+    const truncatedTool = new AbortController();
     const partialFailure = (
       code: string,
       message: string,
@@ -1219,7 +1220,7 @@ class LocalRuntime implements RuntimePort {
       admission.throwIfAborted();
       result = await this.supervisor.run({
         ...command,
-        signal: input.signal,
+        signal: AbortSignal.any([input.signal, truncatedTool.signal]),
         admissionSignal: input.admissionSignal,
         beforeAdmission: input.beforeAdmission,
         timeoutMs: input.timeoutMs,
@@ -1304,6 +1305,13 @@ class LocalRuntime implements RuntimePort {
               "continuity_failed",
               "The provider changed conversations during a turn.",
             );
+          // After a truncated result only drain metering already in the pipe.
+          if (
+            truncatedTool.signal.aborted &&
+            raw.type !== "step_start" &&
+            raw.type !== "step_finish"
+          )
+            return;
           const admitted = reserveNativeTools(
             input.agent.harness,
             event,
@@ -1396,22 +1404,24 @@ class LocalRuntime implements RuntimePort {
             input.agent.harness === "opencode" &&
             openCodeToolOutputTruncated(raw)
           )
-            throw new RuntimeFailure(
-              "output_limit",
-              "OpenCode truncated a tool result at the configured output limit. No partial answer will be graded.",
-              {
-                category: "harness",
-                transient: false,
-                retrySafety: "unknown",
-                usage: invocationUsage.value(),
-              },
-              evidence(),
-            );
+            truncatedTool.abort();
         },
       });
       // OpenCode reports per step. The cut stream may hide an entire later charge.
       if (result.outputLimited && input.agent.harness === "opencode")
         invocationUsage.markUnknown();
+      if (truncatedTool.signal.aborted)
+        throw new RuntimeFailure(
+          "output_limit",
+          "OpenCode truncated a tool result at the configured output limit. No partial answer will be graded.",
+          {
+            category: "harness",
+            transient: false,
+            retrySafety: "unknown",
+            usage: invocationUsage.value(),
+          },
+          evidence(),
+        );
     } catch (error) {
       failure = error;
       // Scope cleanup and continuity checks can throw after a complete usage

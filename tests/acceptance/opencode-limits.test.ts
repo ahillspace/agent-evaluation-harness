@@ -88,3 +88,38 @@ it("stops spending when the output limit cuts off a later OpenCode step", async 
   expect(view.attempts[0]?.failure?.classification?.usage).toBeUndefined();
   expect(view.events.filter((event) => event.type === "usage")).toHaveLength(1);
 });
+
+it("retains the step charge emitted alongside a truncated OpenCode tool result", async () => {
+  const { app, baseline } = await setup([
+    { type: "step_start", part: { messageID: "one" } },
+    {
+      type: "tool_use",
+      part: {
+        type: "tool",
+        tool: "fixture_lookup",
+        state: {
+          status: "completed",
+          output: "partial",
+          metadata: { metadata: { truncated: true } },
+        },
+      },
+    },
+    finish("one"),
+  ]);
+  const { run } = await app.execute<"runs.launch">("runs.launch", baseline);
+  await app.waitForIdle();
+  const view = await app.execute("runs.get", { runId: run.id });
+  const detail = await app.execute("runs.attempt", {
+    runId: run.id,
+    attemptId: view.attempts[0]!.id,
+  });
+  expect(detail.attempt.status).toBe("failed");
+  expect(detail.assessments).toHaveLength(0);
+  expect(detail.attempt.failure).toMatchObject({
+    code: "output_limit",
+    classification: {
+      usage: { inputTokens: 26, outputTokens: 3, costUsd: 0.1 },
+    },
+  });
+  expect(view.events.filter((event) => event.type === "usage")).toHaveLength(1);
+});

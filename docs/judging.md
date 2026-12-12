@@ -95,7 +95,7 @@ The engine records progress and saves each judgment before continuing.
 If the engine stops, restart marks the unfinished pass interrupted without silently repeating provider calls.
 Retry creates a new pass, carries completed judgments forward, and retries only failed or unfinished judgments with saved answers.
 Failed target executions need an execution retry, and a completed historical judge abstention remains an abstention.
-If a finding captured a pending LLM judgment, check the original assessment after it settles and retry any failures there.
+If a finding captured a pending LLM or Jev judgment, check the original assessment after it settles and retry any failures there.
 
 Human review starts from any saved pass and saves a named derived pass.
 Untouched judgments carry forward, and edits retain the reviewer, note, previous judgment, and review time.

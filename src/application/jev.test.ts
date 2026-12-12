@@ -997,3 +997,55 @@ it("blocks incompatible saved Jev rules on creation and historical retry before 
   ).rejects.toThrow(/Question q1.*date policy/);
   expect(counts().judgeCalls).toBe(1);
 });
+
+it("does not retry a Jev comparison captured by a finding before the original starts", async () => {
+  const { app, bank, runtime, agent, counts } = await setup();
+  let started!: () => void, release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  runtime.judge = async () => {
+    started();
+    await wait;
+    return { verdict: true };
+  };
+  const { run } = await app.execute<"runs.launch">("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+    judge: { enabled: true, agent },
+    jevJudge: { connectionId: "typesafe" },
+  });
+  const runId = run.id;
+  await entered;
+  let finding;
+  try {
+    expect(counts().judgeCalls).toBe(0);
+    finding = await app.execute<"banks.report-finding">(
+      "banks.report-finding",
+      {
+        bankId: bank.bankId,
+        bankRevisionId: bank.id,
+        questionId: "q1",
+        kind: "reference",
+        title: "Check",
+        runId,
+        passId: "original_jev_" + runId,
+      },
+    );
+  } finally {
+    release();
+  }
+  await app.waitForIdle();
+  const ref = { runId, passId: finding.passId! };
+  await expect(app.execute("runs.retry-assessment", ref)).rejects.toMatchObject(
+    { code: "invalid_state" },
+  );
+  expect(counts().judgeCalls).toBe(1);
+  expect(await app.execute("runs.export-assessment", ref)).toMatchObject({
+    retryableJudgments: 0,
+    judgments: [{ reason: "pending_original" }],
+  });
+});

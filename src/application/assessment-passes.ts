@@ -151,14 +151,14 @@ function needsJudgment(judgment: PassJudgment): boolean {
 function needsFindingRetryCorrection(pass: AssessmentPassSummary): boolean {
   // Older snapshots counted pending requests as retryable alongside errors.
   return (
-    pass.source === "llm" &&
+    (pass.source === "llm" || pass.source === "jev") &&
     pass.id.startsWith(findingSnapshotPrefix) &&
     pass.retryableJudgments !== pass.coverage.errors
   );
 }
 
 function findingJudgments(pass: AssessmentPass): PassJudgment[] {
-  if (pass.source !== "llm") return pass.judgments;
+  if (pass.source !== "llm" && pass.source !== "jev") return pass.judgments;
   // A finding freezes the moment a report was filed. Only the original
   // assessment can establish whether a pending judge call actually failed.
   return pass.judgments.map((j) =>

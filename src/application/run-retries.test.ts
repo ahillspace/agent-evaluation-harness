@@ -444,3 +444,63 @@ it("requires acknowledgment on Resume only for matching external retries across 
     await rm(dataDirectory, { recursive: true, force: true });
   }
 });
+
+it("protects queued retry slots during concurrent requests while preserving replay and disjoint work", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-retry-"));
+  let calls = 0;
+  const runtime = fixtureRuntime({
+    async execute({ checkpoint }) {
+      if (++calls <= 2)
+        throw Object.assign(new Error("Timeout"), { code: "timeout" });
+      await checkpoint({ dispatched: true });
+      return { answer: 42, text: "42" };
+    },
+  });
+  const app = await createApplication({ dataDirectory, runtime });
+  try {
+    const bank = await app.execute("banks.create", {
+      name: "Bank",
+      questions: [{ id: "q", text: "Test?", expected: 42 }],
+    });
+    const { run } = await app.execute("runs.launch", {
+      target: {
+        kind: "external",
+        adapterId: "test",
+        adapterVersion: 1,
+        name: "Example",
+        configuration: {},
+      },
+      bankRevisionId: bank.id,
+      repetitions: 2,
+    });
+    await app.waitForIdle();
+    const original = await app.execute("runs.get", { runId: run.id });
+    const retry = (index: number, idempotencyKey: string) =>
+      app.execute("runs.retry-failed", {
+        runId: run.id,
+        resultIds: [original.results[index]!.id],
+        idempotencyKey,
+      });
+    const [first, duplicate, replay, other] = await Promise.allSettled([
+      retry(0, "first"),
+      retry(0, "duplicate"),
+      retry(0, "first"),
+      retry(1, "other"),
+    ]);
+    await app.waitForIdle();
+    expect(duplicate).toMatchObject({
+      status: "rejected",
+      reason: { code: "duplicate_work_acknowledgment_required" },
+    });
+    if (first.status === "rejected") throw first.reason;
+    expect(other.status).toBe("fulfilled");
+    expect(replay).toMatchObject({
+      status: "fulfilled",
+      value: { run: { id: first.value.run.id } },
+    });
+    expect(calls).toBe(4);
+  } finally {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});

@@ -262,6 +262,7 @@ Permanent authentication or configuration errors stop further admission instead 
 After active work settles, **Rerun failed questions** creates a linked run containing only failed question and repetition slots.
 It uses the original frozen configuration and retains the original attempts and scores.
 The app checks the selected slots across all linked retries, including later runs created from the same original, and requires acknowledgment when prior actions could repeat.
+A queued retry reserves the selected slots before it starts, so a concurrent request for the same work also requires acknowledgment.
 For an external agent, the app skips the warning only when every attempt was confirmed unsent.
 Resume also checks whether another linked run performed or started the same external work while this retry was stopped.
 If the retry response is lost, repeat the same selection in the same tab to recover the linked run, even after reloading.

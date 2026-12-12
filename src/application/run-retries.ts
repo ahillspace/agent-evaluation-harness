@@ -258,7 +258,8 @@ export class RunRetries {
           if (!related.length) continue;
           if (
             related.some((r) => r.status === "running") ||
-            (this.isActive(id) &&
+            // A queued retry owns its slots before the scheduler starts its job.
+            (this.db.runIntent(id) === "run" &&
               related.some(
                 (r) => r.status === "pending" || r.status === "interrupted",
               )) ||

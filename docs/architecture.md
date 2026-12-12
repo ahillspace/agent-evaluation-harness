@@ -297,6 +297,7 @@ No assessment operation invokes the target agent.
 
 Human derivation copies the entire parent judgment set and records reviewer, note, previous judgment, and timestamp for each edited result.
 Failed executions accept notes, explicit exclusions, or an explicit incorrect human verdict with a reason.
+The review dialog indexes eligible judgments once per selection and reuses the ordered result list while a reviewer edits notes.
 That verdict assesses the failure to answer, preserves the failed attempt and its error, and never creates a submitted answer or a model judge result.
 Correct verdicts still require completed, sealed answer evidence; pending and active executions cannot receive a correctness override.
 Reviewing or retrying a paused original creates an immutable parent snapshot.

@@ -219,3 +219,22 @@ it.each([false, 0, null, "", undefined])(
     }
   },
 );
+
+it("checks each failed judgment a bounded number of times and keeps result order", () => {
+  const results = Array.from({ length: 400 }, (_, i) => ({
+    ...view.results[0]!,
+    id: "failure-" + i,
+  }));
+  let reads = 0;
+  const judgments = results.toReversed().map((result) => ({
+    ...pass.judgments[0]!,
+    get resultId() {
+      reads++;
+      return result.id;
+    },
+  }));
+  expect(
+    unansweredReviewResultIds({ ...view, results }, { ...pass, judgments }),
+  ).toEqual(results.map((r) => r.id));
+  expect(reads).toBeLessThanOrEqual(results.length * 3);
+});

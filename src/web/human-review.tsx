@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type {
   AssessmentPass,
   CommandResultMap,
@@ -15,16 +15,13 @@ type ReviewChange = {
 };
 
 export function unansweredReviewResultIds(view: RunView, pass: AssessmentPass) {
+  const eligible = new Set(
+    pass.judgments
+      .filter((j) => j.status !== "excluded" && j.status !== "incorrect")
+      .map((j) => j.resultId),
+  );
   return view.results
-    .filter(
-      (result) =>
-        result.status === "failed" &&
-        pass.judgments.some(
-          (judgment) =>
-            judgment.resultId === result.id &&
-            !["excluded", "incorrect"].includes(judgment.status),
-        ),
-    )
+    .filter((result) => result.status === "failed" && eligible.has(result.id))
     .map((result) => result.id);
 }
 
@@ -52,6 +49,10 @@ export function ReviewDialog({
       ? unansweredReviewResultIds(view, pass)
       : view.results.map((result) => result.id),
   );
+  const reviewResults = useMemo(() => {
+    const included = new Set(resultIds);
+    return view.results.filter((item) => included.has(item.id));
+  }, [view.results, resultIds]);
   const [selected, setSelected] = useState(resultId ?? resultIds[0] ?? "");
   const [changes, setChanges] = useState<Record<string, ReviewChange>>(() =>
     unansweredOnly
@@ -179,14 +180,12 @@ export function ReviewDialog({
             value={selected}
             onChange={(event) => setSelected(event.target.value)}
           >
-            {view.results
-              .filter((item) => resultIds.includes(item.id))
-              .map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.questionId} · repetition {item.repetition}
-                  {changes[item.id] ? " · edited" : ""}
-                </option>
-              ))}
+            {reviewResults.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.questionId} · repetition {item.repetition}
+                {changes[item.id] ? " · edited" : ""}
+              </option>
+            ))}
           </select>
         </Field>
         <p>

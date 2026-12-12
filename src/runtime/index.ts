@@ -473,6 +473,7 @@ class LocalRuntime implements RuntimePort {
   async testConnection(
     id: string,
     expected?: ConnectionExpectation,
+    signal?: AbortSignal,
   ): ReturnType<RuntimePort["testConnection"]> {
     const { connection, secrets } = await this.connections.snapshot(
       id,
@@ -487,6 +488,7 @@ class LocalRuntime implements RuntimePort {
         secrets.apiKey!,
       );
     await this.ensureLocal();
+    const timeout = AbortSignal.timeout(120_000);
     const release = await this.connectionGate.acquire(
       [
         tableauSessionKey(
@@ -494,9 +496,10 @@ class LocalRuntime implements RuntimePort {
           secrets.patValue!,
         ),
       ],
-      AbortSignal.timeout(120_000),
+      signal ? AbortSignal.any([signal, timeout]) : timeout,
     );
     try {
+      signal?.throwIfAborted();
       return await this.probeConnection(connection, secrets);
     } finally {
       release();

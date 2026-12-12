@@ -1143,6 +1143,7 @@ export interface RuntimePort {
   testConnection(
     id: string,
     expected?: ConnectionExpectation,
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; message: string; resources?: Json; tools?: Json }>;
   execute(input: {
     attemptId: string;

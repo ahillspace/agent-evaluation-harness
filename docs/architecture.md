@@ -37,6 +37,7 @@ Startup converts abandoned active work to resumable interruption and preserves p
 Runtime cleanup failures remain visible and prevent unsafe reuse of capacity.
 The runtime queues invocations that share a Tableau session credential and emits a waiting event before acquiring that connection.
 Queued invocations remain cancellable and start provider processes only after admission.
+Engine shutdown cancels Tableau connection checks still waiting for a session and lets admitted checks finish.
 
 ## Immutability and evidence
 

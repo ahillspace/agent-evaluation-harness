@@ -4,6 +4,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { createApplication } from "../application/application.js";
+import { ConnectionGate } from "./connection-gate.js";
 import { createRuntime } from "./index.js";
 
 import type { ProcessSpec } from "./process-supervisor.js";
@@ -135,6 +137,40 @@ const tableau = {
   },
   credentials: { patValue: "fixture-first" },
 };
+it("cancels queued Tableau tests before another sign-in on shutdown", async () => {
+  const app = await createApplication({ dataDirectory: directory, runtime });
+  const gate = vi.spyOn(ConnectionGate.prototype, "acquire");
+  let finish!: () => void;
+  const held = new Promise<Response>((resolve) => {
+    finish = () => resolve(new Response(null, { status: 403 }));
+  });
+  fetchProbe.mockReturnValue(held);
+  try {
+    const { id: connectionId } = await runtime.saveConnection(tableau);
+    const first = app.execute("connections.test", { connectionId });
+    await vi.waitFor(() => expect(fetchProbe).toHaveBeenCalledTimes(1));
+    const queued = app.execute("connections.test", { connectionId });
+    const settled = Promise.allSettled([first, queued]);
+    await vi.waitFor(() => expect(gate).toHaveBeenCalledTimes(2));
+    const closing = app.close();
+    finish();
+    await closing;
+    expect(fetchProbe).toHaveBeenCalledTimes(1);
+    expect(await settled).toMatchObject([
+      { status: "fulfilled", value: { ok: false } },
+      {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringMatching(/shutting down/i),
+        }),
+      },
+    ]);
+  } finally {
+    finish();
+    gate.mockRestore();
+    await app.close();
+  }
+});
 it("rejects a site change before sending any Tableau request", async () => {
   const { id, provider, settings } = await runtime.saveConnection(tableau);
   await runtime.saveConnection({

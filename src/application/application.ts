@@ -492,7 +492,11 @@ export async function createApplication(options: {
       case "connections.test": {
         const { connectionId, expected } =
           commandSchemas["connections.test"].parse(input);
-        return runtime.testConnection(connectionId, expected);
+        return runtime.testConnection(
+          connectionId,
+          expected,
+          shutdownController.signal,
+        );
       }
       case "research.launch":
         return research.launch(commandSchemas["research.launch"].parse(input));

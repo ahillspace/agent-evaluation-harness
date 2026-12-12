@@ -127,6 +127,14 @@ it.each<[string, AgentConfig, AgentConfig, number]>([
     1,
   ],
   ["mixed selection", query, { ...query, tools: ["query", "*"] }, 1],
+  [
+    "named tool order",
+    { ...query, tools: ["query", "list"] },
+    { ...query, tools: ["list", "query"] },
+    1,
+  ],
+  ["repeated named tool", query, { ...query, tools: ["query", "query"] }, 1],
+  ["additional named tool", query, { ...query, tools: ["list", "query"] }, 2],
   ["wildcard alone", query, { ...query, tools: ["*"] }, 2],
   [
     "no tools versus all",

@@ -153,7 +153,7 @@ function copiedAnswer(
 
 function effectiveTools(tools: string[]) {
   const named = namedTableauTools(tools);
-  return tools.length && !named.length ? ["*"] : named;
+  return tools.length && !named.length ? ["*"] : [...new Set(named)].sort();
 }
 
 /** Compare provider defaults without mutating proposals or frozen manifests. */

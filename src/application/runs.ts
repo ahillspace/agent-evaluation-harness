@@ -546,7 +546,12 @@ export class RunService {
     });
     this.controllers.set(runId, new Map());
     this.admissions.set(runId, new AbortController());
-    this.admissionLimits.set(runId, run.manifest.limits.concurrency);
+    const configured = run.manifest.limits.concurrency;
+    const concurrency = Math.min(
+      configured,
+      this.db.retryConcurrency(runId) ?? configured,
+    );
+    this.admissionLimits.set(runId, concurrency);
     const workers = new Set<Promise<void>>();
     const failures: unknown[] = [];
     const startWorker = (index: number) => {
@@ -574,8 +579,7 @@ export class RunService {
         await this.executeResult(run, result, () => startWorker(0));
       }
     };
-    for (let index = 0; index < run.manifest.limits.concurrency; index++)
-      startWorker(index);
+    for (let index = 0; index < concurrency; index++) startWorker(index);
     while (workers.size) await Promise.all([...workers]);
     if (failures.length) throw failures[0];
     this.settleIntent(runId);

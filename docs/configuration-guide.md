@@ -254,7 +254,7 @@ Eligible transient failures receive up to two delayed retries with increasing ba
 If the provider specifies a delay, automatic retries wait at least that long or stop when the delay exceeds 30 seconds.
 Pause and Halt stop an idle retry wait immediately.
 If a safe capacity rejection arrives while Pause drains active requests, the retry stays pending until Resume.
-Resume waits out any remaining delay, including after a restart.
+Resume preserves reduced concurrency and waits out any remaining delay, including after a restart.
 The runtime must establish that repetition is safe.
 For native Codex capacity rejection, complete terminal evidence can establish that no work started, even when tools are configured.
 Tool activity, uncertain execution, and external HTTP requests prevent automatic repetition.

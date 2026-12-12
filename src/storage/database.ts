@@ -1579,6 +1579,19 @@ export class Database {
       .all(runId, runId)
       .map((row) => String(row.id));
   }
+  retryConcurrency(runId: string): number | undefined {
+    const row = this.db
+      .prepare(
+        `
+      SELECT min(json_extract(data,'$.concurrency')) AS reduced
+      FROM events WHERE run_id=? AND type='question.retry.waiting'
+        AND json_type(data,'$.concurrency')='integer'
+        AND json_extract(data,'$.concurrency')>0
+    `,
+      )
+      .get(runId);
+    return row?.reduced == null ? undefined : Number(row.reduced);
+  }
   retryWait(attemptId: string) {
     const row = this.db
       .prepare(

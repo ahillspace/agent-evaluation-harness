@@ -1309,47 +1309,63 @@ it("cancels retry waiting without another invocation", async () => {
   ).toBe("cancelled");
 });
 
-it("applies reduced shared admission to concurrent automatic retries", async () => {
-  let calls = 0,
-    active = 0,
-    peak = 0;
-  let release!: () => void;
-  const firstPair = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const { app, bank } = await setup(
-    runtime(async () => {
-      const number = ++calls;
-      if (number <= 2) {
-        if (number === 2) release();
-        await firstPair;
-        throw Object.assign(new Error("Busy"), {
-          code: "target_failure",
-          executionFailure: {
-            category: "rate-limit",
-            transient: true,
-            retrySafety: "not-started",
-            retryAfterMs: 1000,
-          },
-        });
-      }
-      active++;
-      peak = Math.max(peak, active);
-      await new Promise((resolve) => setTimeout(resolve, 80));
-      active--;
-      return { answer: 42, text: "42" };
-    }),
-  );
-  await app.execute("runs.launch", {
-    bankRevisionId: bank.id,
-    agent,
-    repetitions: 2,
-    limits: { concurrency: 2 },
-  });
-  await app.waitForIdle();
-  expect(calls).toBe(4);
-  expect(peak).toBe(1);
-});
+it.each(["uninterrupted", "resumed"])(
+  "applies reduced shared admission to concurrent automatic retries (%s)",
+  async (mode) => {
+    let calls = 0,
+      active = 0,
+      peak = 0;
+    let release!: () => void;
+    const firstPair = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { app, bank } = await setup(
+      runtime(async () => {
+        const number = ++calls;
+        if (number <= 2) {
+          if (number === 2) release();
+          await firstPair;
+          throw Object.assign(new Error("Busy"), {
+            code: "target_failure",
+            executionFailure: {
+              category: "rate-limit",
+              transient: true,
+              retrySafety: "not-started",
+              retryAfterMs: 1000,
+            },
+          });
+        }
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        active--;
+        return { answer: 42, text: "42" };
+      }),
+    );
+    const { run } = await app.execute("runs.launch", {
+      bankRevisionId: bank.id,
+      agent,
+      repetitions: 2,
+      limits: { concurrency: 2 },
+    });
+    if (mode === "resumed") {
+      const runId = run.id;
+      await vi.waitFor(async () => {
+        const view = await app.execute("runs.get", { runId });
+        expect(
+          view.events.filter((e) => e.type === "question.retry.waiting"),
+        ).toHaveLength(2);
+      });
+      await app.execute("runs.control", { runId, action: "pause" });
+      await app.waitForIdle();
+      expect(calls).toBe(2);
+      await app.execute("runs.control", { runId, action: "resume" });
+    }
+    await app.waitForIdle();
+    expect(calls).toBe(4);
+    expect(peak).toBe(1);
+  },
+);
 
 describe("evaluator revision lifecycle", () => {
   const example = {

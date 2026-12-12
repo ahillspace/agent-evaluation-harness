@@ -176,3 +176,51 @@ it("round trips explicit GMT dates in custom evaluators", async () => {
     details: 0,
   });
 });
+
+it.each([
+  "01-Jan-2024",
+  "06-01-2024",
+  "2024-06-01 12:00:00-0400",
+  "June 01 2024 14:48:00-0400",
+])(
+  "rejects legacy date syntax even when %s ends like an offset",
+  async (text) => {
+    const input = JSON.stringify(text);
+    for (const expression of [
+      `Date.parse(${input})`,
+      `new Date(${input}).getTime()`,
+    ])
+      expect(await custom(expression)).toMatchObject({
+        status: "error",
+        explanation: expect.stringMatching(/UTC/),
+      });
+  },
+);
+
+it("preserves ISO dates, explicit instants and UTC string round trips", async () => {
+  const dates = [
+    "2024-06-01",
+    "2024-06-01T12:00:00-0400",
+    "2024-06-01T12:00:00-04:00",
+    "2024-06-01T12:00Z",
+    "2024-06-01T12:00:00.123Z",
+    "+010000-02-03",
+  ];
+  const times = dates.map((text) => Date.parse(text));
+  expect(
+    await custom(
+      `${JSON.stringify(dates)}.map(s=>[Date.parse(s),new Date(s).getTime()])`,
+    ),
+  ).toMatchObject({
+    status: "correct",
+    details: times.map((time) => [time, time]),
+  });
+  expect(
+    await custom(
+      "[-62195904000000, 1717200000000, 253405152000000].map(t=>Date.parse(new Date(t).toUTCString()))",
+    ),
+  ).toMatchObject({
+    status: "correct",
+    details: [-62195904000000, 1717200000000, 253405152000000],
+  });
+});

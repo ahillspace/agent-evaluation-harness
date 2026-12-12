@@ -12,13 +12,16 @@ const deterministicGlobals = `{
   Math.random = unavailable;
   Date.now = unavailable;
   const localTime = () => {
-    throw new Error("Deterministic evaluators require UTC methods and explicit time zone offsets.");
+    throw new Error("Deterministic evaluators require UTC methods, ISO dates, ISO times with explicit offsets, or toUTCString() dates.");
   };
+  // QuickJS can parse legacy strings in local time even with a trailing offset.
+  // Check the complete shape before handing calendar validation to the parser.
+  const iso = /^(?:[0-9]{4}|[+-][0-9]{6})(?:-[0-9]{2}){0,2}(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:[.][0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2}))?$/;
+  const utc = /^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} -?[0-9]{4,6} [0-9]{2}:[0-9]{2}:[0-9]{2} (?:GMT|UTC)$/;
   const parse = Date.parse;
   const parseDate = (value) => {
     const text = String(value);
-    if (!/^(?:[0-9]{4}|[+-][0-9]{6})(?:-[0-9]{2}){0,2}$/.test(text) &&
-        !/(?:Z| GMT| UTC|[+-][0-9]{2}:?[0-9]{2})$/i.test(text)) localTime();
+    if (!iso.test(text) && !utc.test(text)) localTime();
     return parse(text);
   };
   Date.parse = parseDate;

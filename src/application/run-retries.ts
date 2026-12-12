@@ -45,6 +45,18 @@ export class RunRetries {
       kind: TargetConfig["kind"],
     ) => AppError | undefined,
   ) {}
+  private activeRunReason(run: RunRecord): string | undefined {
+    if (
+      this.isActive(run.id) ||
+      !(
+        isTerminal(run.status) ||
+        run.status === "paused" ||
+        run.status === "halted"
+      )
+    )
+      return "Stop active work before retrying failed questions.";
+    return undefined;
+  }
   async create(input: CommandInput<"runs.retry-failed">): Promise<RunRecord> {
     const key = `retry:${input.idempotencyKey}`,
       requestHash = digest(input);
@@ -54,16 +66,8 @@ export class RunRetries {
     const target = savedTarget(source.manifest);
     const blocked = this.targetAdmissionError(target.kind);
     if (blocked) throw blocked;
-    if (
-      this.isActive(source.id) ||
-      !["completed", "failed", "halted", "cancelled", "paused"].includes(
-        source.status,
-      )
-    )
-      throw new AppError(
-        "invalid_state",
-        "Stop active work before retrying failed questions.",
-      );
+    const reason = this.activeRunReason(source);
+    if (reason) throw new AppError("invalid_state", reason);
     const failed = { runId: source.id, status: "failed" };
     const results = selectFailed(
       this.db.list("result", failed),
@@ -163,16 +167,11 @@ export class RunRetries {
     attempts: AttemptSummary[],
   ): NonNullable<RunView["retryEligibility"]> {
     const failed = results.filter((result) => result.status === "failed");
-    const settled =
-      !this.isActive(run.id) &&
-      ["completed", "failed", "halted", "cancelled", "paused"].includes(
-        run.status,
-      );
-    const reason = !settled
-      ? "Stop active work before retrying failed questions."
-      : !failed.length
+    const reason =
+      this.activeRunReason(run) ??
+      (!failed.length
         ? "There are no failed question executions. Incorrect answers are not retried."
-        : this.targetAdmissionError(savedTarget(run.manifest).kind)?.message;
+        : this.targetAdmissionError(savedTarget(run.manifest).kind)?.message);
     const resultIds = failed.map((result) => result.id);
     return {
       available: !reason,

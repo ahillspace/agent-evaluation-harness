@@ -505,3 +505,36 @@ it.each(["1", "2"])(
     else expect(output.usage).toBeUndefined();
   },
 );
+
+it("accepts a restarted verdict split across two messages after a length stop", async () => {
+  const f = await fixture(
+    continued('{"verdict":true,"explanation":"abandoned', "false}", [
+      start("replacement"),
+      text("replacement", '{"verdict":'),
+      finish("replacement", "length"),
+    ]),
+  );
+  await expect(f.judge()).resolves.toMatchObject({
+    verdict: false,
+    usage: { inputTokens: 78, outputTokens: 9 },
+  });
+});
+
+it("accepts a restarted research decision split across length stops", async () => {
+  const f = await fixture(
+    continued('{"message":"abandoned', '"stop"}', [
+      start("replacement"),
+      text("replacement", '{"message":"Final","control":'),
+      finish("replacement", "length"),
+    ]),
+  );
+  await expect(
+    f.runtime.researcher({
+      ...f.common,
+      sessionId: "research",
+      configuration: agent,
+      message: "Research.",
+      readEvidence: async () => ({}),
+    }),
+  ).resolves.toMatchObject({ message: "Final", control: "stop" });
+});

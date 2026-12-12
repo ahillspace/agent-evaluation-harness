@@ -1161,7 +1161,7 @@ class LocalRuntime implements RuntimePort {
     let transcriptComplete = true;
     let conflictingPacket = false;
     let step: "ordinary" | "tool" | "length" = "ordinary";
-    let prefix: { text: string; redacted: boolean } | undefined;
+    const fragments: { text: string; redacted: boolean }[] = [];
     let text = "",
       redactedPart = false,
       messageId: string | undefined,
@@ -1169,14 +1169,20 @@ class LocalRuntime implements RuntimePort {
       providerError: RuntimeEvent | undefined,
       toolActivity = false,
       toolCalls = 0;
-    // After a length stop the model may restart the JSON or finish it.
-    const assembled = () =>
-      prefix && tryParseJson(text) === undefined
-        ? {
-            text: prefix.text + text,
-            redacted: prefix.redacted || redactedPart,
-          }
-        : { text, redacted: redactedPart };
+    // A replacement JSON reply can itself span several length stops.
+    // Prefer the most recent complete reply, preserving all text on failure.
+    const assembled = () => {
+      let reply = text,
+        redacted = redactedPart;
+      for (let i = fragments.length - 1; i >= 0; i--) {
+        if (/^\s*(?:\{|`)/u.test(reply) && tryParseJson(reply) !== undefined)
+          break;
+        const fragment = fragments[i]!;
+        reply = fragment.text + reply;
+        redacted ||= fragment.redacted;
+      }
+      return { text: reply, redacted };
+    };
     // A credential can span separately redacted blocks or packets.
     const evidence = (value = assembled().text) => ({
       transcript,
@@ -1333,13 +1339,9 @@ class LocalRuntime implements RuntimePort {
             step = raw.part.reason === "length" ? "length" : "ordinary";
           const currentId = assistantMessageId(input.agent.harness, raw);
           if (currentId && currentId !== messageId) {
-            prefix =
-              step === "length"
-                ? {
-                    text: (prefix?.text ?? "") + text,
-                    redacted: !!prefix?.redacted || redactedPart,
-                  }
-                : undefined;
+            if (step === "length")
+              fragments.push({ text, redacted: redactedPart });
+            else fragments.length = 0;
             step = "ordinary";
             messageId = currentId;
             text = "";
@@ -1359,7 +1361,7 @@ class LocalRuntime implements RuntimePort {
           }
           if (event?.type.startsWith("tool.")) {
             toolActivity = true;
-            prefix = undefined;
+            fragments.length = 0;
             step = "tool";
           }
           if (event?.type === "error") providerError = event;

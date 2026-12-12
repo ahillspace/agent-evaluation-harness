@@ -205,6 +205,8 @@ If a target failed after a completed provider turn, its usage event distinguishe
 Claude Code reports tokens per turn and cost for the whole conversation.
 Run summaries attribute the cost increase to each turn, and spending limits count the cumulative cost once.
 OpenCode reports usage for the current turn.
+If an OpenCode judge or researcher restarts a JSON reply after reaching a length limit, the runtime uses the most recent complete reply across consecutive continuations.
+Tool calls and ordinary step endings break the sequence.
 After an explicit output token limit, the runtime accepts a complete replacement judgment or research decision, or joins consecutive fragments of the same JSON response.
 When an OpenCode step starts without a matching finish, earlier usage events remain available but the total is unknown for spending limits.
 Unavailable token or cost values remain unavailable instead of becoming zero.

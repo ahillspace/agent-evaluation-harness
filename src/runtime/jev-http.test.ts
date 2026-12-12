@@ -329,6 +329,50 @@ it("redacts both occurrences of credentials in ambiguous responses", async () =>
 });
 
 it.each([
+  [
+    { detail: [{ msg: "Input must be at most 8192 tokens" }] },
+    "capacity_exceeded",
+  ],
+  [
+    {
+      error: {
+        message:
+          "This model’s maximum context length is 8192 tokens. You requested 9000 tokens.",
+      },
+    },
+    "capacity_exceeded",
+  ],
+  [{ message: "Input is limited to 8,192 tokens." }, "capacity_exceeded"],
+  [{ detail: "The token limit is 8192." }, "capacity_exceeded"],
+  [{ detail: "The prompt is too long." }, "capacity_exceeded"],
+  [
+    {
+      detail: [
+        {
+          msg: "Field required",
+          loc: ["body", "model"],
+          input: { message: "Input must be at most 8192 tokens" },
+        },
+      ],
+    },
+    "invalid_request",
+  ],
+  [
+    {
+      detail: [
+        {
+          type: "string_too_long",
+          msg: "Model name must be at most 64 characters",
+        },
+      ],
+    },
+    "invalid_request",
+  ],
+  [{ detail: "Model name exceeds maximum length" }, "invalid_request"],
+  [{ detail: "Missing max_tokens field" }, "invalid_request"],
+  [{ detail: "Expected an integer for input_tokens" }, "invalid_request"],
+  [{ detail: "You requested 9000 tokens." }, "invalid_request"],
+  [{}, "invalid_request"],
   [{ detail: "Missing model field" }, "invalid_request"],
   [{ error: { message: "Unknown classifier" } }, "invalid_request"],
   [{ detail: "Missing context field" }, "invalid_request"],

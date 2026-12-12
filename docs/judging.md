@@ -77,6 +77,8 @@ Historical insufficient-evidence classifications remain unjudged; new requests o
 The reference is the answer key for this comparison; reviewing or correcting that key is a separate bank-authoring action.
 Historical evidence-support and reference-quality warnings remain visible with their saved classifications.
 For HTTP 422 responses, capacity errors require a size or token limit diagnostic.
+Explicit token ceilings in error messages count as capacity diagnostics, including messages in a validation detail list.
+Only a recognized provider rejection code triggers a larger-context retry.
 Usage fields alone do not change a request validation error into a capacity error.
 Provider and capacity errors remain distinct from incorrect answers.
 

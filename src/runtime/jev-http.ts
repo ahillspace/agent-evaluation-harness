@@ -146,9 +146,21 @@ function tokenLimitResponse(status: number, response: Json): boolean {
 // Metering fields and echoed request values do not explain a rejection.
 function capacityDiagnostic(value: Json | undefined): boolean {
   if (typeof value === "string") {
-    const message = value.replace(/[_-]/g, " ");
-    return /too (?:long|large|many tokens)|(?:context|tokens?|capacity|length).{0,60}exceed|exceed.{0,60}(?:context|tokens?|capacity|length)/i.test(
-      message,
+    const message = value.replace(/[_-]/g, " ").replace(/\s+/g, " ");
+    return (
+      /\btoo many tokens?\b/i.test(message) ||
+      /\b(?:request|input|context|prompt|payload|comparison)\b.{0,40}\btoo (?:long|large)\b/i.test(
+        message,
+      ) ||
+      /\b(?:context|tokens?|capacity)\b.{0,60}\bexceed|\bexceed.{0,60}\b(?:context|tokens?|capacity)\b/i.test(
+        message,
+      ) ||
+      /\b(?:at most|limited to|maximum(?: of)?|no more than) \d[\d,]* tokens?\b/i.test(
+        message,
+      ) ||
+      /\b(?:max(?:imum)? context (?:length|window)|token limit)\b(?: is| of|:)? \d[\d,]*\b/i.test(
+        message,
+      )
     );
   }
   if (Array.isArray(value)) return value.some(capacityDiagnostic);

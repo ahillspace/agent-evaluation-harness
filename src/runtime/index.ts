@@ -1239,6 +1239,10 @@ class LocalRuntime implements RuntimePort {
         timeoutMs: input.timeoutMs,
         maxOutputBytes: input.maxOutputBytes ?? 4_000_000,
         processLimit: 16,
+        onOutputLimit() {
+          // A clipped stream may hide an entire later OpenCode charge.
+          if (input.agent.harness === "opencode") invocationUsage.markUnknown();
+        },
         onLine(line) {
           let raw: unknown;
           let unfiltered: unknown;
@@ -1412,9 +1416,6 @@ class LocalRuntime implements RuntimePort {
             toolLimit.abort();
         },
       });
-      // OpenCode reports per step. The cut stream may hide an entire later charge.
-      if (result.outputLimited && input.agent.harness === "opencode")
-        invocationUsage.markUnknown();
       if (callLimitReached) throw toolCallFailure();
       if (toolLimit.signal.aborted)
         throw new RuntimeFailure(

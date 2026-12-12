@@ -16,6 +16,8 @@ export interface ProcessSpec {
   signal?: AbortSignal;
   admissionSignal?: AbortSignal;
   beforeAdmission?(): void;
+  /** Called before cleanup, even when cleanup prevents returning a result. */
+  onOutputLimit?(): void;
   onLine?: (line: string, write: (line: string) => void) => void;
 }
 export interface ProcessResult {
@@ -362,6 +364,7 @@ export class ProcessSupervisor {
       };
     } finally {
       spec.signal?.removeEventListener("abort", abort);
+      if (outputLimited) spec.onOutputLimit?.();
     }
   }
 

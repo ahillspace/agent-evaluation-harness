@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createApplication } from "../../src/application/application.js";
 import { createRuntime } from "../../src/runtime/index.js";
+import { PosixProcessDriver } from "../../src/runtime/processes/posix.js";
+import { WindowsProcessDriver } from "../../src/runtime/processes/windows.js";
 import { ProcessSupervisor } from "../../src/runtime/process-supervisor.js";
 import { fixtureAgent, fixtureRuntime } from "../fixtures/application.js";
 import { supportedVersion } from "../fixtures/harness-version.js";
@@ -62,6 +64,7 @@ async function setup(packets: object[]) {
   });
   return {
     app,
+    dataDirectory,
     baseline: {
       bankRevisionId: bank.id,
       agent,
@@ -193,3 +196,62 @@ it("keeps a complete charge and admits the next question when the excess tool al
   });
   expect(view.attempts).toHaveLength(2);
 });
+
+it.each([true, false])(
+  "reopens OpenCode usage after process cleanup fails (clipped %s)",
+  async (clipped) => {
+    const { app, baseline, dataDirectory } = await setup([
+      finish("first"),
+      { ...finish("second"), padding: clipped ? "x".repeat(1024) : "" },
+    ]);
+    const driver =
+      process.platform === "win32"
+        ? WindowsProcessDriver.prototype
+        : PosixProcessDriver.prototype;
+    const cleanup = driver.cleanup;
+    const spy = vi
+      .spyOn(driver, "cleanup")
+      .mockImplementationOnce(async function (this: typeof driver, id) {
+        await cleanup.call(this, id);
+        throw new Error("Synthetic cleanup failure after exit");
+      });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const { run } = await app.execute<"runs.launch">("runs.launch", baseline);
+    await app.waitForIdle();
+    const runId = run.id;
+    const initial = await app.execute("runs.get", { runId });
+    await app.close();
+    const reopened = await createApplication({
+      dataDirectory,
+      runtime: fixtureRuntime(),
+    });
+    try {
+      const saved = await reopened.execute("runs.get", { runId });
+      expect(saved.attempts[0]).toMatchObject({
+        status: "failed",
+        failure: { code: "cleanup_failed" },
+      });
+      expect(saved.events.filter((e) => e.type === "usage")).toHaveLength(
+        clipped ? 1 : 2,
+      );
+      expect(saved.performance?.target).toEqual(initial.performance?.target);
+      const coverage = clipped
+        ? { reported: 0, missing: 1 }
+        : { reported: 1, missing: 0 };
+      expect(saved.performance?.target).toMatchObject({
+        inputTokens: clipped ? null : 52,
+        outputTokens: clipped ? null : 6,
+        costUsd: clipped ? null : 0.2,
+        reporting: {
+          inputTokens: coverage,
+          outputTokens: coverage,
+          costUsd: coverage,
+        },
+      });
+    } finally {
+      await reopened.close();
+    }
+  },
+);

@@ -1415,6 +1415,7 @@ export interface WorkspaceView {
 }
 
 const expectedVersion = z.number().int().nonnegative().optional();
+export const maxComparisonRuns = 100;
 export const maxReviewOverrides = 10_000;
 export const commandSchemas = {
   "jev.profiles.publish": z
@@ -1684,7 +1685,7 @@ export const commandSchemas = {
       runIds: z
         .array(identifier)
         .min(2)
-        .max(100)
+        .max(maxComparisonRuns)
         .refine(
           (ids) => new Set(ids).size === ids.length,
           "Comparison run IDs must be unique.",

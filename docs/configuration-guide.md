@@ -346,7 +346,7 @@ Provider conversation continuity failure stops the session instead of opening an
 
 ## Compare, reuse, and export
 
-Open **Results**, select runs, and choose **Compare**.
+Open **Results**, select 2 to 100 runs across pages, and choose **Compare**.
 Choose each run's saved score deliberately and check the warnings for incomplete runs, missing grades or differences in evaluation settings.
 A comparison shows a snapshot.
 If the current page refreshes with changed progress or coverage for a compared run, close the comparison and compare again.

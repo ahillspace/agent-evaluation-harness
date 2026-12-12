@@ -4,6 +4,7 @@ import { savedTarget, targetLabel } from "../contracts/targets.js";
 import { suggestedName } from "./drafts.js";
 import { useState } from "react";
 import {
+  maxComparisonRuns,
   runStatuses,
   type RunComparison,
   type RunSummary,
@@ -157,6 +158,12 @@ export function Results({
                 : `Compare${selected.length ? ` (${selected.length})` : ""}`}
             </button>
           </div>
+          {selected.length >= maxComparisonRuns && (
+            <p className="panel-body subtle" role="status">
+              You can compare up to {maxComparisonRuns} runs. Deselect a run to
+              choose another.
+            </p>
+          )}
           <div className="table-scroll">
             <table className="results-table">
               <thead>
@@ -176,18 +183,12 @@ export function Results({
                 {runs.map((run) => (
                   <tr key={run.id}>
                     <td>
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${run.name} for comparison`}
-                        checked={Object.hasOwn(checked, run.id)}
-                        disabled={pending}
-                        onChange={(event) => {
-                          const next = { ...expectedPassIds };
-                          if (event.target.checked)
-                            next[run.id] = displayedPassId(run);
-                          else delete next[run.id];
-                          setChecked(next);
-                        }}
+                      <ComparisonCheckbox
+                        run={run}
+                        count={selected.length}
+                        pending={pending}
+                        expectedPassIds={expectedPassIds}
+                        setChecked={setChecked}
                       />
                     </td>
                     <td>
@@ -594,5 +595,35 @@ export function Comparison({
         />
       </details>
     </div>
+  );
+}
+
+export function ComparisonCheckbox({
+  run,
+  count,
+  pending,
+  expectedPassIds,
+  setChecked,
+}: {
+  run: RunSummary;
+  count: number;
+  pending: boolean;
+  expectedPassIds: Record<string, string | null>;
+  setChecked: (next: Record<string, string | null>) => void;
+}) {
+  const checked = Object.hasOwn(expectedPassIds, run.id);
+  return (
+    <input
+      type="checkbox"
+      aria-label={`Select ${run.name} for comparison`}
+      checked={checked}
+      disabled={pending || (!checked && count >= maxComparisonRuns)}
+      onChange={(event) => {
+        const next = { ...expectedPassIds };
+        if (event.target.checked) next[run.id] = displayedPassId(run);
+        else delete next[run.id];
+        setChecked(next);
+      }}
+    />
   );
 }

@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import type { RunComparison, RunSummary, WorkspaceView } from "../contracts.js";
-import { Results, Comparison } from "./results.js";
+import { Results, Comparison, ComparisonCheckbox } from "./results.js";
 
 const { resource } = vi.hoisted(() => ({ resource: vi.fn() }));
 vi.mock("./api.js", () => ({ command: vi.fn(), useResource: resource }));
@@ -121,4 +121,21 @@ it("withdraws stale comparison results after a list refresh even with the same p
     expect(html).toContain("compare again");
     expect(html).not.toContain("100.0%");
   }
+});
+it("allows removal at the comparison limit but blocks adding another run across pages", () => {
+  const render = (count: number, id: string) =>
+    renderToStaticMarkup(
+      <ComparisonCheckbox
+        run={{ id, name: "Run" } as RunSummary}
+        count={count}
+        pending={false}
+        expectedPassIds={Object.fromEntries(
+          Array.from({ length: count }, (_, i) => ["r" + i, "score"]),
+        )}
+        setChecked={() => {}}
+      />,
+    );
+  expect(render(99, "r100")).not.toContain("disabled");
+  expect(render(100, "r100")).toContain("disabled");
+  expect(render(100, "r0")).not.toContain("disabled");
 });

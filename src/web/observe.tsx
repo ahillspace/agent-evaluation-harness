@@ -1,3 +1,4 @@
+import { countRepetitions } from "../contracts/run-metrics.js";
 import { useEffect, useState } from "react";
 import type {
   AssessmentPass,
@@ -175,13 +176,14 @@ export function Observe({
       setPending(null);
     }
   };
+  const repetitions = countRepetitions(view.results);
   const canAssess = view.progress.completed > 0;
   const parent = passes.find((item) => item.id === pass?.parentPassId);
   return (
     <div className="observation-page">
       <PageHeading
         title={run.name}
-        description={`${run.manifest.bank.name} · ${run.manifest.repetitions} repetition${run.manifest.repetitions === 1 ? "" : "s"} · ${date(run.createdAt)}`}
+        description={`${run.manifest.bank.name} · ${repetitions} repetition${repetitions === 1 ? "" : "s"} · ${date(run.createdAt)}`}
       >
         <Status value={run.status} />
         {!controllingSession && (
@@ -223,7 +225,8 @@ export function Observe({
       )}
       {run.retryOf && (
         <p className="notice">
-          This run retries {run.retryOf.resultIds.length} failed questions from{" "}
+          This run retries {view.results.length} failed result
+          {view.results.length === 1 ? "" : "s"} from{" "}
           <a href={`#/observe/${run.retryOf.runId}`}>the original run</a>.
         </p>
       )}

@@ -13,6 +13,7 @@ vi.mock("./observation-stream.js", () => ({
       run: {
         id: "run-1",
         name: "Saved evaluation",
+        retryOf: { runId: "parent", resultIds: ["source"] },
         status: "running",
         createdAt: "2026-10-04T12:00:00Z",
         manifest: {
@@ -23,7 +24,7 @@ vi.mock("./observation-stream.js", () => ({
             name: "Remote analytics",
             endpoint: "https://example.test/answer",
           },
-          repetitions: 1,
+          repetitions: 3,
           questions: [{ id: "q1", text: "Total revenue?", expected: 120 }],
           evaluator: {
             id: "eval",
@@ -35,7 +36,7 @@ vi.mock("./observation-stream.js", () => ({
         },
       },
       results: [
-        { id: "result", questionId: "q1", repetition: 1, status: "queued" },
+        { id: "result", questionId: "q1", repetition: 2, status: "queued" },
       ],
       attempts: [],
       scoreSets: [],
@@ -67,6 +68,8 @@ it("opens Questions first with run totals and Summary second", () => {
   expect(html).toContain("without running the agent again");
   expect(html).toContain('aria-label="Filter questions"');
   expect(html).toContain("0 / 1 answered");
+  expect(html).toContain("Retail · 1 repetition ·");
+  expect(html).toContain("R2");
   expect(html).toContain("Correct answers");
   expect(html).toContain("Mean answer time");
   expect(html).toContain("Awaiting results");

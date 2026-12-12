@@ -265,6 +265,8 @@ Permanent authentication or configuration errors stop further admission instead 
 
 After active work settles, **Rerun failed questions** creates a linked run containing only failed question and repetition slots.
 It uses the original frozen configuration and retains the original attempts and scores.
+Observe and comparisons count distinct repetitions included in the retry.
+Question rows keep their original repetition numbers.
 The app checks the selected slots across all linked retries, including later runs created from the same original, and requires acknowledgment when prior actions could repeat.
 A queued retry reserves the selected slots before it starts, so a concurrent request for the same work also requires acknowledgment.
 For an external agent, the app skips the warning only when every attempt was confirmed unsent.

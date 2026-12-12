@@ -1,3 +1,4 @@
+import { countRepetitions } from "../contracts/run-metrics.js";
 import type { CommandInput, RunComparison } from "../contracts.js";
 import { savedTarget } from "../contracts/targets.js";
 import { digest } from "../domain/identity.js";
@@ -37,7 +38,7 @@ export function compareRuns(
       completed: results.filter((r) => r.status === "completed").length,
       failed: results.filter((r) => r.status === "failed").length,
       total: results.length,
-      repetitions: run.manifest.repetitions,
+      repetitions: countRepetitions(results),
     };
     if (run.status !== "completed" || (pass && pass.status !== "completed"))
       warnings.add("Some selected runs or assessments are incomplete.");

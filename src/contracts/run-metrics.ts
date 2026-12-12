@@ -114,3 +114,10 @@ export interface RunMetrics {
   researcher: UsageTotals & { turns: number | null };
   judges: UsageTotals & { calls: number };
 }
+
+// A linked retry retains the source manifest but can select only some repetitions.
+export function countRepetitions(
+  results: readonly { repetition: number }[],
+): number {
+  return new Set(results.map((result) => result.repetition)).size;
+}

@@ -386,3 +386,35 @@ it("compares repeated results without rescanning all original judgments per row"
   }
   expect(reads).toBeLessThanOrEqual(4 * rows.length);
 });
+
+it("counts only represented repetitions when comparing a retry with its source", async () => {
+  const execute = runtime.execute;
+  runtime.execute = async (input) => {
+    if (input.repetition === 2)
+      throw Object.assign(new Error("Fixture failure"), { code: "timeout" });
+    return execute(input);
+  };
+  const { run } = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+    repetitions: 3,
+  });
+  await app.waitForIdle();
+  runtime.execute = execute;
+  const retry = await app.execute("runs.retry-failed", {
+    runId: run.id,
+    idempotencyKey: "retry",
+    acknowledgeDuplicateWork: true,
+  });
+  await app.waitForIdle();
+  expect(retry.results.map((result) => result.repetition)).toEqual([2, 2]);
+  expect(retry.run.manifest.repetitions).toBe(3);
+  for (const evaluatorRevisionId of [undefined, run.manifest.evaluator.id]) {
+    const comparison = await app.execute("runs.compare", {
+      runIds: [run.id, retry.run.id],
+      evaluatorRevisionId,
+    });
+    expect(comparison.rows.map((row) => row.repetitions)).toEqual([3, 1]);
+    expect(comparison.comparable).toBe(false);
+  }
+});

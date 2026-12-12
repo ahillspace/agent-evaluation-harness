@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
@@ -9,11 +9,21 @@ function submission(id: number, value: string) {
   return `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":{"name":"submit_answer","arguments":{"answer":${value}}}}\n`;
 }
 
-async function answerHost() {
+async function answerHost(stringOnly = false) {
   const directory = await mkdtemp(join(tmpdir(), "aeh-answer-wire-"));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const file = join(directory, "answer.json");
-  const { command, args } = helperCommand("answer", file);
+  const format = join(directory, "format.json");
+  if (stringOnly)
+    await writeFile(
+      format,
+      JSON.stringify({ type: "scalar", valueType: "string", nullable: false }),
+    );
+  const { command, args } = helperCommand(
+    "answer",
+    file,
+    ...(stringOnly ? [format] : []),
+  );
   function run(input: string | Buffer, shortWrite = false) {
     const result = spawnSync(
       shortWrite ? "bash" : command,
@@ -119,3 +129,35 @@ it("allows correction of duplicate answer fields before sealing", async () => {
     amount: 43,
   });
 }, 20_000);
+
+function nested(depth: number) {
+  return "[".repeat(depth) + "1" + "]".repeat(depth);
+}
+
+it("rejects answers too deep for an attempt before issuing a receipt", async () => {
+  const { file, run } = await answerHost();
+  const replies = run(
+    submission(1, nested(1001)) +
+      submission(2, nested(999)) +
+      submission(3, nested(998)),
+  );
+  for (const { result } of replies.slice(0, 2))
+    expect(result.content[0].text).toMatch(/deep.*No answer was recorded/i);
+  expect(replies[2].result.content[0].text).toMatch(/Answer recorded/);
+  expect(await readFile(file, "utf8")).toBe('{"answer":' + nested(998) + "}");
+  expect(
+    JSON.parse(await readFile(file + ".rejection.json", "utf8")),
+  ).not.toHaveProperty("answer");
+}, 20000);
+
+it("keeps format rejection details within the failed attempt nesting limit", async () => {
+  const { file, run } = await answerHost(true);
+  const replies = run(submission(1, nested(997)) + submission(2, '"valid"'));
+  expect(replies[0].result.isError).toBe(true);
+  expect(replies[1].result.content[0].text).toMatch(/Answer recorded/);
+  const rejection = JSON.parse(
+    await readFile(file + ".rejection.json", "utf8"),
+  );
+  expect(rejection.error).toMatch(/string/);
+  expect(Object.hasOwn(rejection, "answer")).toBe(false);
+}, 20000);

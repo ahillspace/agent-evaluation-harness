@@ -1,3 +1,4 @@
+import { fitsJsonDepth, sqliteJsonDepth } from "../contracts/json.js";
 import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import { once } from "node:events";
 import {
@@ -334,7 +335,12 @@ if (mode === "connection") {
   ) {
     await writeFile(
       process.argv[3]! + ".rejection.json",
-      JSON.stringify({ error, answer }),
+      // The attempt wraps rejection inside failure.transport.
+      JSON.stringify(
+        fitsJsonDepth(answer, sqliteJsonDepth - 4)
+          ? { error, answer }
+          : { error, answerOmitted: "Too deeply nested to save." },
+      ),
       "utf8",
     );
     toolError(
@@ -401,6 +407,14 @@ if (mode === "connection") {
           await rejectSubmission(
             request.id,
             "Provide finite JSON numbers that retain their precision. Quote exact values as strings when supported.",
+          );
+          continue;
+        }
+        // The recorded answer sits inside attempt.output.
+        if (!fitsJsonDepth(parsed.data, sqliteJsonDepth - 2)) {
+          await rejectSubmission(
+            request.id,
+            "The answer is too deeply nested to save.",
           );
           continue;
         }

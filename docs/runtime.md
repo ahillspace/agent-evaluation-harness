@@ -42,6 +42,8 @@ Claude's `environment` setting adds only documented non-secret variables, valida
 Connection and harness variables take precedence over it.
 Managed harnesses deny default host tools and expose only the selected MCP tools and `submit_answer`.
 The answer helper rejects duplicate JSON field names anywhere in a submission and lets the agent correct the request before sealing an answer.
+Answers with more than 998 nested arrays or objects receive corrective feedback before recording.
+When a rejected value exceeds 996 levels, the rejection journal retains the error without the nested value so the failed attempt can be saved.
 An empty Tableau selection disables the connection bridge.
 Selecting only `*` or `tableau.*` grants all tools on that connection.
 If the selection also includes named tools, only those exact names are enabled.

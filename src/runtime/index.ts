@@ -759,6 +759,8 @@ class LocalRuntime implements RuntimePort {
         agent,
         directory,
         role: "judge",
+        admissionSignal: input.admissionSignal,
+        beforeAdmission: input.beforeAdmission,
         onEvent(event) {
           if (event.type === "runtime.configured" && event.data !== undefined)
             input.onConfigured?.(event.data);

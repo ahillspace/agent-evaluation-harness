@@ -1,7 +1,7 @@
 import type { ResearchTurn, RunRecord } from "../contracts.js";
+import { AppError } from "../domain/errors.js";
 import { researcherUsage } from "../domain/research-usage.js";
 import {
-  durationBudgetReached,
   remainingResearchMs,
   researchBudgetReason,
   type ResearchBudget,
@@ -50,10 +50,21 @@ export function researchJudgeAdmission(
   const { timeoutMs } = run.manifest.limits;
   if (!run.researchSessionId) return { timeoutMs };
   const session = db.researchBudget(run.researchSessionId);
-  const reason = checkResearchBudget(db, usage, session, 0, run.id);
-  const remaining = remainingResearchMs(session);
+  const admission = new AbortController();
+  const beforeAdmission = () => {
+    const reason = checkResearchBudget(db, usage, session, 0, run.id);
+    if (reason) {
+      admission.abort(
+        new AppError("budget_exhausted", `Research budget: ${reason}`),
+      );
+      admission.signal.throwIfAborted();
+    }
+  };
+  // Reject exhausted budgets before setup and recheck after waiting for capacity.
+  beforeAdmission();
   return {
-    timeoutMs: Math.min(timeoutMs, Math.max(1, remaining)),
-    reason: reason ?? (remaining <= 0 ? durationBudgetReached : undefined),
+    timeoutMs: Math.min(timeoutMs, Math.max(1, remainingResearchMs(session))),
+    admissionSignal: admission.signal,
+    beforeAdmission,
   };
 }

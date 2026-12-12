@@ -439,6 +439,76 @@ it.each(["setup", "queue", "queue timeout", "dispatched"])(
   },
 );
 
+it("checks settled target spending again when a queued original judge gets capacity", async () => {
+  const stateDirectory = await mkdtemp(join(tmpdir(), "judge-queue-"));
+  cleanup.push(() => rm(stateDirectory, { recursive: true, force: true }));
+  const runtime = createRuntime({ stateDirectory });
+  cleanup.push(() => runtime.close());
+  vi.spyOn(ConnectionService.prototype, "materialize").mockResolvedValue({
+    env: {},
+    secrets: [],
+    mcp: [],
+  });
+  let finishTarget!: () => void;
+  const queued = new Promise<void>((resolve) => {
+    finishTarget = resolve;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const dispatch = vi.fn();
+  vi.spyOn(ProcessSupervisor.prototype, "run").mockImplementation(
+    async (spec) => {
+      if (spec.args[0] === "--version") return supportedVersion;
+      finishTarget();
+      await gate;
+      spec.beforeAdmission?.();
+      dispatch();
+      return { ...supportedVersion, timedOut: true };
+    },
+  );
+  const { app, sessionId, runId } = await start(
+    {
+      execute: async ({ question }) => {
+        if (question.id === "q1") await queued;
+        return answer;
+      },
+      judge: runtime.judge.bind(runtime),
+    },
+    { maxTotalTokens: 2 },
+    {
+      judge: { ...judge, agent: { ...agent, harness: "claude" } },
+      limits: { concurrency: 2 },
+    },
+    2,
+  );
+  try {
+    await vi.waitFor(async () => {
+      const view = await app.execute("runs.get", { runId });
+      expect(view.progress.completed).toBe(2);
+    });
+  } finally {
+    release();
+  }
+  await app.waitForIdle();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(
+    (await app.execute("research.get", { sessionId })).session.stopReason,
+  ).toBe("Token budget reached.");
+  const { attempts } = await app.execute("runs.get", { runId });
+  for (const attempt of attempts) {
+    const detail = await app.execute("runs.attempt", {
+      runId,
+      attemptId: attempt.id,
+    });
+    expect(detail.assessments[0]?.assessment).toMatchObject({
+      judgeSkipped: true,
+      judgeError: "Research budget: Token budget reached.",
+    });
+  }
+});
+
 it.each([usage, undefined])(
   "withholds the original judge when target spending blocks admission (%j)",
   async (targetUsage) => {

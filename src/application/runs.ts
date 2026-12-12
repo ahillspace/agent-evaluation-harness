@@ -1029,11 +1029,6 @@ export class RunService {
               "Judge interrupted before admission.",
             );
           const admission = researchJudgeAdmission(this.db, this.usage, run);
-          if (admission.reason)
-            throw new AppError(
-              "budget_exhausted",
-              `Research budget: ${admission.reason}`,
-            );
           this.db.append({
             runId: run.id,
             attemptId: attempt.id,
@@ -1059,7 +1054,7 @@ export class RunService {
             {
               ...request,
               artifactDirectory: join(artifactDirectory, "judge"),
-              timeoutMs: admission.timeoutMs,
+              ...admission,
               signal: controller.signal,
             },
           );

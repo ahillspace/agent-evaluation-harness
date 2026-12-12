@@ -1163,6 +1163,8 @@ export interface RuntimePort {
     checkpoint(value: Json): Promise<void>;
   }): Promise<TargetOutput>;
   judge(input: {
+    admissionSignal?: AbortSignal;
+    beforeAdmission?(): void;
     onConfigured?(data: Json): void;
     observationLevel?: "answer-only" | "internal-activity";
     configuration: JudgeConfig;

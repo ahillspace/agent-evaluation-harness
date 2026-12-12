@@ -97,6 +97,11 @@ export async function invokeJudge(
     const judge = usage ? { ...verdict, usage } : verdict;
     return { judge, judgeResponse: jsonSchema.parse(judge) };
   } catch (error) {
+    if (
+      input.admissionSignal?.aborted &&
+      error === input.admissionSignal.reason
+    )
+      throw error;
     const usage = classifyExecutionFailure(error).usage;
     const response =
       error instanceof Error && "evidence" in error

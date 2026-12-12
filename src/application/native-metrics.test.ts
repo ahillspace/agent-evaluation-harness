@@ -1,3 +1,4 @@
+import { canonical } from "../domain/identity.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +185,73 @@ it.each(["codex", "opencode", "claude"] as const)(
           JSON.stringify(e.data)?.includes(JSON.stringify(nested)),
         ),
       ).toBe(true);
+    } finally {
+      await app.close();
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each(["completed", "failed"])(
+  "reopens a %s attempt with a deeply nested native transcript",
+  async (status) => {
+    const dataDirectory = await mkdtemp(join(tmpdir(), "native-transcript-"));
+    const nested = JSON.parse(
+      "[".repeat(1001) + "42" + "]".repeat(1001),
+    ) as Json;
+    const transcript = [
+      { type: "item.completed", item: { ...item("a"), result: nested } },
+    ];
+    const runtime = fixtureRuntime({
+      summarizeActivity: (name, lines) =>
+        summarizeProviderActivity(name, lines, []),
+      async execute({ onEvent }) {
+        onEvent({
+          type: "tool.completed",
+          message: "Done",
+          data: transcript[0],
+        });
+        if (status === "failed")
+          throw Object.assign(new Error("Failed after tool"), {
+            code: "target_failure",
+            evidence: { transcript },
+          });
+        return { answer: 42, text: "42", transcript };
+      },
+    });
+    let app = await createApplication({ dataDirectory, runtime });
+    try {
+      const bank = await app.execute("banks.create", {
+        name: "Test",
+        questions: [{ id: "q", text: "?", expected: 42 }],
+      });
+      const { run } = await app.execute("runs.launch", {
+        agent: fixtureAgent,
+        bankRevisionId: bank.id,
+      });
+      await app.waitForIdle();
+      const before = await app.execute("runs.get", { runId: run.id });
+      expect(before.attempts[0]?.status).toBe(status);
+      await app.close();
+      app = await createApplication({ dataDirectory, runtime });
+      const view = await app.execute("runs.get", { runId: run.id });
+      expect(view.metrics?.tools.harnessCalls).toBe(1);
+      const detail = await app.execute("runs.attempt", {
+        runId: run.id,
+        attemptId: view.attempts[0]!.id,
+      });
+      const { attempt } = detail;
+      if (status === "completed") {
+        expect(detail.assessments[0]?.assessment.deterministic.status).toBe(
+          "correct",
+        );
+        expect(canonical(attempt.output?.transcript)).toBe(
+          canonical(transcript),
+        );
+      } else
+        expect(canonical(attempt.failure?.transport)).toBe(
+          canonical({ transcript }),
+        );
     } finally {
       await app.close();
       await rm(dataDirectory, { recursive: true, force: true });

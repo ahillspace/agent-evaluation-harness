@@ -265,11 +265,53 @@ function readGrade<T extends Grade>(grade: T & { encodedEvidence?: true }): T {
     value === undefined ? undefined : (JSON.parse(value as string) as Json),
   );
 }
-function mapGrades<K extends RecordKind>(
+// A transcript may fit the runtime output limit but exceed SQLite's JSON depth.
+// Keep the tag on the engine record, outside arbitrary provider data.
+function mapAttemptTranscript(
+  attempt: AttemptRecord & { encodedTranscript?: string },
+  reading: boolean,
+): AttemptRecord {
+  const transport = attempt.failure?.transport;
+  const evidence =
+    transport && typeof transport === "object" && !Array.isArray(transport)
+      ? transport
+      : undefined;
+  const transcript = attempt.output
+    ? attempt.output.transcript
+    : evidence?.transcript;
+  if (
+    reading
+      ? attempt.encodedTranscript === undefined
+      : fitsJsonDepth(transcript, sqliteJsonDepth - (attempt.output ? 2 : 3))
+  )
+    return attempt;
+  const { encodedTranscript, ...record } = attempt;
+  const value: Json =
+    encodedTranscript === undefined
+      ? null
+      : (JSON.parse(encodedTranscript) as Json);
+  if (attempt.output) record.output = { ...attempt.output, transcript: value };
+  else if (attempt.failure && evidence)
+    record.failure = {
+      ...attempt.failure,
+      transport: { ...evidence, transcript: value },
+    };
+  return reading
+    ? record
+    : Object.assign(record, { encodedTranscript: canonical(transcript) });
+}
+
+function mapRecordEvidence<K extends RecordKind>(
   kind: K,
   record: RecordMap[K],
-  transform: <T extends Grade>(grade: T) => T,
+  mode: "read" | "store",
 ): RecordMap[K] {
+  if (kind === "attempt")
+    return mapAttemptTranscript(
+      record as AttemptRecord,
+      mode === "read",
+    ) as RecordMap[K];
+  const transform = mode === "read" ? readGrade : storeGrade;
   if (kind === "jevAssessment")
     return transform(record as JevAssessmentRecord) as RecordMap[K];
   if (kind === "assessment")
@@ -290,7 +332,7 @@ function readRecord<K extends RecordKind>(
   kind: K,
   value: string,
 ): RecordMap[K] {
-  return mapGrades(kind, JSON.parse(value) as RecordMap[K], readGrade);
+  return mapRecordEvidence(kind, JSON.parse(value) as RecordMap[K], "read");
 }
 
 const originalPass = `records.id='original_' || json_extract(records.value,'$.source') || '_' || records.run_id`;
@@ -697,7 +739,7 @@ export class Database {
       .run(
         kind,
         record.id,
-        canonical(mapGrades(kind, record, storeGrade)),
+        canonical(mapRecordEvidence(kind, record, "store")),
         immutable || policies[kind].appendOnly ? 1 : 0,
       );
     return record;
@@ -741,7 +783,7 @@ export class Database {
         "UPDATE records SET value=? WHERE kind=? AND id=? AND immutable=0",
       )
       .run(
-        this.updateValue(kind, mapGrades(kind, record, storeGrade)),
+        this.updateValue(kind, mapRecordEvidence(kind, record, "store")),
         kind,
         record.id,
       );
@@ -992,7 +1034,7 @@ export class Database {
   attemptTranscript(attemptId: string): Json | undefined {
     const row = this.db
       .prepare(
-        "SELECT json_quote(COALESCE(json_extract(value,'$.output.transcript'),json_extract(value,'$.failure.transport.transcript'))) AS transcript FROM records WHERE kind='attempt' AND id=?",
+        "SELECT COALESCE(json_extract(value,'$.encodedTranscript'),json_quote(COALESCE(json_extract(value,'$.output.transcript'),json_extract(value,'$.failure.transport.transcript')))) AS transcript FROM records WHERE kind='attempt' AND id=?",
       )
       .get(attemptId);
     const transcript = row
@@ -1003,7 +1045,7 @@ export class Database {
   attemptSummaries(runId: string): AttemptSummary[] {
     return this.db
       .prepare(
-        `SELECT json_remove(value,'$.output','$.adapterCheckpoint','$.failure.transport') AS metadata,
+        `SELECT json_remove(value,'$.encodedTranscript','$.output','$.adapterCheckpoint','$.failure.transport') AS metadata,
       ${historicalPause} AS historical_pause,
       COALESCE(json_extract(value,'$.output.usage'),json_extract(value,'$.failure.classification.usage')) AS usage,
       json_type(value,'$.output') IS NOT NULL AS has_output,

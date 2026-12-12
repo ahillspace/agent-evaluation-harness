@@ -980,22 +980,28 @@ export class AssessmentPassService {
     this.pendingSelections.delete(runId);
     return { selectedAssessmentPassId: passId };
   }
-  // Only the latest pending action for this run can still choose its score.
-  private readonly pendingSelections = new Map<string, symbol>();
+  // Keep request order while newer scores are unresolved. An explicit choice
+  // clears the whole list, so no earlier request can replace it.
+  private readonly pendingSelections = new Map<string, { passId?: string }[]>();
   private async scoringIntent(
     runId: string,
     score: () => Promise<AssessmentPass>,
   ): Promise<AssessmentPass> {
-    const intent = Symbol();
-    this.pendingSelections.set(runId, intent);
+    const pending = this.pendingSelections.get(runId) ?? [];
+    const intent: { passId?: string } = {};
+    pending.push(intent);
+    this.pendingSelections.set(runId, pending);
     try {
       const pass = await score();
-      if (this.pendingSelections.get(runId) === intent)
-        this.select(runId, pass.id);
+      intent.passId = pass.id;
       return pass;
     } finally {
-      if (this.pendingSelections.get(runId) === intent)
-        this.pendingSelections.delete(runId);
+      if (this.pendingSelections.get(runId) === pending) {
+        if (!intent.passId) pending.splice(pending.indexOf(intent), 1);
+        const latest = pending.at(-1);
+        if (!latest) this.pendingSelections.delete(runId);
+        else if (latest.passId) this.select(runId, latest.passId);
+      }
     }
   }
   // A second request can arrive while the first resolves the judge, before

@@ -332,6 +332,8 @@ An empty eligible basis is not comparable.
 A deterministic score still requires a verdict for each eligible slot after human review.
 A note alone leaves a missing verdict unresolved.
 Selecting a pass persists a Run preference without changing its manifest or historical research decisions.
+When saved scoring requests overlap, the latest successful request selects its score unless the user has since made another selection.
+A request rejected before scoring does not cancel selection of an earlier score.
 
 Run duration is elapsed wall time and includes pauses.
 Full attempt latency starts when the harness records the attempt.

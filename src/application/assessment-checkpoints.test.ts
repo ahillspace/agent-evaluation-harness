@@ -48,6 +48,55 @@ async function launch() {
   await app.waitForIdle();
   return run.id;
 }
+it.each([true, false])(
+  "selects a saved score despite a rejected request (reject first %s)",
+  async (rejectFirst) => {
+    const runId = await launch();
+    const entered = gate(),
+      finish = gate(),
+      resolving = gate(),
+      reject = gate();
+    runtime.judge = async () => {
+      entered.release();
+      await finish.wait;
+      return { verdict: true };
+    };
+    const score = app.execute<"runs.assess">("runs.assess", {
+      runId,
+      name: "Valid",
+      source: "llm",
+      judge,
+    });
+    await entered.wait;
+    runtime.resolveAgent = async () => {
+      resolving.release();
+      await reject.wait;
+      throw new Error("Unavailable judge");
+    };
+    const rejected = expect(
+      app.execute<"runs.assess">("runs.assess", {
+        runId,
+        name: "Rejected",
+        source: "llm",
+        judge,
+      }),
+    ).rejects.toThrow(/Unavailable judge/);
+    await resolving.wait;
+    if (rejectFirst) {
+      reject.release();
+      await rejected;
+    }
+    finish.release();
+    const saved = await score;
+    if (!rejectFirst) {
+      reject.release();
+      await rejected;
+    }
+    const view = await app.execute("runs.get", { runId });
+    expect(view.selectedAssessmentPassId).toBe(saved.id);
+    expect(view.assessmentPasses).toHaveLength(2);
+  },
+);
 it("keeps a later score choice through judge resolution, assessment and retry", async () => {
   const runId = await launch();
   const original = (await app.execute("runs.get", { runId }))

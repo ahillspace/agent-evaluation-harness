@@ -88,7 +88,7 @@ function validCell(value: Json, column: Column): boolean {
   return typeof value === column.type;
 }
 
-function readTable(value: ObjectValue): Table {
+function readTable(value: ObjectValue, submissionSettings?: Settings): Table {
   if (
     !Array.isArray(value.columns) ||
     !value.columns.length ||
@@ -118,8 +118,13 @@ function readTable(value: ObjectValue): Table {
     names.add(column.name);
     return {
       name: column.name,
-      type: column.type,
-      nullable: column.nullable === true,
+      type:
+        (column.type === "date" || column.type === "datetime") &&
+        submissionSettings?.columnRules?.[column.name]?.dateComparison
+          ? "string"
+          : column.type,
+      // A valid submitted declaration cannot override the public null rules.
+      nullable: submissionSettings !== undefined || column.nullable === true,
     };
   });
   const rows = value.rows.map((row) => {
@@ -281,24 +286,7 @@ function compareTables(
       settings,
     );
     if (invalid) return invalid;
-    // Submitted schema cannot narrow the accepted reference structure or forbid a public null.
-    actual = readTable({
-      ...renamed,
-      columns: Array.isArray(renamed.columns)
-        ? renamed.columns.map((column) =>
-            record(column)
-              ? {
-                  ...column,
-                  nullable: true,
-                  ...((column.type === "date" || column.type === "datetime") &&
-                  settings.columnRules?.[String(column.name)]?.dateComparison
-                    ? { type: "string" }
-                    : {}),
-                }
-              : column,
-          )
-        : renamed.columns!,
-    });
+    actual = readTable(renamed, settings);
     validateOrderingKeys(renamed.order_by, actual, aliases);
   } catch (error) {
     return verdict(

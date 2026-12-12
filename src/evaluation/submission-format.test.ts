@@ -122,3 +122,27 @@ it("checks explicit nullability even when a custom evaluator returns true", asyn
     ).status,
   ).toBe("incorrect");
 });
+
+it("validates submitted nullable declarations without narrowing public null rules", async () => {
+  const column = { name: "value", type: "decimal", nullable: true };
+  const format: AnswerFormat = {
+    type: "table",
+    columns: [{ name: "value", type: "decimal", nullable: true }],
+  };
+  const expected = { ...format, rows: [{ value: null }] };
+  const submit = (nullable: Json) =>
+    grade(
+      expected,
+      { ...expected, columns: [{ ...column, nullable }] },
+      settings(),
+      format,
+    );
+  for (const nullable of ["false", {}, null, 1])
+    expect(await submit(nullable)).toMatchObject({
+      status: "incorrect",
+      details: { reason: "invalid_submission" },
+      explanation: expect.stringContaining("nullable"),
+    });
+  for (const nullable of [true, false])
+    expect((await submit(nullable)).status).toBe("correct");
+});

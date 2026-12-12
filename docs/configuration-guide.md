@@ -138,6 +138,7 @@ Review the connection in **Settings**, then retry discovery.
 If the launch response is lost, retry the same settings in that tab to reopen the original run or research session.
 Setup keeps a separate retry key for each unconfirmed request and sends no request if it cannot retain the key.
 An older launch that omitted connection settings or included disabled early stopping guidance can report a conflict when retried.
+Setup sends the reviewed connection settings with the original retry key even if the older editor also used a different default judge prompt.
 Check **Results** for that run before starting another evaluation.
 A successful launch clears the draft and its matching retry key.
 **Reset** discards the draft and all pending Setup retry keys for this tab and workspace.

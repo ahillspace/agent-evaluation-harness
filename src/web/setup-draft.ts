@@ -94,6 +94,10 @@ export async function launchDigest(
   if (draft && Object.keys(draft.reviewedSettings).length) {
     const unbound = { ...draft, reviewedSettings: {} };
     const baseline = createLaunch(unbound);
+    // Rebuilding connections must preserve the judge prompt of this retry candidate.
+    const judge = ("baseline" in input ? input.baseline : input).judge;
+    if (baseline.judge.agent && judge.agent)
+      baseline.judge.agent.systemPrompt = judge.agent.systemPrompt;
     previous.push(
       "baseline" in input ? createResearchLaunch(unbound, baseline) : baseline,
     );

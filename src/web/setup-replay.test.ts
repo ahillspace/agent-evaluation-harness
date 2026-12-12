@@ -1,4 +1,13 @@
-import { judgeSchema } from "../contracts.js";
+import { managedAgent } from "../contracts/targets.js";
+import {
+  updateSetupConnection,
+  changedSetupConnections,
+} from "./setup-discovery.js";
+import {
+  type ConnectionRecord,
+  judgeSchema,
+  researchSchema,
+} from "../contracts.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createLaunch, createResearchLaunch, initialSetup } from "./drafts.js";
 import {
@@ -172,5 +181,84 @@ it.each([false, true])(
       "baseline" in fresh.input ? fresh.input.baseline : fresh.input;
     expect(launch.judge.agent?.systemPrompt).toBe("Reviewed");
     expect(reserveLaunchKey("w", fresh.digest)).not.toBe(key);
+  },
+);
+
+it.each([
+  [false, "legacy"],
+  [false, "current"],
+  [true, "legacy"],
+  [true, "current"],
+] as const)(
+  "keeps the pending key after reviewing a gateway and upgrading an edited judge (research %s, %s digest)",
+  async (research, format) => {
+    const gateway: ConnectionRecord = {
+      id: "gateway",
+      name: "Gateway",
+      provider: "openai",
+      credentialFields: ["apiKey"],
+      hasCredentials: true,
+      settings: draft.reviewedSettings.gateway,
+    };
+    const originalJudge = judgeSchema.parse({
+      enabled: true,
+      instructions: "Earlier",
+      agent: { harness: "codex", model: "judge" },
+    });
+    const edited = {
+      ...draft,
+      research,
+      judge: true,
+      judgeModel: "judge",
+      judgeInstructions: "Edited",
+      originalJudge,
+      reviewedSettings: {},
+      allowResearcherStop: false,
+      stopGuidance: "Previously included",
+      questionSelection: "selected" as const,
+      questionIds: questions.map((q) => q.id),
+    };
+    const request = createLaunch(edited);
+    request.judge.agent!.systemPrompt = originalJudge.agent!.systemPrompt;
+    const previous = research
+      ? researchSchema.parse({
+          ...createResearchLaunch(edited, request),
+          stopGuidance: edited.stopGuidance,
+        })
+      : request;
+    const key = crypto.randomUUID();
+    storage.set(
+      "retry:w",
+      JSON.stringify({
+        key,
+        digest: (await launchDigest(previous, source))[format],
+      }),
+    );
+    const restored = decodeSetupDraft(
+      encodeSetupDraft(edited, "evaluation", source),
+    )!.draft;
+    expect(changedSetupConnections(restored, [gateway])).toEqual([gateway]);
+    const reviewed = updateSetupConnection(restored, gateway);
+    const prepare = (judgeInstructions: string) =>
+      prepareSetupLaunch(
+        { ...reviewed, judgeInstructions },
+        source,
+        [gateway],
+        questions,
+        "w",
+      );
+    const retry = await prepare("Edited");
+    expect(reserveLaunchKey("w", retry.digest)).toBe(key);
+    const baseline =
+      "baseline" in retry.input ? retry.input.baseline : retry.input;
+    expect(baseline.questionIds).toEqual(["a", "b"]);
+    expect(managedAgent(baseline.target).connections[0]?.settings).toEqual(
+      gateway.settings,
+    );
+    expect(retry.input).not.toHaveProperty("stopGuidance");
+    expect(reserveLaunchKey("w", (await prepare("Edited")).digest)).toBe(key);
+    expect(reserveLaunchKey("w", (await prepare("Different")).digest)).not.toBe(
+      key,
+    );
   },
 );

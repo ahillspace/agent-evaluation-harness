@@ -5,13 +5,8 @@ function record(value: Json): value is Record<string, Json> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function display(value: Json | undefined): string {
-  return value === undefined
-    ? "Not recorded"
-    : value === null
-      ? "NULL"
-      : typeof value === "object"
-        ? JSON.stringify(value)
-        : String(value);
+  if (value === undefined) return "Not recorded";
+  return value === null ? "NULL" : JSON.stringify(value);
 }
 
 function AnswerTable({
@@ -66,7 +61,7 @@ export function Answer({
   if (value === undefined) return <span className="subtle">Not recorded</span>;
   if (value === null) return <span className="answer-value mono">NULL</span>;
   if (typeof value !== "object")
-    return <div className="answer-value">{String(value)}</div>;
+    return <div className="answer-value">{display(value)}</div>;
   if (Array.isArray(value) && value.length > 0 && value.every(record)) {
     const columns = Object.keys(value[0]!);
     const flat =

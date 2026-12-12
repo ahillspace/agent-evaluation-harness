@@ -1595,7 +1595,7 @@ tr:last-child td {
 }
 .answer-table td {
   color: var(--text);
-  white-space: nowrap;
+  white-space: pre;
 }
 .typed-answer > small {
   font: 11px var(--mono);

@@ -79,3 +79,18 @@ describe("recorded answer presentation", () => {
     );
   });
 });
+
+it.each(["42", "true", "NULL", "", "  ", "line\nbreak", "Not recorded"])(
+  "shows JSON text %j explicitly in answers and table cells",
+  (text) => {
+    const quoted = JSON.stringify(text).replaceAll('"', "&quot;");
+    for (const reference of [true, false]) {
+      expect(
+        renderToStaticMarkup(<Answer value={text} reference={reference} />),
+      ).toContain(quoted);
+    }
+    expect(renderToStaticMarkup(<Answer value={[{ cell: text }]} />)).toContain(
+      `<td>${quoted}</td>`,
+    );
+  },
+);

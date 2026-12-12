@@ -220,6 +220,7 @@ Use **Retry missing scores** after resolving judge failures; this creates anothe
 ## Review judgments and reference issues
 
 Choose **Review judgments** on the selected score to record human decisions and notes.
+The recorded and expected answers show JSON strings in quotes, including `""` for an empty string.
 The new human score retains unchanged judgments and links to its parent.
 Original computed scores remain available.
 

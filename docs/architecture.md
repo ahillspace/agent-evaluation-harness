@@ -171,6 +171,7 @@ OpenCode uses the version 2.3.2 configuration and CLI contract, native tool sche
 Resuming OpenCode first checks local session metadata without starting MCP servers or calling a model, because its native resume command otherwise creates a missing session with the requested ID.
 When OpenCode exceeds the tool call limit or truncates a tool result, the runtime stops the process and records the failure without grading the answer.
 It still processes complete usage packets received during shutdown within the process output limit.
+Buffered steps count toward usage without clearing or replacing the response saved at the tool failure.
 Bedrock forwards initialization instructions, complete input schemas, recoverable JSON-RPC errors, and available resource readers through Converse.
 Its provider projection preserves text and structured data, renders supported image and PDF content, and excludes client-private `_meta` from model requests.
 Unsupported media fails explicitly; it is never silently treated as usable text.

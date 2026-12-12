@@ -255,3 +255,61 @@ it.each([true, false])(
     }
   },
 );
+
+it.each([
+  { excess: false, truncated: true, finished: false },
+  { excess: true, truncated: false, finished: true },
+  { excess: true, truncated: true, finished: false },
+])(
+  "preserves the response at the OpenCode tool failure after reopening (excess $excess, truncated $truncated)",
+  async ({ excess, truncated, finished }) => {
+    const response = "Checking the table.";
+    const { app, baseline, dataDirectory } = await setup([
+      { type: "text", part: { messageID: "old", text: "Earlier message." } },
+      { type: "step_start", part: { messageID: "first" } },
+      { type: "text", part: { messageID: "first", text: response } },
+      ...(excess ? [resource("a")] : []),
+      resource("b", truncated),
+      finish("first"),
+      { type: "step_start", part: { messageID: "later" } },
+      { type: "text", part: { messageID: "later", text: "Later message." } },
+      ...(finished ? [finish("later")] : []),
+    ]);
+    const { run } = await app.execute<"runs.launch">("runs.launch", {
+      ...baseline,
+      agent: { ...agent, settings: { maxTurns: 1 } },
+      limits: { maxOutputBytes: 4096 },
+    });
+    await app.waitForIdle();
+    await app.close();
+    const reopened = await createApplication({
+      dataDirectory,
+      runtime: fixtureRuntime(),
+    });
+    try {
+      const runId = run.id;
+      const view = await reopened.execute("runs.get", { runId });
+      const { attempt, assessments } = await reopened.execute("runs.attempt", {
+        runId,
+        attemptId: view.attempts[0]!.id,
+      });
+      expect(assessments).toHaveLength(0);
+      expect(attempt.failure?.code).toBe(
+        excess ? "target_failure" : "output_limit",
+      );
+      expect(view.events.filter((e) => e.type === "usage")).toHaveLength(
+        finished ? 2 : 1,
+      );
+      if (finished)
+        expect(attempt.failure?.classification?.usage).toMatchObject({
+          inputTokens: 52,
+          outputTokens: 6,
+          costUsd: 0.2,
+        });
+      else expect(attempt.failure?.classification?.usage).toBeUndefined();
+      expect(attempt.failure?.transport).toHaveProperty("text", response);
+    } finally {
+      await reopened.close();
+    }
+  },
+);

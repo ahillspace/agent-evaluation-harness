@@ -1322,13 +1322,16 @@ class LocalRuntime implements RuntimePort {
               "continuity_failed",
               "The provider changed conversations during a turn.",
             );
-          // After an OpenCode tool limit only drain metering already in the pipe.
-          if (
-            toolLimit.signal.aborted &&
-            raw.type !== "step_start" &&
-            raw.type !== "step_finish"
-          )
+          if (input.agent.harness === "opencode" && raw.type === "step_start")
+            invocationUsage.startStep(raw.part);
+          // Buffered steps affect usage, but cannot start a new reply after failure.
+          if (toolLimit.signal.aborted) {
+            if (raw.type === "step_finish" && event?.type === "usage") {
+              invocationUsage.add(event.data);
+              input.onEvent?.(event);
+            }
             return;
+          }
           const admitted = reserveNativeTools(
             input.agent.harness,
             event,
@@ -1354,8 +1357,6 @@ class LocalRuntime implements RuntimePort {
               data: usage as Json,
             });
           }
-          if (input.agent.harness === "opencode" && raw.type === "step_start")
-            invocationUsage.startStep(raw.part);
           if (
             input.agent.harness === "opencode" &&
             input.role !== "target" &&

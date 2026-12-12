@@ -3,11 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createApplication } from "../src/application/application.js";
+import { ConnectionService } from "../src/runtime/connections.js";
 import { createRuntime } from "../src/runtime/index.js";
 import { ProcessSupervisor } from "../src/runtime/process-supervisor.js";
 import { fixtureAgent } from "./fixtures/application.js";
 
-it("resumes every repetition after restoring the Codex bundled catalog", async () => {
+it.each(["Codex catalog", "Tableau session"] as const)(
+  "resumes every repetition after repairing the %s",
+  checkResume,
+);
+
+async function checkResume(setup: "Codex catalog" | "Tableau session") {
   const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-setup-"));
   const runtime = createRuntime({ stateDirectory: dataDirectory });
   let repaired = false,
@@ -20,7 +26,7 @@ it("resumes every repetition after restoring the Codex bundled catalog", async (
         await writeFile(join(spec.cwd, "answer.json"), '{"answer":42}');
       }
       return {
-        exitCode: catalog && !repaired ? 1 : 0,
+        exitCode: setup === "Codex catalog" && catalog && !repaired ? 1 : 0,
         stdout: catalog ? '{"models":[{"slug":"test"}]}' : "",
         stderr: "",
         interrupted: false,
@@ -30,6 +36,25 @@ it("resumes every repetition after restoring the Codex bundled catalog", async (
       };
     },
   );
+  if (setup === "Tableau session") {
+    vi.spyOn(ConnectionService.prototype, "materialize").mockImplementation(
+      async () => ({
+        env: {},
+        secrets: [],
+        mcp: ["tableau", "tableau1"].map((name) => ({
+          name,
+          command: "fixture",
+          args: [],
+          tools: ["query"],
+          env: {
+            AUTH: "pat",
+            SERVER: "https://fixture.invalid",
+            PAT_VALUE: repaired ? name : "shared",
+          },
+        })),
+      }),
+    );
+  }
   const app = await createApplication({ dataDirectory, runtime });
   try {
     const bank = await app.execute("banks.create", {
@@ -63,4 +88,4 @@ it("resumes every repetition after restoring the Codex bundled catalog", async (
     await app.close();
     await rm(dataDirectory, { recursive: true, force: true });
   }
-});
+}

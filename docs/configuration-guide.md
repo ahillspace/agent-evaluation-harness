@@ -257,6 +257,7 @@ Resume does not restore an operating-system process.
 If Codex cannot prepare its bundled model catalog before starting the target, repair the Codex installation and choose **Resume** to retry the unfinished question.
 If a saved connection is unavailable or its settings have changed before a managed request starts, the run halts with the question unfinished.
 Restore the original connection settings and supply valid credentials in **Settings**, then choose **Resume** to continue that question.
+If two connections share a Tableau session on one server, assign each a distinct token before resuming.
 After a restart, the engine reconciles interrupted work before admitting new requests.
 A cleanup failure remains visible and blocks unsafe admission.
 If cleanup is unresolved, restart the engine to retry recovery before resuming work.

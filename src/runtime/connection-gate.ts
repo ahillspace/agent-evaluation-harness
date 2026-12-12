@@ -21,7 +21,14 @@ export class ConnectionGate {
         new Error(
           "Use a different Tableau token for each connection to the same server.",
         ),
-        { code: "configuration_error" },
+        {
+          code: "configuration_error",
+          executionFailure: {
+            category: "configuration",
+            transient: false,
+            retrySafety: "not-started",
+          },
+        },
       );
     let notified = false;
     while (keys.some((key) => this.held.has(key))) {

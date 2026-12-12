@@ -1155,6 +1155,23 @@ class LocalRuntime implements RuntimePort {
     const partialEvidence = () =>
       input.role !== "researcher" && transcript.length ? evidence() : undefined;
     const invocationUsage = new HarnessUsage(input.agent.harness);
+    const partialFailure = (
+      code: string,
+      message: string,
+      category: ExecutionFailure["category"],
+      retrySafety: ExecutionFailure["retrySafety"] = "unknown",
+    ) =>
+      new RuntimeFailure(
+        code,
+        message,
+        {
+          category,
+          transient: false,
+          retrySafety,
+          usage: invocationUsage.value(),
+        },
+        partialEvidence(),
+      );
     const release = await acquireConnections();
     let failure: unknown;
     let result;
@@ -1348,20 +1365,15 @@ class LocalRuntime implements RuntimePort {
         (error instanceof RuntimeFailure && error.executionFailure)
       )
         throw error;
-      failure = new RuntimeFailure(
+      failure = partialFailure(
         record(error) && typeof error.code === "string"
           ? error.code
           : "infrastructure_failure",
         error instanceof Error
           ? redact(error.message, secrets)
           : "The native invocation failed.",
-        {
-          category: "harness",
-          transient: false,
-          retrySafety: toolActivity ? "unsafe" : "unknown",
-          usage: invocationUsage.value(),
-        },
-        partialEvidence(),
+        "harness",
+        toolActivity ? "unsafe" : "unknown",
       );
       throw failure;
     } finally {
@@ -1373,42 +1385,24 @@ class LocalRuntime implements RuntimePort {
     }
     // The process may have exited before Halt or timeout reached cleanup.
     if (result.interrupted || input.signal.aborted)
-      throw new RuntimeFailure(
+      throw partialFailure(
         "interrupted",
         "The invocation was interrupted.",
-        {
-          category: "unknown",
-          transient: false,
-          retrySafety: "unknown",
-          usage: invocationUsage.value(),
-        },
-        partialEvidence(),
+        "unknown",
       );
     if (result.timedOut)
-      throw new RuntimeFailure(
+      throw partialFailure(
         "timeout",
         "The invocation exceeded its time limit.",
-        {
-          category: "timeout",
-          transient: false,
-          retrySafety: "unknown",
-          usage: invocationUsage.value(),
-        },
-        partialEvidence(),
+        "timeout",
       );
     if (result.outputLimited || result.invalidOutput)
-      throw new RuntimeFailure(
+      throw partialFailure(
         result.outputLimited ? "output_limit" : "invalid_response",
         result.outputLimited
           ? "The invocation exceeded its output limit."
           : "The provider emitted invalid UTF-8 output.",
-        {
-          category: "harness",
-          transient: false,
-          retrySafety: "unknown",
-          usage: invocationUsage.value(),
-        },
-        partialEvidence(),
+        "harness",
       );
     const receiptOnlyLimit =
       input.agent.harness === "claude" &&

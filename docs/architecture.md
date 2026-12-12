@@ -199,6 +199,7 @@ It excludes banks, gold answers, transcripts, and prior configuration history.
 The researcher requests evidence explicitly through a restricted read interface.
 Gold retrieval creates an audit event.
 Each later turn resumes the exact provider conversation ID.
+Bedrock refuses to resume a checkpoint with invalid UTF-8 or repeated JSON fields before invoking the provider.
 An empty, settled Bedrock checkpoint receives the initial instructions on that same conversation after interruption.
 An unresolved evidence helper shutdown halts new work while preserving the received decision and usage for recovery.
 Startup finishes a saved session cancellation on its current child after recovering resources.

@@ -1,4 +1,7 @@
-import { duplicateJsonMembers } from "../contracts/json-members.js";
+import {
+  duplicateJsonMembers,
+  hasDuplicateJsonMembers,
+} from "../contracts/json-members.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { writeFile, rename } from "node:fs/promises";
@@ -234,7 +237,17 @@ export async function readBedrockHistory(
         "Bedrock conversation history exceeds the output limit.",
         "output_limit",
       );
-    return conversationSchema.parse(JSON.parse(bytes.toString("utf8")));
+    const text = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    }).decode(bytes);
+    const history: unknown = JSON.parse(text);
+    if (hasDuplicateJsonMembers(text))
+      throw new BedrockFailure(
+        "The saved Bedrock conversation contains duplicate JSON fields.",
+        "continuity_failed",
+      );
+    return conversationSchema.parse(history);
   } catch (error) {
     if (error instanceof BedrockFailure) throw error;
     throw new BedrockFailure(

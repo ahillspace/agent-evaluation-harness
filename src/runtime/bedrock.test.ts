@@ -246,8 +246,34 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
           "utf8",
         ),
       );
-      saved.pending = true;
       const { writeFile } = await import("node:fs/promises");
+      const history = JSON.stringify(saved);
+      const corrupt = Buffer.from(history);
+      const offset = corrupt.indexOf("First research turn");
+      expect(offset).toBeGreaterThan(0);
+      corrupt[offset] = 0xff;
+      const before = requests.length;
+      for (const damaged of [
+        corrupt,
+        history.replace('"pending":false', '"pending":true,"pending":false'),
+        history.replace(
+          '"text":"First research turn"',
+          '"text":"Lost","text":"First research turn"',
+        ),
+      ]) {
+        const file = path.join(directory, "bedrock-conversation.json");
+        await writeFile(file, damaged);
+        await expect(
+          invokeBedrock({
+            ...input,
+            role: "researcher",
+            conversationId: first.conversationId,
+          }),
+        ).rejects.toMatchObject({ code: "continuity_failed" });
+        expect(requests).toHaveLength(before);
+        expect(await readFile(file)).toEqual(Buffer.from(damaged));
+      }
+      saved.pending = true;
       await writeFile(
         path.join(directory, "bedrock-conversation.json"),
         JSON.stringify(saved),

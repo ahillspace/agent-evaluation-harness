@@ -1209,6 +1209,13 @@ class LocalRuntime implements RuntimePort {
             return;
           }
           const event = normalizeEvent(input.agent.harness, raw);
+          // A repeated receipt must have unambiguous call and result IDs.
+          if (
+            input.agent.harness === "claude" &&
+            event?.type.startsWith("tool.") &&
+            hasDuplicateJsonMembers(line)
+          )
+            transcriptComplete = false;
           const ambiguousMessage =
             "Provider usage unavailable due to duplicate JSON members.";
           const ambiguousUsage =

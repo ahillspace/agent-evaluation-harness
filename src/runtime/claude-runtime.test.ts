@@ -197,7 +197,54 @@ it("accepts a turn limit only after a confirmed submission and a matched answer 
     answer: 42,
     usage: { inputTokens: 10, outputTokens: 15 },
   });
+  const terminal = JSON.stringify(limit);
+  const ambiguous = terminal.replace(
+    '"input_tokens":10',
+    '"input_tokens":500,"input_\\u0074okens":10',
+  );
+  for (const packet of [
+    ambiguous,
+    terminal.replace('"usage":', '"usage":{"input_tokens":500},"usage":'),
+    terminal.replace(
+      '"usage":',
+      '"total_cost_usd":5,"total_cost_usd":1,"usage":',
+    ),
+  ]) {
+    const output = await execute({
+      events: [...first, call("b"), receipt, packet],
+      answer: 42,
+    });
+    expect(output).toMatchObject({ answer: 42 });
+    expect(output.usage).toBeUndefined();
+    expect(output).toHaveProperty("transcript.4", packet);
+  }
   for (const invalid of [
+    [...first, call("b"), receipt, ambiguous, ambiguous],
+    [
+      ...first,
+      call("b"),
+      receipt,
+      ambiguous.replace(
+        '"terminal_reason":',
+        '"terminal_reason":"api_error","terminal_reason":',
+      ),
+    ],
+    [
+      ...first,
+      call("b"),
+      receipt,
+      ambiguous.replace('"stop_reason":"tool_use"', '"other":"tool_use"'),
+    ],
+    [
+      ...first,
+      call("b"),
+      JSON.stringify(receipt).replace(
+        '"tool_use_id":',
+        '"tool_use_id":"other","tool_use_id":',
+      ),
+      limit,
+    ],
+    [...first, call("b"), ambiguous],
     [call("b"), receipt, limit],
     [call("a"), call("b"), first[1], receipt, limit],
     [...first, call("a"), reply("a", immutableAnswerReceipt, true), limit],

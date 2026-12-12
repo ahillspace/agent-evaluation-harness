@@ -1,3 +1,4 @@
+import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import path from "node:path";
 import type { Json, RuntimeEvent } from "../contracts.js";
 import type { ProcessSpec } from "./process-supervisor.js";
@@ -140,7 +141,19 @@ const record = (value: unknown): value is Record<string, unknown> =>
 // Only excuse that native limit when every tool call settled and the final
 // turn exclusively repeated an already acknowledged submission.
 export function claudeReceiptAtLimit(transcript: Json[]): boolean {
-  const result = transcript.at(-1);
+  const terminal = transcript.at(-1);
+  let result: unknown = terminal;
+  if (typeof terminal === "string") {
+    // Ambiguous metering is retained as redacted wire text. It cannot
+    // establish usage, but independent terminal controls can still be checked.
+    try {
+      result = JSON.parse(terminal);
+    } catch {
+      return false;
+    }
+    if (hasDuplicateJsonMembers(terminal, new Set(["usage", "total_cost_usd"])))
+      return false;
+  }
   if (
     !record(result) ||
     result.type !== "result" ||
@@ -156,8 +169,7 @@ export function claudeReceiptAtLimit(transcript: Json[]): boolean {
   const calls = new Map<string, "tool" | "answer" | "repeat" | "done">();
   let recorded = false;
   let receipt = false;
-  for (const line of transcript) {
-    if (line === result) break;
+  for (const line of transcript.slice(0, -1)) {
     if (!record(line) || line.type === "result" || line.type === "error")
       return false;
     if (line.type !== "assistant" && line.type !== "user") continue;

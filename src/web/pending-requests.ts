@@ -1,3 +1,9 @@
+import {
+  agentSchema,
+  type JudgeConfig,
+  type CommandInput,
+  type LaunchInput,
+} from "../contracts.js";
 import { z } from "zod";
 import { canonical } from "../contracts/canonical.js";
 
@@ -17,6 +23,28 @@ export async function sha256(text: string): Promise<string> {
 
 export function requestDigest(input: unknown): Promise<string> {
   return sha256(canonical(input));
+}
+
+// Earlier editors kept the inherited target prompt even after a rubric edit.
+// The engine checks the whole request, so replay the matching body as well as its key.
+export function previousJudgeRequest<
+  T extends LaunchInput | CommandInput<"runs.assess" | "runs.retry-assessment">,
+>(input: T, original?: JudgeConfig): T | undefined {
+  if (!("judge" in input)) return;
+  const prompt = original?.agent?.systemPrompt;
+  const { judge } = input;
+  if (
+    prompt !== agentSchema.shape.systemPrompt.parse(undefined) ||
+    prompt === original?.instructions ||
+    !judge?.agent ||
+    judge.agent.systemPrompt !== judge.instructions ||
+    judge.instructions === prompt
+  )
+    return;
+  return {
+    ...input,
+    judge: { ...judge, agent: { ...judge.agent, systemPrompt: prompt } },
+  };
 }
 
 const storageError =

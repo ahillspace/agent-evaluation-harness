@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   clearRequestKey,
   pendingRequests,
+  previousJudgeRequest,
   requestDigest,
   reserveRequestKey,
   sha256,
@@ -126,13 +127,29 @@ export async function prepareSetupLaunch(
   questions: Array<{ id: string }>,
   storageKey: string | undefined,
 ) {
+  const pending = storageKey ? pendingRequests(`retry:${storageKey}`) : [];
+  const matches = (hashes: LaunchHashes) =>
+    pending.some(
+      ({ digest }) =>
+        digest === hashes.current || hashes.aliases.includes(digest),
+    );
   const prepare = async (value: SetupDraft) => {
+    const prepareBaseline = async (baseline: LaunchInput) => {
+      const input =
+        value.research && value.targetKind === "managed"
+          ? createResearchLaunch(value, baseline)
+          : baseline;
+      return { input, digest: await launchDigest(input, source, value) };
+    };
     const baseline = createLaunch(value, connections);
-    const input =
-      value.research && value.targetKind === "managed"
-        ? createResearchLaunch(value, baseline)
-        : baseline;
-    return { input, digest: await launchDigest(input, source, value) };
+    const current = await prepareBaseline(baseline);
+    if (!pending.length || matches(current.digest)) return current;
+    const previous = previousJudgeRequest(baseline, value.originalJudge);
+    if (previous) {
+      const prior = await prepareBaseline(previous);
+      if (matches(prior.digest)) return prior;
+    }
+    return current;
   };
   const ids = selectedQuestionIds(draft, questions);
   if (
@@ -143,15 +160,13 @@ export async function prepareSetupLaunch(
 
   // Older clients sent explicit IDs for full selections from a saved Run.
   // Reuse those bytes when a reply is missing, or the engine rejects the key.
-  const pending = storageKey ? pendingRequests(`retry:${storageKey}`) : [];
   if (pending.length) {
     const explicit = await prepare({
       ...draft,
       questionSelection: "selected",
       questionIds: ids,
     });
-    const hashes = [explicit.digest.current, ...explicit.digest.aliases];
-    if (pending.some(({ digest }) => hashes.includes(digest))) return explicit;
+    if (matches(explicit.digest)) return explicit;
   }
   return prepare({ ...draft, questionSelection: "all", questionIds: [] });
 }

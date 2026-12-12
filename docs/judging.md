@@ -96,6 +96,7 @@ Its verdict and usage remain unknown.
 
 Closing a dialog or browser does not cancel work already admitted by the engine.
 If the browser cannot confirm a saved score or a retry, submit the same request again in the same tab to recover the pass.
+If you retry an unconfirmed request after an upgrade in the same tab, Setup and saved scoring recognize the earlier judge prompt format and reuse the matching request.
 Changing the scoring inputs or starting again after confirmation creates a new pass and can incur additional charges.
 The engine records progress and saves each judgment before continuing.
 If the engine stops, restart marks the unfinished pass interrupted without silently repeating provider calls.

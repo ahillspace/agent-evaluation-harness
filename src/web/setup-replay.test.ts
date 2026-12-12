@@ -1,3 +1,4 @@
+import { judgeSchema } from "../contracts.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createLaunch, createResearchLaunch, initialSetup } from "./drafts.js";
 import {
@@ -117,3 +118,59 @@ it("preserves a pre-upgrade key without dispatching disabled stop guidance", asy
   expect(input).not.toHaveProperty("stopGuidance");
   expect(reserveLaunchKey("w", digest)).toBe(key);
 });
+
+it.each([false, true])(
+  "replays a lost launch with the previous judge prompt after editing a restored rubric (research %s)",
+  async (research) => {
+    const originalJudge = judgeSchema.parse({
+      enabled: true,
+      instructions: "Earlier",
+      agent: { harness: "codex", model: "judge" },
+    });
+    const edited = {
+      ...draft,
+      research,
+      judge: true,
+      judgeModel: "judge",
+      judgeInstructions: "Reviewed",
+      originalJudge,
+    };
+    const baseline = createLaunch(edited);
+    const oldBaseline = {
+      ...baseline,
+      judge: {
+        ...baseline.judge,
+        agent: {
+          ...baseline.judge.agent!,
+          systemPrompt: originalJudge.agent!.systemPrompt,
+        },
+      },
+    };
+    const previous = research
+      ? createResearchLaunch(edited, oldBaseline)
+      : oldBaseline;
+    const key = reserveLaunchKey("w", await launchDigest(previous, source));
+    const reload = decodeSetupDraft(
+      encodeSetupDraft(edited, "evaluation", source),
+    )!;
+    const prepare = (instructions: string) =>
+      prepareSetupLaunch(
+        { ...reload.draft, judgeInstructions: instructions },
+        source,
+        [],
+        questions,
+        "w",
+      );
+    const changed = await prepare("Changed again");
+    expect(reserveLaunchKey("w", changed.digest)).not.toBe(key);
+    const retry = await prepare("Reviewed");
+    expect(reserveLaunchKey("w", retry.digest)).toBe(key);
+    expect(retry.input).toEqual(previous);
+    clearSetupDraft("w", key);
+    const fresh = await prepare("Reviewed");
+    const launch =
+      "baseline" in fresh.input ? fresh.input.baseline : fresh.input;
+    expect(launch.judge.agent?.systemPrompt).toBe("Reviewed");
+    expect(reserveLaunchKey("w", fresh.digest)).not.toBe(key);
+  },
+);

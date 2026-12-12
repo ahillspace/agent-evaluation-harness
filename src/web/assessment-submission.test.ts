@@ -56,3 +56,50 @@ it("keeps only unanswered assessment receipts and allows another deliberate pass
   expect(new Set(keys).size).toBe(3);
   expect(store.size).toBe(0);
 });
+
+it("recovers an edited historical judge request without merging later edits or deliberate new assessments", async () => {
+  const store = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  });
+  const bodies: string[] = [];
+  vi.stubGlobal("fetch", async (_url: string, { body }: { body: string }) => {
+    bodies.push(body);
+    if (bodies.length === 1) throw new Error("lost response");
+    return Response.json({ id: "saved" });
+  });
+  const original = judgeSchema.parse({
+    enabled: true,
+    instructions: "Earlier",
+    agent: { harness: "codex", model: "judge" },
+  });
+  const send = (instructions: string, prompt = instructions) =>
+    submitAssessment(
+      "workspace",
+      "runs.assess",
+      {
+        runId: "run",
+        source: "llm",
+        name: "Score",
+        judge: {
+          ...original,
+          instructions,
+          agent: { ...original.agent!, systemPrompt: prompt },
+        },
+      },
+      original,
+    );
+  await expect(send("Edited", original.agent!.systemPrompt)).rejects.toThrow(
+    /confirm/i,
+  );
+  await send("Different");
+  await send("Edited");
+  await send("Edited");
+  expect(bodies[2]).toBe(bodies[0]);
+  expect(
+    new Set(bodies.map((body) => JSON.parse(body).idempotencyKey)).size,
+  ).toBe(3);
+  expect(JSON.parse(bodies[3]!).judge.agent.systemPrompt).toBe("Edited");
+});

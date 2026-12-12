@@ -170,8 +170,14 @@ const resource = (id: string, truncated = false) => ({
   },
 });
 
-async function limitedResearch(packets: object[]) {
-  const { app, baseline } = await setup(packets);
+async function limitedResearch(
+  packets: object[],
+  tail = Buffer.alloc(0),
+  budget: { maxCostUsd?: number; maxTotalTokens?: number } = {
+    maxCostUsd: 0.15,
+  },
+) {
+  const { app, baseline } = await setup(packets, tail);
   const { session } = await app.execute<"research.launch">("research.launch", {
     baseline: {
       ...baseline,
@@ -180,7 +186,7 @@ async function limitedResearch(packets: object[]) {
     },
     researcher: fixtureAgent,
     objective: "Improve",
-    maxCostUsd: 0.15,
+    ...budget,
   });
   await app.waitForIdle();
   const view = await app.execute("runs.get", { runId: session.baselineRunId });
@@ -194,6 +200,42 @@ async function limitedResearch(packets: object[]) {
   expect(detail.assessments).toHaveLength(0);
   return { view, usage: detail.attempt.failure?.classification?.usage };
 }
+
+it.each([
+  { damage: "an invalid byte", byte: 0xff, budget: { maxCostUsd: 0.15 } },
+  { damage: "a partial character", byte: 0xc3, budget: { maxTotalTokens: 40 } },
+])(
+  "stops capped research when a tool limit leaves a final OpenCode packet with $damage",
+  async ({ byte, budget }) => {
+    const tail = Buffer.concat([
+      Buffer.from('{"type":"step_finish","part":{"id":"'),
+      Buffer.from([byte]),
+    ]);
+    const { view, usage } = await limitedResearch(
+      [finish("first"), resource("a"), resource("b")],
+      tail,
+      budget,
+    );
+    expect(view.attempts).toHaveLength(1);
+    expect(usage).toBeUndefined();
+    expect(view.events.filter((event) => event.type === "usage")).toHaveLength(
+      1,
+    );
+  },
+);
+
+it("keeps the complete final step without a newline after a tool limit", async () => {
+  const { view, usage } = await limitedResearch(
+    [resource("a"), resource("b")],
+    Buffer.from(JSON.stringify(finish("last"))),
+  );
+  expect(usage).toMatchObject({
+    inputTokens: 26,
+    outputTokens: 3,
+    costUsd: 0.1,
+  });
+  expect(view.attempts).toHaveLength(2);
+});
 
 it.each([true, false])(
   "stops research after a tool limit followed by another charged step (clipped %s)",

@@ -242,6 +242,7 @@ export class ProcessSupervisor {
     let interrupted = false,
       timedOut = false,
       invalidOutput = false,
+      incompleteTail = false,
       outputLimited = false;
     let captured = 0,
       stdout = "",
@@ -292,7 +293,11 @@ export class ProcessSupervisor {
       try {
         text = stdoutDecoder.decode(bytes);
       } catch {
-        if (!terminated && (outputLimited || timedOut || interrupted)) return;
+        if (!terminated && (outputLimited || timedOut || interrupted)) {
+          // Keep the original stop reason while reporting lost protocol bytes.
+          incompleteTail = true;
+          return;
+        }
         invalidOutput = true;
         stop();
         return;
@@ -364,7 +369,8 @@ export class ProcessSupervisor {
       };
     } finally {
       spec.signal?.removeEventListener("abort", abort);
-      if (outputLimited || invalidOutput) spec.onIncompleteOutput?.();
+      if (outputLimited || invalidOutput || incompleteTail)
+        spec.onIncompleteOutput?.();
     }
   }
 

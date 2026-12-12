@@ -11,10 +11,31 @@ const deterministicGlobals = `{
   };
   Math.random = unavailable;
   Date.now = unavailable;
+  const localTime = () => {
+    throw new Error("Deterministic evaluators require UTC methods and explicit time zone offsets.");
+  };
+  const parse = Date.parse;
+  const parseDate = (value) => {
+    const text = String(value);
+    if (!/^(?:[0-9]{4}|[+-][0-9]{6})(?:-[0-9]{2}){0,2}$/.test(text) &&
+        !/(?:Z| GMT| UTC|[+-][0-9]{2}:?[0-9]{2})$/i.test(text)) localTime();
+    return parse(text);
+  };
+  Date.parse = parseDate;
+  for (const name of Object.getOwnPropertyNames(Date.prototype)) {
+    if (!name.includes("UTC") && ![
+      "constructor", "valueOf", "getTime", "setTime", "toISOString", "toJSON", "toGMTString"
+    ].includes(name)) Date.prototype[name] = localTime;
+  }
   globalThis.Date = new Proxy(Date, {
     apply: unavailable,
     construct(target, args, newTarget) {
       if (!args.length) unavailable();
+      if (args.length > 1) localTime();
+      const value = args[0];
+      if (typeof value === "string") args[0] = parseDate(value);
+      else if (value !== null && (typeof value === "object" || typeof value === "function"))
+        args[0] = target.prototype.getTime.call(value);
       return Reflect.construct(target, args, newTarget);
     }
   });

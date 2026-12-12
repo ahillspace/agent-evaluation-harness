@@ -140,8 +140,39 @@ it.each(["Date.now()", "Date()", "new Date()", "Math.random()"])(
   },
 );
 
+it.each([
+  "new Date('2024-06-01T00:00:00Z').getHours()",
+  "new Date(0).setFullYear(2024)",
+  "new Date(0).getTimezoneOffset()",
+  "new Date(0).toString()",
+  "new Date(0).toLocaleDateString()",
+  "new Date(2024, 0, 1)",
+  "new Date('2024-06-01T00:00:00')",
+  "Date.parse('2024-06-01T00:00:00')",
+])("rejects the host time zone in %s", async (expression) => {
+  expect(await custom(expression)).toMatchObject({
+    status: "error",
+    explanation: expect.stringMatching(/UTC/),
+  });
+});
+
+it("supports UTC methods, date-only strings and explicit offsets", async () => {
+  expect(
+    await custom(
+      "[new Date('2024-06-01').getUTCHours(), new Date('2024-06-01T00:00:00+02:00').getUTCHours(),new Date(Date.UTC(2024,0,1)).getUTCFullYear()]",
+    ),
+  ).toMatchObject({ status: "correct", details: [0, 22, 2024] });
+});
+
 it("allows custom evaluators to handle provided dates", async () => {
   expect(
     await custom("new Date(Date.parse('2024-01-01T00:00:00Z')).toISOString()"),
   ).toMatchObject({ status: "correct", details: "2024-01-01T00:00:00.000Z" });
+});
+
+it("round trips explicit GMT dates in custom evaluators", async () => {
+  expect(await custom("Date.parse(new Date(0).toUTCString())")).toMatchObject({
+    status: "correct",
+    details: 0,
+  });
 });

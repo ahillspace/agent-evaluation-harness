@@ -132,7 +132,9 @@ Choose **Answer evidence** for external targets.
 Questions marked for reference review stay unscorable regardless of their evidence requirements.
 Use dates supplied in the input so the same saved answer can be graded again.
 The evaluator reports an error for `Date.now()`, `Date()`, `new Date()` without arguments, and `Math.random()`.
-Parsing explicit dates with `Date.parse(value)` or `new Date(value)` remains available.
+Use ISO dates such as `2024-06-01` or include an explicit offset such as `Z` or `+02:00` when parsing a time.
+Use `Date.UTC(...)` for date components, `getUTCHours()` for hours and `toISOString()` for display.
+Constructing, reading, changing or formatting dates in the host time zone produces an evaluator error.
 Previously recorded judgments stay unchanged.
 
 ## Configure policies

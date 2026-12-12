@@ -81,7 +81,7 @@ export function BankEditor({
   source: BankRevision | "new";
   evaluator?: EvaluatorRevision;
   onClose: () => void;
-  onSaved: (value: BankRevision, stillOpen: boolean) => void;
+  onSaved: (value: BankRevision, selectPublished: boolean) => void;
 }) {
   // Browser Back can unmount the editor without invoking the dialog's close handler.
   const openingRoute = useRef<string | null>(null);
@@ -171,7 +171,10 @@ export function BankEditor({
                   : undefined,
               }),
             );
-      onSaved(value, openingRoute.current === window.location.hash);
+      // Back can change the selected bank while this editor stays mounted.
+      const route = openingRoute.current;
+      if (route !== null) onClose();
+      onSaved(value, route === window.location.hash);
     } catch (cause) {
       setError(cause);
     } finally {

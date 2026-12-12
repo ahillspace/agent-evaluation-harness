@@ -54,6 +54,7 @@ Requests sharing a Tableau session credential can wait for that connection even 
 ## Create a question bank
 
 Open **Question banks** to create a bank or import validated JSON or CSV.
+Publishing closes the editor and preserves any bank selection you made with browser navigation while editing.
 Give each question a stable ID, clear text, and an expected answer.
 Use tags to organize subsets and public context to supply information the agent needs.
 Use UTF-8 for imports.

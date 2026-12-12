@@ -295,11 +295,8 @@ export function Banks({
               item.bankId === editing.bankId,
           )}
           onClose={() => setEditing(null)}
-          onSaved={(value, stillOpen) => {
-            if (stillOpen) {
-              selectBank(value.bankId);
-              setEditing(null);
-            }
+          onSaved={(value, selectPublished) => {
+            if (selectPublished) selectBank(value.bankId);
             refresh();
           }}
         />

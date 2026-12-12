@@ -13,7 +13,7 @@ import {
 import {
   compareDecimals,
   decimalsMatch,
-  roundedDecimalsMatch,
+  matchesNumericPolicy,
 } from "./decimal.js";
 import {
   decodeCompatibleJson,
@@ -193,15 +193,7 @@ async function evaluate(
   if (invalid) return invalid;
   let correct = false;
   if (mode === "numeric") {
-    correct =
-      settings.decimalPlaces !== undefined
-        ? roundedDecimalsMatch(expected, answer, settings.decimalPlaces)
-        : decimalsMatch(
-            expected,
-            answer,
-            settings.absoluteTolerance,
-            settings.relativeTolerance,
-          );
+    correct = matchesNumericPolicy(expected, answer, settings);
   } else if (mode === "text") {
     if (expected === null || answer === null) correct = expected === answer;
     else if (settings.dateComparison) {

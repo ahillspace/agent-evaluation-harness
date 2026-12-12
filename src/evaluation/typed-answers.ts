@@ -7,11 +7,10 @@ import type {
 } from "../contracts.js";
 import {
   compareDecimals,
-  decimalsMatch,
+  matchesNumericPolicy,
   isIntegerDecimal,
   parseDecimal,
   roundedDecimal,
-  roundedDecimalsMatch,
 } from "./decimal.js";
 import { temporalValue } from "../contracts/temporal.js";
 import { rowComparator } from "./table-ranking.js";
@@ -161,14 +160,7 @@ function cellMatches(
     );
   }
   if (column.type === "decimal" || column.type === "integer")
-    return settings.decimalPlaces !== undefined
-      ? roundedDecimalsMatch(expected, actual, settings.decimalPlaces)
-      : decimalsMatch(
-          expected,
-          actual,
-          settings.absoluteTolerance,
-          settings.relativeTolerance,
-        );
+    return matchesNumericPolicy(expected, actual, settings);
   if (column.type === "string")
     return (
       typeof expected === "string" &&
@@ -954,18 +946,7 @@ export function compareTypedAnswer(
     const correct =
       answer.value !== undefined &&
       (expected.value_type !== "integer" || isIntegerDecimal(answer.value)) &&
-      (settings.decimalPlaces !== undefined
-        ? roundedDecimalsMatch(
-            expected.value!,
-            answer.value,
-            settings.decimalPlaces,
-          )
-        : decimalsMatch(
-            expected.value!,
-            answer.value,
-            settings.absoluteTolerance,
-            settings.relativeTolerance,
-          ));
+      matchesNumericPolicy(expected.value!, answer.value, settings);
     return verdict(
       correct,
       correct

@@ -1,4 +1,4 @@
-import type { Json } from "../contracts.js";
+import type { EvaluatorSettings, Json } from "../contracts.js";
 
 import { parseDecimal, type Decimal } from "../contracts/numeric.js";
 export {
@@ -64,11 +64,17 @@ export function roundedDecimal(
   return decimal.coefficient < 0n ? -rounded : rounded;
 }
 
-export function roundedDecimalsMatch(
+export function matchesNumericPolicy(
   left: Json,
   right: Json,
-  places: number,
+  {
+    decimalPlaces: places,
+    absoluteTolerance,
+    relativeTolerance,
+  }: EvaluatorSettings,
 ): boolean {
+  if (places === undefined)
+    return decimalsMatch(left, right, absoluteTolerance, relativeTolerance);
   const a = roundedDecimal(left, places),
     b = roundedDecimal(right, places);
   return a !== undefined && b !== undefined && a === b;

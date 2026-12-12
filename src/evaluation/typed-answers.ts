@@ -8,6 +8,7 @@ import type {
 import {
   compareDecimals,
   matchesNumericPolicy,
+  numericExplanation,
   isIntegerDecimal,
   parseDecimal,
   roundedDecimal,
@@ -949,21 +950,9 @@ export function compareTypedAnswer(
       answer.value !== undefined &&
       (expected.value_type !== "integer" || isIntegerDecimal(answer.value)) &&
       matchesNumericPolicy(expected.value!, answer.value, settings);
-    const places = settings.decimalPlaces;
-    if (places !== undefined) {
-      const precision = `${places} decimal ${places === 1 ? "place" : "places"}`;
-      return verdict(
-        correct,
-        correct
-          ? `The numeric values match after rounding to ${precision}.`
-          : `The submitted value is invalid or differs after rounding to ${precision}.`,
-      );
-    }
     return verdict(
       correct,
-      correct
-        ? "The numeric value matches the frozen decimal tolerances."
-        : "The numeric value differs beyond the frozen tolerances or is invalid.",
+      numericExplanation(correct, settings.decimalPlaces),
     );
   }
   if (expected.type === "string") {

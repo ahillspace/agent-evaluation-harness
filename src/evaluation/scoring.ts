@@ -14,6 +14,7 @@ import {
   compareDecimals,
   decimalsMatch,
   matchesNumericPolicy,
+  numericExplanation,
 } from "./decimal.js";
 import {
   decodeCompatibleJson,
@@ -191,10 +192,15 @@ async function evaluate(
     answer = decodeCompatibleJson(answer);
   const invalid = validateEvaluationFormat(format, answer, settings);
   if (invalid) return invalid;
-  let correct = false;
   if (mode === "numeric") {
-    correct = matchesNumericPolicy(expected, answer, settings);
-  } else if (mode === "text") {
+    const correct = matchesNumericPolicy(expected, answer, settings);
+    return {
+      status: correct ? "correct" : "incorrect",
+      explanation: numericExplanation(correct, settings.decimalPlaces),
+    };
+  }
+  let correct = false;
+  if (mode === "text") {
     if (expected === null || answer === null) correct = expected === answer;
     else if (settings.dateComparison) {
       const reference = temporalValue(expected, settings.dateComparison);

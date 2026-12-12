@@ -71,7 +71,7 @@ Reference syntax validation cannot prove that a source query answers the questio
 
 Decimal comparison preserves numeric strings without binary floating-point conversion.
 Decimal-place comparison rounds half boundaries away from zero and takes precedence over tolerance for that value.
-For a typed numeric reference, the grade explanation reports the number of decimal places used for rounding.
+Auto and Numeric modes report the number of decimal places used for rounding when comparing a numeric scalar.
 Use column rules for mixed currency, identifiers, and counts.
 Secondary sort keys apply only when the preceding keys tie at source precision.
 For example, scores of 12.344 and 12.341 retain their descending order even if both display as 12.34.

@@ -56,6 +56,20 @@ export function roundedDecimal(
   return decimal.coefficient < 0n ? -rounded : rounded;
 }
 
+export function numericExplanation(
+  correct: boolean,
+  places: number | undefined,
+) {
+  if (places === undefined)
+    return correct
+      ? "The numeric value matches the frozen decimal tolerances."
+      : "The numeric value differs beyond the frozen tolerances or is invalid.";
+  const precision = `${places} decimal ${places === 1 ? "place" : "places"}`;
+  return correct
+    ? `The numeric values match after rounding to ${precision}.`
+    : `The submitted value is invalid or differs after rounding to ${precision}.`;
+}
+
 export function matchesNumericPolicy(
   left: Json,
   right: Json,

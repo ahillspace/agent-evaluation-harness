@@ -1,3 +1,4 @@
+import { judgeEvidenceRequirement } from "../contracts/answer-only-judge.js";
 import { countRepetitions } from "../contracts/run-metrics.js";
 import type { CommandInput, RunComparison } from "../contracts.js";
 import { savedTarget } from "../contracts/targets.js";
@@ -131,7 +132,10 @@ export function compareRuns(
         source: pass.source,
         settings: {
           evaluator: evaluator?.settings,
-          judge,
+          judge: judge && {
+            ...judge,
+            evidenceRequirement: judgeEvidenceRequirement(judge),
+          },
           answerOnlySlots,
           withheldBinaryGrade,
           jev: jevJudge

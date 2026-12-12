@@ -427,3 +427,33 @@ it("keeps incomplete deterministic verdict coverage visible after adding review 
   expect(reviewed.rows.map((row) => row.graded)).toEqual([1, 2]);
   expect(reviewed.comparable).toBe(false);
 });
+
+it("compares equivalent inferred and explicit answer requirements without masking different policies", async () => {
+  const { app, launch, compare, note } = await setup({
+    judge: async () => ({ verdict: true }),
+  });
+  const ids = [await launch(), await launch()];
+  await app.waitForIdle();
+  const score = (
+    runId: string,
+    evidenceRequirement?: "answer" | "unspecified",
+  ) =>
+    app.execute<"runs.assess">("runs.assess", {
+      runId,
+      source: "llm",
+      name: "Policy",
+      judge: {
+        agent: { harness: "codex", model: "fixture" },
+        evidenceRequirement,
+      },
+    });
+  const left = await score(ids[0]!);
+  const right = await score(ids[1]!, "answer");
+  expect(left.configuration.judge?.evidenceRequirement).toBeUndefined();
+  expect((await compare(ids)).comparable).toBe(true);
+  await note(left);
+  await note(right);
+  expect((await compare(ids)).comparable).toBe(true);
+  await note(await score(ids[1]!, "unspecified"));
+  expect((await compare(ids)).comparable).toBe(false);
+});

@@ -137,7 +137,7 @@ describe("typed durable records", () => {
       raw.prepare("SELECT value FROM records WHERE id='old'").get()?.value,
     ).toBe(original);
     expect(raw.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-    expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
+    expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(7);
     raw.close();
   });
   it("preserves version 2 record bytes while installing target immutability", async () => {
@@ -160,7 +160,7 @@ describe("typed durable records", () => {
     expect(
       after.prepare("SELECT value FROM records WHERE id='legacy'").get()?.value,
     ).toBe(before);
-    expect(after.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
+    expect(after.prepare("PRAGMA user_version").get()?.user_version).toBe(7);
     after.close();
   });
   it("projects score and researcher summaries without returning raw evidence", async () => {
@@ -295,12 +295,73 @@ describe("typed durable records", () => {
     new Database(path).close();
     const raw = new DatabaseSync(path);
     try {
-      expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(5);
-      raw.exec("PRAGMA user_version=6");
+      expect(raw.prepare("PRAGMA user_version").get()?.user_version).toBe(7);
+      raw.exec("PRAGMA user_version=8");
     } finally {
       raw.close();
     }
     expect(() => new Database(path)).toThrow("newer application");
+  });
+  it("migrates the v6 finding guard without rewriting the finding", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "aeh-finding-guard-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "catalog.sqlite");
+    const seed = new Database(path);
+    seed.insert("bankFinding", {
+      id: "finding",
+      title: "Review",
+      note: "",
+      createdAt: bank.createdAt,
+      bankId: bank.bankId,
+      bankRevisionId: bank.id,
+      questionId: "q1",
+      kind: "reference",
+      status: "open",
+    });
+    seed.close();
+    const raw = new DatabaseSync(path);
+    const bytes = () =>
+      raw.prepare("SELECT value FROM records WHERE id='finding'").get()?.value;
+    try {
+      raw.exec(`PRAGMA user_version=6;
+        DROP TRIGGER immutable_bankFinding_fields;
+        CREATE TRIGGER immutable_bankFinding_fields BEFORE UPDATE ON records
+        WHEN OLD.kind='bankFinding' AND json_extract(OLD.value,'$.title') IS NOT json_extract(NEW.value,'$.title')
+        BEGIN SELECT RAISE(ABORT,'Immutable title.'); END;`);
+      const before = bytes();
+      const db = new Database(path);
+      cleanups.push(async () => db.close());
+      expect(bytes()).toBe(before);
+      const finding = db.require("bankFinding", "finding");
+      expect(() =>
+        db.update("bankFinding", { ...finding, attemptId: "late" }),
+      ).toThrow(/immutable/i);
+      db.update("bankFinding", { ...finding, status: "dismissed" });
+    } finally {
+      raw.close();
+    }
+  });
+  it("keeps SQLite's primary error when a failed write already rolled back", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "aeh-rollback-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "catalog.sqlite");
+    const db = new Database(path);
+    cleanups.push(async () => db.close());
+    const raw = new DatabaseSync(path);
+    try {
+      raw.exec(`CREATE TRIGGER abort_write BEFORE INSERT ON records
+        WHEN NEW.id='second' BEGIN SELECT RAISE(ROLLBACK,'write failed'); END;`);
+    } finally {
+      raw.close();
+    }
+    expect(() =>
+      db.transaction(() => {
+        db.insert("run", run("first"));
+        db.insert("run", run("second"));
+      }),
+    ).toThrow("write failed");
+    expect(db.count("run")).toBe(0);
+    db.transaction(() => db.insert("run", run("next")));
   });
   it("protects published revisions even when a caller omits the immutable flag", async () => {
     const db = await setup();
@@ -471,7 +532,12 @@ it("distinguishes a pending saved judgment from completed abstentions with unrep
       excludedResultIds: [],
       referenceHash: "hash",
     },
-    configuration: {},
+    configuration: {
+      judge: judgeSchema.parse({
+        enabled: true,
+        agent: { harness: "codex", model: "fixture" },
+      }),
+    },
     judgments: [
       {
         resultId: "r1",
@@ -479,6 +545,7 @@ it("distinguishes a pending saved judgment from completed abstentions with unrep
         status: "unjudged",
         explanation: "Abstained",
         response: { verdict: null },
+        usage: { inputTokens: 0, outputTokens: 0, costUsd: 0.2 },
       },
       {
         resultId: "r2",
@@ -492,6 +559,7 @@ it("distinguishes a pending saved judgment from completed abstentions with unrep
         judgmentId: "j3",
         status: "correct",
         explanation: "Correct",
+        usage: { inputTokens: 10, outputTokens: 0 },
       },
     ],
     coverage: {
@@ -510,14 +578,18 @@ it("distinguishes a pending saved judgment from completed abstentions with unrep
     judgedAccuracy: 1,
   });
   expect(db.passJudgeUsage("run")).toEqual([
-    { judgmentId: "j1", pending: false },
+    { judgmentId: "j1", pending: false, usage: { costUsd: 0.2 } },
     { judgmentId: "j2", pending: true },
-    { judgmentId: "j3", pending: false },
+    {
+      judgmentId: "j3",
+      pending: false,
+      usage: { inputTokens: 10, outputTokens: 0 },
+    },
   ]);
 });
 it("recovers only matching sealed usage breakdowns and caches settled projections", async () => {
   const db = await setup();
-  db.insert("run", run("usage-run"));
+  const usageRun = db.insert("run", run("usage-run"));
   for (const [id, raw] of Object.entries({
     good: { input_tokens: 100, output_tokens: 20, cached_input_tokens: 60 },
     mismatch: { input_tokens: 101, output_tokens: 20, cached_input_tokens: 60 },
@@ -583,9 +655,9 @@ it("recovers only matching sealed usage breakdowns and caches settled projection
     return usage.value();
   });
   expect(
-    projection.attempts("usage-run").map((a) => a.usage?.uncachedInputTokens),
-  ).toEqual([40, undefined, undefined, undefined, undefined, undefined]);
-  projection.attempts("usage-run");
+    projection.attempts(usageRun).map((a) => a.usage?.cachedInputTokens),
+  ).toEqual([60, undefined, undefined, undefined, undefined, undefined]);
+  projection.attempts(usageRun);
   expect(calls).toBe(6);
   expect(db.require("attempt", "good").output?.usage).toEqual({
     inputTokens: 100,
@@ -620,4 +692,150 @@ it("bounds historical usage event projection and excludes unrelated large events
     data: { text: "x".repeat(1048576) },
   });
   expect(db.attemptUsageEvents("attempt")).toBeUndefined();
+});
+
+it("reads one attempt's sealed transcript from its answer or failure evidence", async () => {
+  const db = await setup();
+  db.insert("run", run("transcript-run"));
+  const attempt = {
+    runId: "transcript-run",
+    number: 1,
+    startedAt: bank.createdAt,
+  };
+  db.insert("attempt", {
+    ...attempt,
+    id: "answered",
+    resultId: "r1",
+    status: "completed",
+    output: { answer: 42, text: "42", transcript: [{ type: "result" }] },
+  });
+  db.insert("attempt", {
+    ...attempt,
+    id: "failed",
+    resultId: "r2",
+    status: "failed",
+    failure: { code: "target_failed", transport: { transcript: ["line"] } },
+  });
+  db.insert("attempt", {
+    ...attempt,
+    id: "bare",
+    resultId: "r3",
+    status: "interrupted",
+  });
+  expect(db.attemptTranscript("answered")).toEqual([{ type: "result" }]);
+  expect(db.attemptTranscript("failed")).toEqual(["line"]);
+  expect(db.attemptTranscript("bare")).toBeUndefined();
+  expect(db.attemptTranscript("unknown")).toBeUndefined();
+});
+
+it("recovers active legacy runs without reordering frozen manifest bytes", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "aeh-recovery-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "workspace.sqlite");
+  const legacy = new DatabaseSync(path);
+  const initial = { ...run("legacy"), status: "running" };
+  legacy.exec(
+    "CREATE TABLE records(kind TEXT NOT NULL,id TEXT NOT NULL,value TEXT NOT NULL,immutable INTEGER NOT NULL DEFAULT 0,ordinal INTEGER PRIMARY KEY AUTOINCREMENT,UNIQUE(kind,id)); PRAGMA user_version=1",
+  );
+  legacy
+    .prepare("INSERT INTO records(kind,id,value) VALUES('run','legacy',?)")
+    .run(JSON.stringify(initial));
+  legacy.close();
+  const { createApplication } = await import("../application/application.js");
+  const { fixtureRuntime } =
+    await import("../../tests/fixtures/application.js");
+  for (let n = 0; n < 2; n++) {
+    const app = await createApplication({
+      dataDirectory: directory,
+      runtime: fixtureRuntime(),
+    });
+    try {
+      expect(
+        (await app.execute("runs.get", { runId: "legacy" })).run.status,
+      ).toBe("halted");
+    } finally {
+      await app.close();
+    }
+  }
+  const check = new DatabaseSync(path);
+  try {
+    expect(
+      check
+        .prepare(
+          "SELECT value -> '$.manifest' AS manifest FROM records WHERE kind='run'",
+        )
+        .get()?.manifest,
+    ).toBe(JSON.stringify(initial.manifest));
+  } finally {
+    check.close();
+  }
+  const db = new Database(path);
+  cleanups.push(async () => db.close());
+  const saved = db.require("run", "legacy");
+  expect(() =>
+    db.update("run", {
+      ...saved,
+      manifest: { ...saved.manifest, repetitions: 2 },
+    }),
+  ).toThrow(/immutable/i);
+});
+
+it("upgrades v5 guards for all settled attempts and reference-bearing score sets", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "aeh-guards-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "workspace.sqlite");
+  new Database(path).close();
+  const legacy = new DatabaseSync(path);
+  legacy.exec(
+    "PRAGMA user_version=5; DROP TRIGGER IF EXISTS settled_attempts_are_sealed; DROP TRIGGER IF EXISTS score_sets_are_sealed;",
+  );
+  const preview = {
+    id: "rescore",
+    runId: "run",
+    evaluator,
+    createdAt: bank.createdAt,
+    kind: "rescore" as const,
+    referenceBank: bank,
+    assessments: [],
+    published: false,
+  };
+  legacy
+    .prepare("INSERT INTO records(kind,id,value) VALUES('scoreSet',?,?)")
+    .run(preview.id, JSON.stringify(preview));
+  legacy.close();
+  const db = new Database(path);
+  cleanups.push(async () => db.close());
+  for (const status of ["failed", "interrupted"] as const) {
+    const active = db.insert("attempt", {
+      id: status,
+      runId: "run",
+      resultId: "r",
+      number: 1,
+      startedAt: bank.createdAt,
+      status: "running",
+    });
+    const saved = db.update("attempt", {
+      ...active,
+      status,
+      failure: { code: "target_failure", transport: { raw: "original" } },
+    });
+    expect(() =>
+      db.update("attempt", { ...saved, failure: { code: "changed" } }),
+    ).toThrow(/immutable/i);
+    expect(() => db.update("attempt", { ...saved, status: "running" })).toThrow(
+      /immutable/i,
+    );
+  }
+  expect(() =>
+    db.update("scoreSet", { ...preview, referenceBank: undefined }),
+  ).toThrow(/immutable/i);
+  const published = db.update("scoreSet", { ...preview, published: true });
+  expect(() =>
+    db.update("scoreSet", {
+      ...published,
+      referenceBank: { ...bank, questions: [] },
+    }),
+  ).toThrow(/immutable/i);
+  expect(() => db.update("scoreSet", preview)).toThrow(/unpublished/i);
+  expect(db.require("scoreSet", preview.id)).toEqual(published);
 });

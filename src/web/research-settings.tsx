@@ -1,11 +1,14 @@
-import { researchSchema } from "../contracts.js";
 import { JsonEditor } from "./json-editor.js";
 import { modelSettingsGuide, researchGuide } from "./json-guides.js";
 import { validateModelSettings } from "../contracts/model-settings.js";
 import type { Dispatch, SetStateAction } from "react";
-import type { RuntimeCatalog, WorkspaceView } from "../contracts.js";
-import type { SetupDraft } from "./drafts.js";
-import { ModelFields, RoleProvider } from "./model-fields.js";
+import type { WorkspaceView } from "../contracts.js";
+import { initialSetup, researchOptions, type SetupDraft } from "./drafts.js";
+import {
+  type ModelCatalog,
+  ModelFields,
+  RoleProvider,
+} from "./model-fields.js";
 import { Field, Icon } from "./ui.js";
 
 export function ResearchSettings({
@@ -18,7 +21,7 @@ export function ResearchSettings({
   draft: SetupDraft;
   set: <K extends keyof SetupDraft>(key: K, value: SetupDraft[K]) => void;
   setDraft: Dispatch<SetStateAction<SetupDraft>>;
-  catalog?: RuntimeCatalog;
+  catalog?: ModelCatalog;
   connections: WorkspaceView["connections"];
 }) {
   return (
@@ -49,10 +52,11 @@ export function ResearchSettings({
           />
           <Field
             label="Researcher instructions"
-            help="Describe the goal, constraints, and useful context in one place. The researcher evaluates each candidate against the same frozen questions and selection metric."
+            help="Describe the research objective. Editing it leaves any separate system prompt and guidance from a saved session unchanged."
           >
             <textarea
               aria-label="Researcher instructions"
+              maxLength={20000}
               rows={6}
               value={draft.researchInstructions}
               onChange={(event) =>
@@ -60,6 +64,32 @@ export function ResearchSettings({
               }
             />
           </Field>
+          {(draft.guidance ||
+            draft.researcherPrompt !== initialSetup().researcherPrompt) && (
+            <details className="disclosure">
+              <summary>
+                Separate instructions kept from the saved session
+              </summary>
+              <Field label="Researcher system prompt">
+                <textarea
+                  aria-label="Researcher system prompt"
+                  readOnly
+                  value={draft.researcherPrompt}
+                  rows={3}
+                />
+              </Field>
+              {draft.guidance && (
+                <Field label="Saved guidance">
+                  <textarea
+                    aria-label="Saved guidance"
+                    readOnly
+                    value={draft.guidance}
+                    rows={3}
+                  />
+                </Field>
+              )}
+            </details>
+          )}
           <RoleProvider
             harness={draft.researcherHarness}
             label="Researcher authentication"
@@ -75,7 +105,7 @@ export function ResearchSettings({
           />
           <Field
             label="Selection metric"
-            help="The selected assessment source stays fixed throughout research. Accuracy uses every eligible question, including failed executions; coverage stays visible."
+            help="The assessment source stays fixed. Selection uses correct answers divided by all eligible slots, including failed executions. Accuracy uses judged answers."
           >
             <select
               aria-label="Selection metric"
@@ -153,7 +183,8 @@ export function ResearchSettings({
               <input
                 aria-label="Maximum research duration"
                 type="number"
-                min="1"
+                min={1 / 60}
+                step="any"
                 max="1440"
                 value={draft.maxMinutes}
                 onChange={(event) =>
@@ -198,6 +229,7 @@ export function ResearchSettings({
                   />
                 </Field>
               </div>
+              {/* Native number inputs report incomplete and blank budgets as the same empty string. */}
               <div className="form-grid">
                 <Field
                   label="Total token budget"
@@ -205,8 +237,7 @@ export function ResearchSettings({
                 >
                   <input
                     aria-label="Total token budget"
-                    type="number"
-                    min="1"
+                    inputMode="numeric"
                     value={draft.maxTotalTokens}
                     onChange={(event) =>
                       set("maxTotalTokens", event.target.value)
@@ -220,9 +251,7 @@ export function ResearchSettings({
                 >
                   <input
                     aria-label="Cost budget (USD)"
-                    type="number"
-                    min="0.01"
-                    step="0.01"
+                    inputMode="decimal"
                     value={draft.maxCostUsd}
                     onChange={(event) => set("maxCostUsd", event.target.value)}
                     placeholder="Optional"
@@ -236,13 +265,17 @@ export function ResearchSettings({
                   onChange={(value) => set("researcherSettings", value)}
                   guide={modelSettingsGuide(draft.researcherHarness)}
                   validate={(value) => {
-                    validateModelSettings(draft.researcherHarness, value);
+                    validateModelSettings(
+                      draft.researcherHarness,
+                      value,
+                      draft.researcherModel,
+                    );
                   }}
                 />
               </Field>
               <Field
                 label="Mutation space and objective configuration"
-                help="allowedChanges lists systemPrompt, settings, tools, or model. searchSpace can bound models, tools, setting values, and maxSystemPromptLength. objectiveMetrics uses accuracy, tokens, or duration with direction maximize/minimize and a weight; objectiveMode is lexicographic or weighted."
+                help="Use allowedChanges and searchSpace to limit changes. Use objectiveMetrics and objectiveMode to guide the researcher with accuracy, target tokens or duration. The engine still enforces eligible outcome and judgment coverage."
               >
                 <JsonEditor
                   label="Research mutation and objective settings"
@@ -250,15 +283,7 @@ export function ResearchSettings({
                   onChange={(value) => set("researchSettings", value)}
                   guide={researchGuide}
                   validate={(value) => {
-                    researchSchema
-                      .pick({
-                        allowedChanges: true,
-                        searchSpace: true,
-                        objectiveMode: true,
-                        objectiveMetrics: true,
-                      })
-                      .strict()
-                      .parse(value);
+                    researchOptions.parse(value);
                   }}
                 />
               </Field>

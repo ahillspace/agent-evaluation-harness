@@ -39,11 +39,15 @@ Ordinary rejected invocations guarantee completed local cleanup; unresolved reso
 Never claim remote cancellation from a locally closed HTTP connection.
 Never fabricate model identity, internal traces, or token usage.
 The registry rejects evidence scope that contradicts registered capabilities and blocks admission after unresolved cleanup.
+After confirmed adapter cleanup, the registry holds the slot until the application clears the invocation checkpoint.
+A failed removal blocks waiting and new work while preserving the adapter's original answer or error for the caller.
 
 Recovery receives frozen target configuration, the private checkpoint, a cancellation signal, and a bounded deadline.
 Its job is reconciliation and cleanup, never resending the original question.
 The default recovery deadline is 30 seconds.
-Recovery failures preserve the journal and block startup admission.
+Startup attempts each independent checkpoint even when another session fails to recover.
+The engine records successful cleanup for running attempts before removing their journals.
+Unresolved checkpoints remain available for the next restart and block admission.
 Cleanup must be idempotent and respect the supplied signal.
 Close must settle owned resources and pending work.
 
@@ -67,4 +71,6 @@ New Run manifests freeze target configuration and capabilities.
 Existing manifests use savedTarget to interpret legacy agent fields without rewriting data.
 New storage schema 3 freezes target configuration in blueprints and preserves version 2 record bytes.
 Private invocation journals are separate from immutable answer artifacts and are excluded from public observation queries.
-Retained credential versions support immutable snapshots; do not delete a version still owned by a Run, sample, or recovery record.
+The catalog serializes final credential validation and Run publication with endpoint replacement and deletion.
+Committed Run manifests own their credential versions, so a failed launch cannot leave a permanent reservation.
+Cleanup checks saved Run bindings, current endpoints and retained snapshot references before deleting a credential, including during restart.

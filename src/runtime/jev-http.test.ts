@@ -71,7 +71,11 @@ it("sends bearer JSON and preserves redacted raw response and request ID", async
   });
   expect(result.requestId).toBe("request-1");
   expect(result.response).toHaveProperty("echo", "[REDACTED]");
-  expect(result.usage).toEqual({ inputTokens: 123, outputTokens: 4 });
+  expect(result.usage).toEqual({
+    inputTokens: 123,
+    outputTokens: 4,
+    costUsd: 0.000005166,
+  });
   expect(JSON.stringify(result)).not.toContain("fixture-secret");
 });
 it("retries only explicit rejected overloads and retains every response", async () => {

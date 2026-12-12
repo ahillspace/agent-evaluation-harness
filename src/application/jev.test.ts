@@ -898,3 +898,102 @@ it("uses the same answer-only evidence for external answers and legacy profiles"
   expect(preview.evidence).not.toHaveProperty("trace");
   expect(counts()).toEqual({ ...before, judgeCalls: before.judgeCalls + 1 });
 });
+
+it("checks the frozen exclusion for Jev previews before creating a request", async () => {
+  const { app, bank, agent, counts } = await setup();
+  const draft = await app.execute("evaluators.draft", {
+    bankId: bank.bankId,
+    name: "Review required",
+    settings: {
+      questionOverrides: {
+        q1: {
+          referenceDisposition: "needs_review",
+          referenceNote: "Stale key",
+        },
+      },
+    },
+  });
+  const exclusion = await app.execute("evaluators.publish", {
+    draftId: draft.id,
+    activate: false,
+  });
+  const { run } = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    evaluatorRevisionId: exclusion.id,
+    agent,
+    jevJudge: { connectionId: "typesafe" },
+  });
+  await app.waitForIdle();
+  const runId = run.id;
+  const { attempts } = await app.execute("runs.get", { runId });
+  await expect(
+    app.execute("jev.preview", { runId, attemptId: attempts[0]!.id }),
+  ).rejects.toThrow(/excluded.*Stale key/);
+  expect(counts().judgeCalls).toBe(0);
+  expect((await app.execute("runs.get", { runId })).jevAssessments).toEqual([]);
+});
+
+it("blocks incompatible saved Jev rules on creation and historical retry before admission", async () => {
+  const { app, bank, agent, counts, directory } = await setup();
+  const { run } = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+    jevJudge: { connectionId: "typesafe" },
+  });
+  await app.waitForIdle();
+  const runId = run.id;
+  await app.execute("banks.revise", {
+    bankId: bank.bankId,
+    name: "Dates",
+    questions: [{ id: "q1", text: "Date?", expected: "2025-12-31" }],
+  });
+  const draft = await app.execute("evaluators.draft", {
+    bankId: bank.bankId,
+    name: "Date rule",
+    settings: {
+      questionOverrides: { q1: { dateComparison: "calendar_date" } },
+    },
+  });
+  const evaluator = await app.execute("evaluators.publish", {
+    draftId: draft.id,
+  });
+  const original = await app.execute("runs.assessment", {
+    runId,
+    passId: "original_jev_" + runId,
+  });
+  const judgment = original.judgments[0]!;
+  const historical = measurePass({
+    ...original,
+    id: "legacy-invalid",
+    basis: { ...original.basis, evaluatorRevisionId: evaluator.id },
+    configuration: { ...original.configuration, evaluator },
+    judgments: [
+      {
+        resultId: judgment.resultId,
+        attemptId: judgment.attemptId,
+        status: "error",
+        explanation: "Interrupted",
+      },
+    ],
+  });
+  const db = new Database(join(directory, "workspace.sqlite"));
+  try {
+    db.insert("assessmentPass", historical);
+  } finally {
+    db.close();
+  }
+  await expect
+    .soft(
+      app.execute("runs.assess", {
+        runId,
+        source: "jev",
+        name: "Recheck",
+        evaluatorRevisionId: evaluator.id,
+      }),
+    )
+    .rejects.toThrow(/Question q1.*date policy/);
+  await expect(
+    app.execute("runs.retry-assessment", { runId, passId: historical.id }),
+  ).rejects.toThrow(/Question q1.*date policy/);
+  expect(counts().judgeCalls).toBe(1);
+});

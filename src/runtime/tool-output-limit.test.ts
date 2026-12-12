@@ -1,3 +1,4 @@
+import { supportedVersion } from "../../tests/fixtures/harness-version.js";
 import { expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ vi.mock("./platform.js", () => ({
       recover: async () => ({ recovered: 0 }),
       close: async () => {},
       run: async (spec: ProcessSpec) => {
+        if (spec.args[0] === "--version") return supportedVersion;
         processes.commands.push(spec.args);
         spec.onLine?.(
           JSON.stringify({

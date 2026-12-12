@@ -11,7 +11,27 @@ import { EvaluatorPolicy } from "./evaluator-policy.js";
 import { evaluatorSettingsSchema } from "../contracts.js";
 import type { BankRevision } from "../contracts.js";
 import type { ComponentProps } from "react";
-import { BankEvaluator } from "./bank-evaluator.js";
+import {
+  BankEvaluator,
+  formatOrderingKeys,
+  parseOrderingKeys,
+} from "./bank-evaluator.js";
+
+it("keeps ordering keys intact on unrelated edits and supports editing literal commas", () => {
+  const keys = ["sales, net"];
+  const text = formatOrderingKeys(keys);
+  expect(parseOrderingKeys(text, keys)).toEqual(keys);
+  expect(parseOrderingKeys(text)).toEqual(keys);
+  expect(parseOrderingKeys('["sales, gross", "region"]', keys)).toEqual([
+    "sales, gross",
+    "region",
+  ]);
+  expect(parseOrderingKeys("region, net sales", keys)).toEqual([
+    "region",
+    "net sales",
+  ]);
+  expect(parseOrderingKeys("", keys)).toBeUndefined();
+});
 
 it("warns about ignored reference policies without mapping them into evaluator settings", () => {
   const question = {
@@ -39,14 +59,22 @@ it("warns about ignored reference policies without mapping them into evaluator s
 
 it("offers calibration without requiring a saved run and keeps advanced rules collapsed", () => {
   const workspace = {
-    banks: [{ id: "bank", name: "Example", activeEvaluatorRevisionId: "e" }],
+    bank: { id: "bank", name: "Example", activeEvaluatorRevisionId: "e" },
     revisions: [],
-    evaluatorRevisions: [],
+    evaluatorRevisions: [
+      {
+        id: "e",
+        bankId: "bank",
+        name: "Current",
+        number: 1,
+        settings: evaluatorSettingsSchema.parse({}),
+      },
+    ],
     evaluatorDrafts: [],
     runs: [],
   } as unknown as ComponentProps<typeof BankEvaluator>["workspace"];
   const html = renderToStaticMarkup(
-    <BankEvaluator workspace={workspace} bankId="bank" refresh={() => {}} />,
+    <BankEvaluator workspace={workspace} refresh={() => {}} />,
   );
   expect(html).toContain("Check calibration");
   expect(html).not.toContain(
@@ -128,4 +156,56 @@ it("exposes reference exclusion with its reason and comparison controls", () => 
   expect(html).toContain("Wrong source scope");
   expect(html).toContain("Decimal places");
   expect(html).toContain("Answer extraction path");
+});
+
+it("reopens the newest editable draft and offers retained drafts and older runs", () => {
+  const settings = evaluatorSettingsSchema.parse({});
+  const workspace = {
+    bank: { id: "bank", name: "Example", activeEvaluatorRevisionId: "e" },
+    revisions: [],
+    evaluatorRevisions: [
+      {
+        id: "e",
+        bankId: "bank",
+        name: "Current",
+        number: 1,
+        settings: evaluatorSettingsSchema.parse({}),
+      },
+    ],
+    evaluatorDrafts: [
+      {
+        bankId: "bank",
+        id: "older",
+        name: "Old draft",
+        settings,
+        updatedAt: "2026-01-01",
+      },
+      {
+        bankId: "bank",
+        id: "new",
+        name: "Latest draft",
+        settings,
+        updatedAt: "2026-01-02",
+      },
+      {
+        bankId: "bank",
+        id: "published",
+        name: "Published",
+        settings,
+        publishedRevisionId: "e",
+        updatedAt: "2026-01-03",
+      },
+    ],
+    totalRuns: 101,
+    runs: [],
+  } as unknown as ComponentProps<typeof BankEvaluator>["workspace"];
+  const html = renderToStaticMarkup(
+    <BankEvaluator workspace={workspace} refresh={() => {}} />,
+  );
+  expect(html).toMatch(
+    /aria-label="Evaluator revision name"[^>]+value="Latest draft"/,
+  );
+  expect(html).toContain("Old draft");
+  expect(html).toContain("Older runs");
+  expect(html).not.toContain("Run a bank to create saved answers");
 });

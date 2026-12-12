@@ -5,16 +5,34 @@ import type {
   Verdict,
 } from "../contracts.js";
 import { gradeCustom } from "./custom.js";
-import { gradeTypedAnswer, validateReference } from "./typed-answers.js";
-import { decimalsMatch, roundedDecimalsMatch } from "./decimal.js";
-import { selectAnswer, scalarRepresentation } from "./answer-policy.js";
+import {
+  compareTypedAnswer,
+  validateReference,
+  type ValidatedReference,
+} from "./typed-answers.js";
+import {
+  compareDecimals,
+  decimalsMatch,
+  roundedDecimalsMatch,
+} from "./decimal.js";
+import {
+  decodeCompatibleJson,
+  selectAnswer,
+  selectRepresentation,
+  unwrapsSingleton,
+} from "./answer-policy.js";
+import {
+  referenceAnswerValue,
+  validateSubmittedAnswer,
+} from "../contracts/answer-format.js";
 import { temporalValue } from "../contracts/temporal.js";
-import { rowsMatch } from "./row-matching.js";
+import { rowsMatch, rowSearchBudget } from "./row-matching.js";
 import { errorMessage } from "../domain/errors.js";
+import { canonical } from "../domain/identity.js";
 import { validateEvaluationFormat } from "./submission-format.js";
 
 function text(value: Json, settings: EvaluatorSettings): string {
-  let result = typeof value === "string" ? value : JSON.stringify(value);
+  let result = typeof value === "string" ? value : canonical(value);
   if (settings.trimWhitespace) result = result.trim();
   if (settings.collapseWhitespace) result = result.replace(/\s+/g, " ");
   if (!settings.caseSensitive) result = result.toLocaleLowerCase("en-US");
@@ -23,15 +41,13 @@ function text(value: Json, settings: EvaluatorSettings): string {
 /** Canonical equality is a sufficient fast path; tolerance matching retains the complete inputs. */
 function exactJsonKey(value: Json): string {
   if (Array.isArray(value))
-    return JSON.stringify(["array", value.map(exactJsonKey).sort()]);
+    return `[${value.map(exactJsonKey).sort().join(",")}]`;
   if (value !== null && typeof value === "object")
-    return JSON.stringify([
-      "object",
-      Object.keys(value)
-        .sort()
-        .map((key) => [key, exactJsonKey(value[key]!)]),
-    ]);
-  return JSON.stringify([typeof value, value]);
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${exactJsonKey(value[key]!)}`)
+      .join(",")}}`;
+  return JSON.stringify(value);
 }
 function containsNumber(value: Json): boolean {
   return (
@@ -45,6 +61,7 @@ function equivalent(
   expected: Json,
   answer: Json,
   settings: EvaluatorSettings,
+  budget = rowSearchBudget(),
 ): boolean {
   if (typeof expected === "number" && typeof answer === "number")
     return decimalsMatch(
@@ -57,7 +74,7 @@ function equivalent(
     if (expected.length !== answer.length) return false;
     if (settings.arrayOrderMatters)
       return expected.every((item, index) =>
-        equivalent(item, answer[index]!, settings),
+        equivalent(item, answer[index]!, settings, budget),
       );
     if (exactJsonKey(expected) === exactJsonKey(answer)) return true;
     if (
@@ -69,8 +86,12 @@ function equivalent(
       throw new Error(
         "Tolerance-dependent unordered JSON comparison exceeds the 500-item search limit.",
       );
-    return rowsMatch(expected.length, (left, right) =>
-      equivalent(expected[left]!, answer[right]!, settings),
+    return rowsMatch(
+      expected.length,
+      (left, right) =>
+        equivalent(expected[left]!, answer[right]!, settings, budget),
+      answer.length,
+      budget,
     );
   }
   if (
@@ -87,37 +108,56 @@ function equivalent(
       keys.every(
         (key) =>
           Object.hasOwn(answer, key) &&
-          equivalent(expected[key]!, answer[key]!, settings),
+          equivalent(expected[key]!, answer[key]!, settings, budget),
       )
     );
   }
   return expected === answer;
 }
-async function evaluate(
-  expected: Json,
-  answer: Json,
+function numericListMatches(
+  expected: Json[],
+  answer: Json[],
   settings: EvaluatorSettings,
+): boolean {
+  if (expected.length !== answer.length) return false;
+  const match = (left: Json, right: Json) =>
+    left === null || right === null
+      ? left === right
+      : decimalsMatch(
+          left,
+          right,
+          settings.absoluteTolerance,
+          settings.relativeTolerance,
+        );
+  if (settings.arrayOrderMatters)
+    return expected.every((value, index) => match(value, answer[index]!));
+  const order = (a: Json, b: Json) =>
+    a === b ? 0 : a === null ? -1 : b === null ? 1 : compareDecimals(a, b);
+  const sorted = answer.toSorted(order);
+  if (
+    expected
+      .toSorted(order)
+      .every((value, index) => match(value, sorted[index]!))
+  )
+    return true;
+  // A fixed absolute tolerance permits uncrossing every pair in a valid assignment.
+  if (settings.relativeTolerance === 0) return false;
+  return rowsMatch(expected.length, (left, right) =>
+    match(expected[left]!, answer[right]!),
+  );
+}
+async function evaluate(
+  reference: ValidatedReference,
+  answer: Json,
   format?: AnswerFormat,
 ): Promise<Verdict> {
-  if (settings.representationPolicy === "strict" && format) {
-    const invalid = validateEvaluationFormat(format, answer, settings);
-    if (invalid) return invalid;
-  }
-  if (
-    settings.representationPolicy !== "strict" &&
-    format?.type === "scalar" &&
-    (typeof expected === "number" || typeof expected === "string") &&
-    answer !== expected
-  )
-    answer = scalarRepresentation(answer);
-  if (settings.mode === "custom")
-    return (
-      validateEvaluationFormat(format, answer, settings) ??
-      gradeCustom(expected, answer, settings.code ?? "")
-    );
+  const { settings } = reference;
+  let { expected } = reference;
   if (settings.mode === "auto") {
-    const typed = gradeTypedAnswer(expected, answer, settings, format);
+    const typed = compareTypedAnswer(reference, answer, format);
     if (typed) return typed;
+  } else if (settings.mode !== "custom") {
+    expected = referenceAnswerValue(expected);
   }
   let mode = settings.mode;
   if (mode === "auto")
@@ -127,18 +167,28 @@ async function evaluate(
         : typeof expected === "string"
           ? "text"
           : "json";
+  answer = selectRepresentation(
+    answer,
+    settings,
+    format?.type === "scalar" &&
+      (typeof expected === "number" || typeof expected === "string") &&
+      answer !== expected,
+    mode === "text" && typeof expected === "string"
+      ? (literal) => text(expected, settings) === text(literal, settings)
+      : undefined,
+  );
+  if (mode === "custom")
+    return (
+      validateEvaluationFormat(format, answer, settings) ??
+      gradeCustom(expected, answer, settings.code ?? "")
+    );
   if (
     mode === "json" &&
     settings.representationPolicy !== "strict" &&
     typeof answer === "string" &&
     typeof expected !== "string"
-  ) {
-    try {
-      answer = JSON.parse(answer) as Json;
-    } catch {
-      /* Preserve non-JSON answers for comparison. */
-    }
-  }
+  )
+    answer = decodeCompatibleJson(answer);
   const invalid = validateEvaluationFormat(format, answer, settings);
   if (invalid) return invalid;
   let correct = false;
@@ -153,7 +203,8 @@ async function evaluate(
             settings.relativeTolerance,
           );
   } else if (mode === "text") {
-    if (settings.dateComparison) {
+    if (expected === null || answer === null) correct = expected === answer;
+    else if (settings.dateComparison) {
       const reference = temporalValue(expected, settings.dateComparison);
       correct =
         reference !== undefined &&
@@ -166,7 +217,15 @@ async function evaluate(
       relativeTolerance: 0,
       arrayOrderMatters: true,
     });
-  else {
+  else if (
+    settings.mode === "auto" &&
+    format?.type === "list" &&
+    (format.itemType === "integer" || format.itemType === "decimal") &&
+    Array.isArray(expected) &&
+    Array.isArray(answer)
+  ) {
+    correct = numericListMatches(expected, answer, settings);
+  } else {
     correct = equivalent(expected, answer, settings);
   }
   return {
@@ -183,7 +242,7 @@ export async function grade(
   format?: AnswerFormat,
 ): Promise<Verdict> {
   try {
-    validateReference(expected, settings);
+    const reference = validateReference(expected, settings);
     if (settings.referenceDisposition === "needs_review")
       return {
         status: "unscorable",
@@ -200,8 +259,16 @@ export async function grade(
           path: settings.answerPath ?? "",
         },
       };
-    const result = await evaluate(expected, selected.value, settings, format);
-    return result.status === "incorrect" && !result.details
+    // A selector can address a cell inside a valid public collection. For an
+    // external wrapper, the selected value must satisfy the public format.
+    if (
+      format &&
+      (settings.answerPath || unwrapsSingleton(answer, settings)) &&
+      validateSubmittedAnswer(format, answer).ok
+    )
+      format = undefined;
+    const result = await evaluate(reference, selected.value, format);
+    return result.status === "incorrect" && result.details === undefined
       ? {
           ...result,
           details: {

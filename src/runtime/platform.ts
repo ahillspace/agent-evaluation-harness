@@ -43,7 +43,7 @@ export function createProcessSupervisor(options: {
 export interface PlatformServices {
   supervisor: ProcessSupervisor;
   secrets: SecretStore;
-  initialize(): Promise<void>;
+  initialize(): ReturnType<typeof migrateConnections>;
 }
 export function createPlatformServices(options: {
   stateDirectory: string;

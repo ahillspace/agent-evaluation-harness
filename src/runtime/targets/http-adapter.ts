@@ -4,7 +4,12 @@ import type {
   PublicQuestion,
 } from "../../contracts.js";
 import { externalCapabilities } from "../../contracts/targets.js";
-import { httpTargetSchema } from "../../contracts/http-target.js";
+import {
+  httpRequestLimit,
+  httpTargetSchema,
+  isHttpHeaderValue,
+  storedHttpTargetSchema,
+} from "../../contracts/http-target.js";
 import { executeHttpTarget } from "./http.js";
 import type {
   TargetAdapter,
@@ -41,11 +46,16 @@ export class HttpTargetAdapter implements TargetAdapter {
     return this.resolveConfiguration(this.validate(target));
   }
   credentials(target: ExternalTargetConfig) {
-    const configuration = httpTargetSchema.parse(
-      this.validate(target).configuration,
-    );
+    // Cleanup must still find references in records that predate stricter input rules.
+    const configuration = storedHttpTargetSchema.parse(target.configuration);
     return {
       required: configuration.authentication.kind !== "none",
+      validateCredential(value: string) {
+        if (!isHttpHeaderValue(value))
+          throw new Error(
+            "Use a printable HTTP header credential without surrounding whitespace.",
+          );
+      },
       reference:
         configuration.authentication.kind === "none"
           ? undefined
@@ -66,10 +76,15 @@ export class HttpTargetAdapter implements TargetAdapter {
     };
   }
   preview(target: TargetConfig, question: PublicQuestion) {
-    return buildHttpRequest(
+    const request = buildHttpRequest(
       httpTargetSchema.parse(this.validate(target).configuration),
       { question, runId: "preview", attemptId: "preview", repetition: 1 },
     );
+    if (Buffer.byteLength(JSON.stringify(request)) > httpRequestLimit)
+      throw Object.assign(new Error("The request exceeds its byte limit."), {
+        code: "request_too_large",
+      });
+    return request;
   }
   async invoke(input: TargetInvocation): Promise<TargetAdapterOutput> {
     if (input.target.kind !== "external")

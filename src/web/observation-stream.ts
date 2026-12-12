@@ -28,12 +28,17 @@ export function mergeEvents(
 
 export function useObservation<
   K extends "runs.get" | "research.get" | "runs.attempt-events",
->(operation: K, input: CommandInput<K>, enabled = true, polling = true) {
+>(operation: K, input: CommandInput<K>, enabled = true) {
   const key = JSON.stringify(input);
-  const [data, setData] = useState<CommandResultMap[K] | null>(null),
-    [error, setError] = useState<Error | null>(null),
-    [version, setVersion] = useState(0);
-  const [loadedKey, setLoadedKey] = useState("");
+  const requestKey = `${operation}:${key}`;
+  const [loaded, setLoaded] = useState<{
+    key: string;
+    data: CommandResultMap[K];
+  } | null>(null);
+  const [failure, setFailure] = useState<{ key: string; error: Error } | null>(
+    null,
+  );
+  const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((value) => value + 1), []);
   useEffect(() => {
     if (!enabled) return;
@@ -44,7 +49,6 @@ export function useObservation<
     const controller = new AbortController();
     const load = async () => {
       let delay = 1500;
-      let hasMore = false;
       try {
         const request = { ...JSON.parse(key), cursor };
         let next: CommandResultMap[K];
@@ -59,19 +63,18 @@ export function useObservation<
         }
         if (controller.signal.aborted) return;
         cursor = next.cursor;
-        events = mergeEvents(events, next.events);
-        setData({ ...next, events });
-        setLoadedKey(`${operation}:${key}`);
-        setError(null);
-        if (next.events.length >= 200) {
-          delay = 0;
-          hasMore = true;
-        }
+        if (next.events.length) events = mergeEvents(events, next.events);
+        setLoaded({ key: requestKey, data: { ...next, events } });
+        setFailure(null);
+        if (next.events.length >= 200) delay = 0;
       } catch (cause) {
         if (!controller.signal.aborted)
-          setError(cause instanceof Error ? cause : new Error(String(cause)));
+          setFailure({
+            key: requestKey,
+            error: cause instanceof Error ? cause : new Error(String(cause)),
+          });
       }
-      if (!controller.signal.aborted && (polling || hasMore))
+      if (!controller.signal.aborted)
         timer = setTimeout(() => {
           void load();
         }, delay);
@@ -81,10 +84,10 @@ export function useObservation<
       controller.abort();
       clearTimeout(timer);
     };
-  }, [operation, key, version, enabled, polling]);
+  }, [operation, key, requestKey, version, enabled]);
   return {
-    data: enabled && loadedKey === `${operation}:${key}` ? data : null,
-    error,
+    data: enabled && loaded?.key === requestKey ? loaded.data : null,
+    error: enabled && failure?.key === requestKey ? failure.error : null,
     refresh,
   };
 }

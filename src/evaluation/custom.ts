@@ -1,18 +1,30 @@
 import { getQuickJS } from "quickjs-emscripten";
 import type { Json, Verdict } from "../contracts.js";
 import { errorMessage } from "../domain/errors.js";
+import { canonical } from "../domain/identity.js";
 
-export async function gradeCustom(
-  expected: Json,
-  answer: Json,
-  code: string,
-): Promise<Verdict> {
-  const serialized = JSON.stringify({ expected, answer });
-  if (serialized.length > 2_000_000)
-    return {
-      status: "error",
-      explanation: "Evaluator input exceeds the 2 MB limit.",
-    };
+// Install inside each QuickJS context. Date() always reads the clock, while
+// the constructor can also parse dates from the frozen inputs.
+const deterministicGlobals = `{
+  const unavailable = () => {
+    throw new Error("Deterministic evaluators cannot read the current time or use Math.random().");
+  };
+  Math.random = unavailable;
+  Date.now = unavailable;
+  globalThis.Date = new Proxy(Date, {
+    apply: unavailable,
+    construct(target, args, newTarget) {
+      if (!args.length) unavailable();
+      return Reflect.construct(target, args, newTarget);
+    }
+  });
+  Date.prototype.constructor = Date;
+}`;
+
+// An absent input compiles the same strict function without executing it.
+function evaluateCode(code: string): Promise<undefined>;
+function evaluateCode(code: string, serialized: string): Promise<string>;
+async function evaluateCode(code: string, serialized?: string) {
   const QuickJS = await getQuickJS();
   const runtime = QuickJS.newRuntime();
   runtime.setMemoryLimit(16 * 1024 * 1024);
@@ -21,18 +33,52 @@ export async function gradeCustom(
   runtime.setInterruptHandler(() => Date.now() > deadline);
   const context = runtime.newContext();
   try {
+    // Serialize thrown data in QuickJS so getters and toJSON hooks run under
+    // the same memory and time limits as the evaluator itself.
     const result = context.evalCode(
-      `JSON.stringify((function(input) { "use strict"; ${code}\n})(${serialized}))`,
+      `${deterministicGlobals}
+      try {
+        JSON.stringify((function(input) { "use strict"; ${code}\n})(JSON.parse(${JSON.stringify(serialized ?? "{}")})))
+      } catch (error) {
+        if (error === null || typeof error !== "object" || error instanceof Error) throw error;
+        throw JSON.stringify(error);
+      }`,
+      "evaluator.js",
+      { compileOnly: serialized === undefined },
     );
-    if (result.error) {
-      const error = context.dump(result.error) as unknown;
-      result.error.dispose();
-      throw new Error(JSON.stringify(error));
+    if (!result.error && serialized === undefined) {
+      result.value.dispose();
+      return;
     }
-    const output = context.getString(result.value);
-    result.value.dispose();
-    if (output.length > 64_000)
+    const handle = result.error ?? result.value;
+    const output = handle.consume((value) => context.getString(value));
+    if (Buffer.byteLength(output) > 64_000)
       throw new Error("Evaluator output exceeds the 64 KB limit.");
+    if (result.error) throw new Error(output);
+    return output;
+  } finally {
+    context.dispose();
+    runtime.dispose();
+  }
+}
+
+export async function validateCustomSyntax(code: string): Promise<void> {
+  await evaluateCode(code);
+}
+
+export async function gradeCustom(
+  expected: Json,
+  answer: Json,
+  code: string,
+): Promise<Verdict> {
+  const serialized = canonical({ expected, answer });
+  if (Buffer.byteLength(serialized) > 2_000_000)
+    return {
+      status: "error",
+      explanation: "Evaluator input exceeds the 2 MB limit.",
+    };
+  try {
+    const output = await evaluateCode(code, serialized);
     const parsed = JSON.parse(output) as {
       verdict?: unknown;
       explanation?: unknown;
@@ -56,8 +102,5 @@ export async function gradeCustom(
     };
   } catch (error) {
     return { status: "error", explanation: errorMessage(error) };
-  } finally {
-    context.dispose();
-    runtime.dispose();
   }
 }

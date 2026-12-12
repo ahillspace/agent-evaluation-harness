@@ -82,18 +82,23 @@ export class JevClassifier implements ClassificationJudgePort {
           "configuration_error",
           "Jev requires a TypeSafe connection using the official endpoint.",
         );
+      await this.apiKey(connectionId);
       return binding;
     });
   }
-  testConnection(connectionId: string) {
+  private async apiKey(connectionId: string) {
+    const { apiKey } = await this.connections.credentials(connectionId);
+    if (!apiKey?.trim())
+      throw new JevFailure(
+        "authentication_failed",
+        "The TypeSafe connection requires an API key.",
+      );
+    return apiKey;
+  }
+  testConnection(connectionId: string, savedKey?: string) {
     return this.admit(() =>
       withInvocationDeadline(20_000, this.stopped.signal, async (signal) => {
-        const { apiKey } = await this.connections.credentials(connectionId);
-        if (!apiKey)
-          throw new JevFailure(
-            "authentication_failed",
-            "The TypeSafe connection requires an API key.",
-          );
+        const apiKey = savedKey ?? (await this.apiKey(connectionId));
         const result = await jevHttp({
           endpoint: `${TYPESAFE_ENDPOINT}/models`,
           apiKey,
@@ -145,14 +150,9 @@ export class JevClassifier implements ClassificationJudgePort {
             acceptable: criteria.checks.answer.criteria.acceptable,
             incorrect: criteria.checks.answer.criteria.incorrect,
           };
-          const { apiKey } = await this.connections.credentials(
+          const apiKey = await this.apiKey(
             input.configuration.connection.connectionId,
           );
-          if (!apiKey)
-            throw new JevFailure(
-              "authentication_failed",
-              "The TypeSafe connection requires an API key.",
-            );
           const redactionConnectionIds =
             input.redactionConnectionIds ??
             (input.evidence.schemaVersion === 1
@@ -206,31 +206,11 @@ export class JevClassifier implements ClassificationJudgePort {
             signal,
             timeoutMs: input.timeoutMs,
             onRequest: input.onRequest,
+            onRetry: input.onRetry,
+            beforeRetry: input.beforeRetry,
             retryWithLongContext: true,
           });
-          const pricing =
-            result.response !== null &&
-            typeof result.response === "object" &&
-            !Array.isArray(result.response) &&
-            result.response.model === "jev-1.13.0"
-              ? {
-                  model: "jev-1.13.0",
-                  inputUsdPerMillion: 0.042,
-                  outputUsdPerMillion: 0,
-                  source: "https://docs.typesafe.ai/models",
-                  basis: "reported_tokens" as const,
-                }
-              : undefined;
-          const usage =
-            result.usage && pricing
-              ? {
-                  ...result.usage,
-                  costUsd:
-                    (result.usage.inputTokens! * pricing.inputUsdPerMillion) /
-                    1_000_000,
-                }
-              : result.usage;
-          const provenance = { request, ...result, usage, pricing };
+          const provenance = { request, ...result };
           const parsed = responseSchema.safeParse(result.response);
           const invalid = () =>
             Object.assign(
@@ -272,7 +252,6 @@ export class JevClassifier implements ClassificationJudgePort {
           };
           return {
             ...provenance,
-            attempts: result.attempts as unknown as Json,
             model: parsed.data.model,
             checks,
           };

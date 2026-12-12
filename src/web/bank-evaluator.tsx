@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   evaluatorSettingsSchema,
   type BankDetail,
   type EvaluatorDraft,
+  type EvaluatorRevision,
   type EvaluatorSettings,
   type EvaluationPreview,
   type CalibrationReport,
   type WorkspaceView,
 } from "../contracts.js";
-import { command } from "./api.js";
+import { command, useResource } from "./api.js";
+import { parseExactJson } from "../contracts/json-numbers.js";
 import { EvaluatorPreview } from "./evaluator-preview.js";
 import { EvaluatorPolicy } from "./evaluator-policy.js";
 import { CalibrationResults } from "./calibration-results.js";
@@ -18,101 +20,235 @@ import {
 } from "./reference-selector.js";
 import { ErrorNotice, Field, Help, Icon, date, SectionIntro } from "./ui.js";
 
+export function formatOrderingKeys(keys?: string[]): string {
+  if (!keys) return "";
+  return keys.some(
+    (key) => key.startsWith("[") || /[,\r\n]/.test(key) || key.trim() !== key,
+  )
+    ? JSON.stringify(keys)
+    : keys.join(", ");
+}
+
+export function parseOrderingKeys(text: string, original?: string[]): unknown {
+  if (text === formatOrderingKeys(original)) return original;
+  const value = text.trim();
+  if (!value) return undefined;
+  return value.startsWith("[")
+    ? JSON.parse(value)
+    : value.split(",").map((key) => key.trim());
+}
+
+function editorInputs(draft: EvaluatorDraft | null, active: EvaluatorSettings) {
+  const settings = draft?.settings ?? active;
+  return {
+    name: draft?.name ?? "Updated evaluator",
+    settings,
+    overrides: JSON.stringify(settings.questionOverrides, null, 2),
+    orderingKeys: formatOrderingKeys(settings.orderBy),
+    columnAliases: JSON.stringify(settings.columnAliases ?? {}, null, 2),
+    columnRules: JSON.stringify(settings.columnRules ?? {}, null, 2),
+    topK: settings.topK ? JSON.stringify(settings.topK, null, 2) : "",
+    cases: JSON.stringify(settings.calibrationExamples ?? [], null, 2),
+    referenceId: "",
+    runIds: [] as string[],
+  };
+}
+
+type Inputs = ReturnType<typeof editorInputs>;
+
 export function BankEvaluator({
   workspace,
-  bankId,
+  loadError,
+  refreshing,
   refresh,
 }: {
-  workspace: WorkspaceView &
-    Pick<BankDetail, "evaluatorRevisions" | "evaluatorDrafts" | "revisions">;
-  bankId: string;
+  workspace: Pick<WorkspaceView, "runs" | "totalRuns"> &
+    Pick<
+      BankDetail,
+      "bank" | "evaluatorRevisions" | "evaluatorDrafts" | "revisions"
+    >;
+  loadError?: Error | null;
+  refreshing?: boolean;
   refresh: () => void;
 }) {
-  const bank = workspace.banks.find((item) => item.id === bankId)!;
-  const revisions = workspace.evaluatorRevisions.filter(
-    (item) => item.bankId === bankId,
-  );
-  const active = revisions.find(
+  const { bank, evaluatorRevisions: revisions } = workspace;
+  const bankId = bank.id;
+  const listed = revisions.find(
     (item) => item.id === bank.activeEvaluatorRevisionId,
   );
-  const existingDraft = workspace.evaluatorDrafts.find(
-    (item) => item.bankId === bankId,
-  );
-  const [name, setName] = useState(existingDraft?.name ?? "Updated evaluator");
-  const [settings, setSettings] = useState<EvaluatorSettings>(
-    existingDraft?.settings ??
-      active?.settings ??
-      evaluatorSettingsSchema.parse({}),
-  );
-  const [draft, setDraft] = useState<EvaluatorDraft | null>(
-    existingDraft ?? null,
-  );
-  const [overrides, setOverrides] = useState(
-    JSON.stringify(settings.questionOverrides ?? {}, null, 2),
-  );
-  const [preview, setPreview] = useState<EvaluationPreview | null>(null);
-  const [calibration, setCalibration] = useState<CalibrationReport | null>(
+  // The write can finish before either catalog read. Use its confirmed settings
+  // for any new edits and wait for fresh bank detail before another write.
+  const [activated, setActivated] = useState<EvaluatorRevision | null>(null);
+  const active = activated ?? listed;
+  const drafts = workspace.evaluatorDrafts
+    .filter((item) => item.bankId === bankId && !item.publishedRevisionId)
+    .reverse()
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const [draft, setDraft] = useState<EvaluatorDraft | null>(drafts[0] ?? null);
+  const [edits, setEdits] = useState<{ inputs: Inputs; base: number } | null>(
     null,
   );
-  const [referenceId, setReferenceId] = useState("");
-  const [columnRules, setColumnRules] = useState(
-    JSON.stringify(settings.columnRules ?? {}, null, 2),
+  const initial = useMemo(
+    () => active && editorInputs(draft, active.settings),
+    [draft, active],
   );
-  const [topK, setTopK] = useState(
-    settings.topK ? JSON.stringify(settings.topK, null, 2) : "",
+  const inputs = edits?.inputs ?? initial;
+  const [offset, setOffset] = useState(0);
+  const page = useResource(
+    "runs.list",
+    { offset, limit: 100 },
+    undefined,
+    offset > 0,
   );
-  const [cases, setCases] = useState(
-    JSON.stringify(settings.calibrationExamples ?? [], null, 2),
+  const runs = (offset ? page.data?.runs : workspace.runs)?.filter(
+    (run) => run.bankId === bankId,
   );
-  const [runIds, setRunIds] = useState<string[]>([]);
+  const totalRuns = page.data?.total ?? workspace.totalRuns;
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState("");
-  const mutate = async (action: string) => {
+  const busy = !!pending || refreshing || !!activated;
+  useEffect(() => {
+    if (!activated || refreshing || loadError || !listed) return;
+    if (activated.id !== listed.id)
+      setError(
+        new Error(
+          "The active evaluator changed again. Review the latest settings before publishing.",
+        ),
+      );
+    setActivated(null);
+  }, [activated, refreshing, loadError, listed]);
+  const [report, setReport] = useState<{
+    inputs: Inputs;
+    activeId: string;
+    preview?: EvaluationPreview;
+    calibration?: CalibrationReport;
+  } | null>(null);
+  if (loadError || !listed || !active || !inputs)
+    return (
+      <>
+        <ErrorNotice
+          error={loadError ?? new Error("The active evaluator is unavailable.")}
+        />
+        <button className="text-button" onClick={refresh}>
+          Retry loading evaluator
+        </button>
+      </>
+    );
+  const {
+    name,
+    settings,
+    orderingKeys,
+    overrides,
+    columnAliases,
+    columnRules,
+    topK,
+    cases,
+    referenceId,
+    runIds,
+  } = inputs;
+  const setInputs = (inputs: Inputs) =>
+    setEdits({ inputs, base: edits?.base ?? active.number });
+  const setSettings = (settings: EvaluatorSettings) =>
+    setInputs({ ...inputs, settings });
+  const stale = !draft && edits && edits.base !== active.number;
+  // A response can arrive after the author edits an input or the bank advances.
+  const currentReport =
+    !refreshing &&
+    report?.inputs === inputs &&
+    report.activeId === active.id &&
+    (report.preview?.calibration ?? report.calibration)?.bankRevisionId ===
+      (referenceId || bank.latestRevisionId)
+      ? report
+      : null;
+  const openDraft = (next: EvaluatorDraft | null) => {
+    setDraft(next);
+    setEdits(null);
+    setReport(null);
+    setError(null);
+  };
+  const activate = async (revision: EvaluatorRevision) => {
+    setPending("activate");
+    setReport(null);
+    setError(null);
+    try {
+      await command("evaluators.activate", {
+        bankId,
+        evaluatorRevisionId: revision.id,
+      });
+      setActivated(revision);
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      refresh();
+      setPending("");
+    }
+  };
+  const mutate = async (
+    action: "preview" | "calibrate" | "save" | "publish",
+  ) => {
     setPending(action);
     setError(null);
-    setPreview(null);
-    setCalibration(null);
+    setReport(null);
     try {
       const saved = await command("evaluators.draft", {
         bankId,
         draftId: draft?.id,
+        expectedVersion: draft ? (draft.version ?? 0) : undefined,
         name,
         settings: evaluatorSettingsSchema.parse({
           ...settings,
-          questionOverrides: JSON.parse(overrides),
-          columnRules: JSON.parse(columnRules),
-          topK: topK.trim() ? JSON.parse(topK) : undefined,
-          calibrationExamples: JSON.parse(cases),
+          orderBy: parseOrderingKeys(orderingKeys, settings.orderBy),
+          questionOverrides: parseExactJson(overrides),
+          columnAliases: columnAliases.trim()
+            ? parseExactJson(columnAliases)
+            : {},
+          columnRules: parseExactJson(columnRules),
+          topK: topK.trim() ? parseExactJson(topK) : undefined,
+          calibrationExamples: parseExactJson(cases),
         }),
       });
       setDraft(saved);
+      setEdits((current) => current ?? { inputs, base: active.number });
+      const savedVersion = {
+        draftId: saved.id,
+        expectedVersion: saved.version,
+      };
+      const reference = {
+        ...savedVersion,
+        bankRevisionId: referenceId || undefined,
+      };
       if (action === "preview")
-        setPreview(
-          await command("evaluators.preview", {
-            draftId: saved.id,
+        setReport({
+          inputs,
+          activeId: active.id,
+          preview: await command("evaluators.preview", {
+            ...reference,
             runIds,
-            bankRevisionId: referenceId || undefined,
           }),
-        );
+        });
       if (action === "calibrate")
-        setCalibration(
-          await command("evaluators.calibrate", {
-            draftId: saved.id,
-            bankRevisionId: referenceId || undefined,
-          }),
-        );
+        setReport({
+          inputs,
+          activeId: active.id,
+          calibration: await command("evaluators.calibrate", reference),
+        });
       if (action === "publish") {
-        await command("evaluators.publish", {
-          draftId: saved.id,
+        const published = await command("evaluators.publish", {
+          ...savedVersion,
           activate: true,
         });
+        setActivated(published);
         setDraft(null);
-        setPreview(null);
+        setEdits((current) =>
+          current && current.inputs !== inputs
+            ? { ...current, base: published.number }
+            : null,
+        );
       }
-      refresh();
     } catch (cause) {
       setError(cause);
     } finally {
+      refresh();
       setPending("");
     }
   };
@@ -135,9 +271,51 @@ export function BankEvaluator({
       />
       <ErrorNotice error={error} />
       <div className="notice">
-        Active: <strong>{active?.name ?? "Default evaluator"}</strong>
-        {active ? ` · revision ${active.number}` : ""}
+        Active: <strong>{active.name}</strong>
+        {` · revision ${active.number}`}
       </div>
+      {activated && <p role="status">Refreshing active evaluator...</p>}
+      {stale && (
+        <div role="status" className="notice">
+          Your unsaved edits are based on revision {edits.base}. Publishing will
+          replace the active settings.
+          <button
+            className="text-button"
+            disabled={busy}
+            onClick={() => openDraft(null)}
+          >
+            Discard edits and load active settings
+          </button>
+        </div>
+      )}
+      {(drafts.length > 0 || draft) && (
+        <Field label="Saved evaluator draft">
+          <select
+            aria-label="Saved evaluator draft"
+            disabled={busy}
+            value={draft?.id ?? ""}
+            onChange={(event) =>
+              openDraft(
+                drafts.find((item) => item.id === event.target.value) ?? null,
+              )
+            }
+          >
+            <option value="">
+              {stale
+                ? `Edits from revision ${edits.base}`
+                : "New draft from active evaluator"}
+            </option>
+            {draft && !drafts.some((item) => item.id === draft.id) && (
+              <option value={draft.id}>{draft.name}</option>
+            )}
+            {drafts.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name} · {date(item.updatedAt)}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
       <ReferencePolicyWarning
         questions={
           workspace.revisions.find(
@@ -151,7 +329,9 @@ export function BankEvaluator({
           <input
             aria-label="Evaluator revision name"
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) =>
+              setInputs({ ...inputs, name: event.target.value })
+            }
           />
         </Field>
         <Field
@@ -243,7 +423,7 @@ export function BankEvaluator({
       </details>
       <Field
         label="Required evidence"
-        help="Answer evidence works with external endpoints. Internal activity requires recorded agent steps. Custom evaluation must declare its requirement before an external run."
+        help="Custom evaluators receive only the answer and reference. They cannot inspect internal activity. Choose Answer evidence for an external run."
       >
         <select
           aria-label="Evaluator required evidence"
@@ -288,6 +468,20 @@ export function BankEvaluator({
         <div className="stack">
           <EvaluatorPolicy settings={settings} onChange={setSettings} />
           <Field
+            label="Column aliases"
+            help='Map expected column names to reviewed alternatives for all questions, such as {"sales":["total"]}. Leave blank to remove bank-wide aliases. A question override can supply its own mapping.'
+          >
+            <textarea
+              aria-label="Column aliases"
+              className="code-input"
+              rows={4}
+              value={columnAliases}
+              onChange={(event) =>
+                setInputs({ ...inputs, columnAliases: event.target.value })
+              }
+            />
+          </Field>
+          <Field
             label="Column comparison rules"
             help='JSON keyed by canonical column name. For example: {"amount":{"decimalPlaces":2},"created":{"dateComparison":"calendar_date"}}. Keep identifiers and counts exact.'
           >
@@ -296,7 +490,9 @@ export function BankEvaluator({
               className="code-input"
               rows={5}
               value={columnRules}
-              onChange={(event) => setColumnRules(event.target.value)}
+              onChange={(event) =>
+                setInputs({ ...inputs, columnRules: event.target.value })
+              }
             />
           </Field>
           <Field
@@ -308,7 +504,9 @@ export function BankEvaluator({
               className="code-input"
               rows={4}
               value={topK}
-              onChange={(event) => setTopK(event.target.value)}
+              onChange={(event) =>
+                setInputs({ ...inputs, topK: event.target.value })
+              }
               placeholder="Leave blank for complete-result comparison"
             />
           </Field>
@@ -334,20 +532,15 @@ export function BankEvaluator({
               <option value="unordered">Compare unordered rows</option>
             </select>
           </Field>
-          <Field label="Ordering keys">
+          <Field
+            label="Ordering keys"
+            help='Separate names with commas. For names containing commas or surrounding spaces, enter a JSON array such as ["sales, net", "region"].'
+          >
             <input
               aria-label="Ordering keys"
-              value={settings.orderBy?.join(", ") ?? ""}
+              value={orderingKeys}
               onChange={(event) =>
-                setSettings({
-                  ...settings,
-                  orderBy: event.target.value.trim()
-                    ? event.target.value
-                        .split(",")
-                        .map((key) => key.trim())
-                        .filter(Boolean)
-                    : undefined,
-                })
+                setInputs({ ...inputs, orderingKeys: event.target.value })
               }
               placeholder="Column names separated by commas"
             />
@@ -374,7 +567,9 @@ export function BankEvaluator({
               className="code-input"
               rows={7}
               value={overrides}
-              onChange={(event) => setOverrides(event.target.value)}
+              onChange={(event) =>
+                setInputs({ ...inputs, overrides: event.target.value })
+              }
             />
           </Field>
         </div>
@@ -390,7 +585,9 @@ export function BankEvaluator({
             className="code-input"
             rows={7}
             value={cases}
-            onChange={(event) => setCases(event.target.value)}
+            onChange={(event) =>
+              setInputs({ ...inputs, cases: event.target.value })
+            }
           />
         </Field>
       </details>
@@ -405,48 +602,77 @@ export function BankEvaluator({
       <ReferenceSelector
         revisions={workspace.revisions}
         value={referenceId}
-        onChange={setReferenceId}
+        onChange={(referenceId) => setInputs({ ...inputs, referenceId })}
       />
       <p className="subtle">
         Calibration uses the selected revision, or the latest bank revision when
         no correction is selected. Publication always checks calibration against
         the latest bank revision.
       </p>
-      {workspace.runs.some((run) => run.bankId === bankId) ? (
+      <ErrorNotice error={page.error} />
+      {(totalRuns > 100 || offset > 0) && (
+        <div className="actions">
+          <button
+            className="button secondary"
+            disabled={!offset}
+            onClick={() => setOffset(offset - 100)}
+          >
+            Newer runs
+          </button>
+          <span>
+            Workspace runs {offset + 1} - {Math.min(offset + 100, totalRuns)} of{" "}
+            {totalRuns} · {runIds.length} of 100 selected
+          </span>
+          <button
+            className="button secondary"
+            disabled={offset + 100 >= totalRuns}
+            onClick={() => setOffset(offset + 100)}
+          >
+            Older runs
+          </button>
+        </div>
+      )}
+      {runs?.length ? (
         <div className="selection-list">
-          {workspace.runs
-            .filter((run) => run.bankId === bankId)
-            .map((run) => (
-              <label key={run.id} className="check-row">
-                <input
-                  type="checkbox"
-                  checked={runIds.includes(run.id)}
-                  onChange={(event) =>
-                    setRunIds((ids) =>
-                      event.target.checked
-                        ? [...ids, run.id]
-                        : ids.filter((id) => id !== run.id),
-                    )
-                  }
-                />
-                <span>
-                  {run.name}
-                  <small>
-                    {run.bankName} · {date(run.createdAt)}
-                  </small>
-                </span>
-              </label>
-            ))}
+          {runs.map((run) => (
+            <label key={run.id} className="check-row">
+              <input
+                type="checkbox"
+                checked={runIds.includes(run.id)}
+                disabled={runIds.length >= 100 && !runIds.includes(run.id)}
+                onChange={(event) =>
+                  setInputs({
+                    ...inputs,
+                    runIds: event.target.checked
+                      ? [...runIds, run.id]
+                      : runIds.filter((id) => id !== run.id),
+                  })
+                }
+              />
+              <span>
+                {run.name}
+                <small>
+                  {run.bankName} · {date(run.createdAt)}
+                </small>
+              </span>
+            </label>
+          ))}
         </div>
       ) : (
         <p className="subtle">
-          Run a bank to create saved answers for evaluator preview.
+          {page.error
+            ? "Unable to load saved runs."
+            : !runs
+              ? "Loading runs..."
+              : totalRuns > 100
+                ? "No runs for this bank on this page."
+                : "Run a bank to create saved answers for evaluator preview."}
         </p>
       )}
       <div className="actions">
         <button
           className="button secondary"
-          disabled={!!pending}
+          disabled={busy}
           onClick={() => {
             void mutate("calibrate");
           }}
@@ -455,7 +681,7 @@ export function BankEvaluator({
         </button>
         <button
           className="button secondary"
-          disabled={!!pending}
+          disabled={busy}
           onClick={() => {
             void mutate("save");
           }}
@@ -464,7 +690,7 @@ export function BankEvaluator({
         </button>
         <button
           className="button secondary"
-          disabled={!!pending || !runIds.length}
+          disabled={busy || !runIds.length}
           onClick={() => {
             void mutate("preview");
           }}
@@ -473,7 +699,7 @@ export function BankEvaluator({
         </button>
         <button
           className="button primary"
-          disabled={!!pending}
+          disabled={busy}
           onClick={() => {
             void mutate("publish");
           }}
@@ -481,8 +707,12 @@ export function BankEvaluator({
           {pending === "publish" ? "Publishing..." : "Publish and activate"}
         </button>
       </div>
-      {preview !== null && <EvaluatorPreview preview={preview} />}
-      {calibration !== null && <CalibrationResults report={calibration} />}
+      {currentReport?.preview && (
+        <EvaluatorPreview preview={currentReport.preview} />
+      )}
+      {currentReport?.calibration && (
+        <CalibrationResults report={currentReport.calibration} />
+      )}
       <details className="disclosure">
         <summary>Published evaluator revisions ({revisions.length})</summary>
         {revisions.map((revision) => (
@@ -494,18 +724,14 @@ export function BankEvaluator({
                 {date(revision.createdAt)}
               </p>
             </div>
-            {revision.id === bank.activeEvaluatorRevisionId ? (
+            {revision.id === active.id ? (
               <span className="tag lime">Active</span>
             ) : (
               <button
                 className="button secondary"
+                disabled={busy}
                 onClick={() => {
-                  void command("evaluators.activate", {
-                    bankId,
-                    evaluatorRevisionId: revision.id,
-                  })
-                    .then(refresh)
-                    .catch(setError);
+                  void activate(revision);
                 }}
               >
                 Activate

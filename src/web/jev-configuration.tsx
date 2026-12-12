@@ -6,6 +6,7 @@ import type {
   JevProfileRevision,
 } from "../contracts.js";
 import { JevProfileEditor } from "./jev-profile.js";
+import { hasConnection } from "./drafts.js";
 import { Field, Modal } from "./ui.js";
 
 export function JevConfiguration({
@@ -13,18 +14,21 @@ export function JevConfiguration({
   onChange,
   connections,
   bank,
-  onPublished,
 }: {
   value: JevJudgeSelection;
   onChange: (value: JevJudgeSelection) => void;
   connections: ConnectionRecord[];
   bank?: BankDetail;
-  onPublished: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [saved, setSaved] = useState<JevProfileRevision | null>(null);
+  const missing =
+    value.connectionId &&
+    !hasConnection(connections, "typesafe", value.connectionId);
   const profiles = [
-    ...(saved && !bank?.jevProfiles.some((item) => item.id === saved.id)
+    ...(saved &&
+    saved.bankId === bank?.bank.id &&
+    !bank.jevProfiles.some((item) => item.id === saved.id)
       ? [saved]
       : []),
     ...(bank?.jevProfiles ?? []),
@@ -41,14 +45,26 @@ export function JevConfiguration({
             }
           >
             <option value="">Choose a TypeSafe API key</option>
+            {missing && (
+              <option value={value.connectionId} disabled>
+                Saved Jev connection unavailable ({value.connectionId})
+              </option>
+            )}
             {connections
-              .filter((item) => item.provider === "typesafe")
+              .filter(
+                (item) => item.provider === "typesafe" && item.hasCredentials,
+              )
               .map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.name}
                 </option>
               ))}
           </select>
+          {missing && (
+            <p className="warning">
+              Choose an available Jev connection before using this judge.
+            </p>
+          )}
         </Field>
         <Field
           label="Jev model version"
@@ -108,15 +124,19 @@ export function JevConfiguration({
           onClose={() => setEditing(false)}
         >
           <JevProfileEditor
+            key={JSON.stringify([
+              bank.bank.id,
+              value.connectionId,
+              value.model,
+              value.profileRevisionId,
+            ])}
             bankId={bank.bank.id}
             profiles={profiles}
-            activeId={
-              value.profileRevisionId ?? bank.bank.activeJevProfileRevisionId
-            }
-            onSaved={(profile) => {
+            activeId={bank.bank.activeJevProfileRevisionId}
+            draftId={value.profileRevisionId}
+            onSelect={(profile) => {
               setSaved(profile);
               onChange({ ...value, profileRevisionId: profile.id });
-              onPublished();
               setEditing(false);
             }}
           />

@@ -97,6 +97,9 @@ Clearly distinguish implementation coverage from checks blocked by local authent
 - Results remembers each Run's selected pass and shows correct / judged accuracy with separate coverage.
 - Research selection retains a fixed eligible objective and coverage guard.
 - Unknown target, researcher, and judge usage appears as unknown instead of zero.
+- The Run headline shows correct answers, input tokens including every cache class, output tokens, model calls, mean answer time, and connection tool errors.
+- The Summary expands into Tokens, Tools, Time, Reliability, and Researcher and judges sections and remembers which sections are open.
+- Token detail shows new input, cache write, cache read, output, and total separately, and provider-omitted classes appear as Not reported.
 - Question findings link saved evidence and require an explicit decision before publishing corrected references or exclusions.
 - Live and saved Runs open on Questions, followed by Summary, Research when applicable, and Configuration.
 - The built app exposes its build identifier, and the analytics dashboard remains outside this redesign.

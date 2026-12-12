@@ -7,7 +7,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildHarnessCommand } from "./harness.js";
 import { inheritedEnvironment } from "./commands.js";
-import { openCodeConversationExists } from "./opencode.js";
+import {
+  openCodeConversationExists,
+  writeOpenCodeInstructions,
+} from "./opencode.js";
 import type { ProcessSpec } from "./process-supervisor.js";
 
 // Requires installed OpenCode V2; every model request goes to this loopback fixture.
@@ -35,7 +38,7 @@ it.skipIf(process.env.AEH_LOCAL_OPENCODE_MCP_WIRE !== "1")(
       additionalProperties: false,
     };
     const tool = {
-      name: "lookup",
+      name: "read.data",
       description: "MCP_PARITY_DESCRIPTION",
       inputSchema: schema,
       outputSchema: {
@@ -82,13 +85,16 @@ it.skipIf(process.env.AEH_LOCAL_OPENCODE_MCP_WIRE !== "1")(
       for (const mode of ["direct", "bridged"]) {
         const cwd = path.join(root, mode);
         await mkdir(cwd);
+        const systemPrompt =
+          "  \tConfigured fixture. Literal {env:AEH_FIXTURE_MARKER} and {file:./missing.txt}.\r\n  ";
+        await writeOpenCodeInstructions(cwd, systemPrompt);
         const requests: Array<Record<string, unknown>> = [];
         const server = createServer(async (request, response) => {
           let text = "";
           for await (const chunk of request) text += chunk;
           requests.push(JSON.parse(text));
           const calls = [
-            ["fixture_lookup", { filters: [{ mode: "exact", value: "x" }] }],
+            ["fixture_read_data", { filters: [{ mode: "exact", value: "x" }] }],
             ["fixture_fail", { filters: [] }],
             [
               "opencode_read_mcp_resource",
@@ -163,16 +169,16 @@ it.skipIf(process.env.AEH_LOCAL_OPENCODE_MCP_WIRE !== "1")(
               path.join(cwd, "exchanges.jsonl"),
             ],
             env: {},
-            tools: ["lookup", "fail"],
+            tools: [tool.name, "fail"],
           };
           const command = buildHarnessCommand({
             agent: {
               harness: "opencode",
               model: "anthropic/claude-sonnet-4-5",
-              systemPrompt: "Configured fixture system instructions.",
+              systemPrompt,
               tools: fixture.tools,
               connections: [],
-              settings: { maxTurns: 8, temperature: 0.2, maxOutputTokens: 37 },
+              settings: { maxTurns: 4, temperature: 0.2, maxOutputTokens: 37 },
             },
             cwd,
             prompt: "Read the fixture and submit the result.",
@@ -183,6 +189,7 @@ it.skipIf(process.env.AEH_LOCAL_OPENCODE_MCP_WIRE !== "1")(
               ANTHROPIC_API_KEY: "local-fixture-key",
               ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
               OPENCODE_DISABLE_MODELS_FETCH: "true",
+              AEH_FIXTURE_MARKER: "synthetic-marker",
               XDG_DATA_HOME: path.join(cwd, "data"),
               XDG_STATE_HOME: path.join(cwd, "state"),
               XDG_CACHE_HOME: path.join(cwd, "cache"),
@@ -229,13 +236,16 @@ it.skipIf(process.env.AEH_LOCAL_OPENCODE_MCP_WIRE !== "1")(
           expect(first).toMatchObject({ max_tokens: 37, temperature: 0.2 });
           const tools = first.tools as Array<Record<string, unknown>>;
           expect(
-            tools.find((value) => value.name === "fixture_lookup"),
+            tools.find((value) => value.name === "fixture_read_data"),
           ).toMatchObject({ input_schema: schema });
           expect(tools.some((value) => value.name === "fixture_blocked")).toBe(
-            false,
+            mode === "direct",
           );
           expect(JSON.stringify(first.system)).toContain(
             "MCP_PARITY_SERVER_INSTRUCTIONS",
+          );
+          expect(first.system).toContainEqual(
+            expect.objectContaining({ text: systemPrompt }),
           );
           if (mode === "bridged") {
             const events = diagnostics.split(/\r?\n/).flatMap((line) => {
@@ -253,6 +263,7 @@ it.skipIf(process.env.AEH_LOCAL_OPENCODE_MCP_WIRE !== "1")(
               path.join(cwd, "exchanges.jsonl"),
               "utf8",
             );
+            expect(before).toContain('"name":"read.data"');
             const supervisor = {
               async run(specification: ProcessSpec) {
                 const child = spawn(

@@ -1,16 +1,18 @@
+import { useTargetSaving } from "./external-catalog.js";
 import { ExternalAgentPicker } from "./external-agents.js";
-import { useEffect, useState } from "react";
-import { researchSchema } from "../contracts.js";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type SetStateAction,
+} from "react";
 import type { RuntimeCatalog, WorkspaceView } from "../contracts.js";
 import { command, navigate, useResource } from "./api.js";
-import {
-  createLaunch,
-  objectJson,
-  roleSettings,
-  initialSetup,
-  type SetupDraft,
-} from "./drafts.js";
-import { parseToolCatalog, type ToolChoice } from "./tools.js";
+import { useBankDetail } from "./bank-detail.js";
+import { initialSetup, type SetupDraft } from "./drafts.js";
+import { parseToolCatalog } from "./tools.js";
 
 import { AgentSettings } from "./agent-settings.js";
 import { EvaluationSettings } from "./evaluation-settings.js";
@@ -22,9 +24,19 @@ import {
   setupDraftKey,
   decodeSetupDraft,
   encodeSetupDraft,
+  clearSetupDraft,
+  prepareSetupLaunch,
+  reserveLaunchKey,
   selectedQuestionIds,
 } from "./setup-draft.js";
-import { useRoleCatalog } from "./setup-discovery.js";
+import {
+  useRoleCatalog,
+  discoveryExpectation,
+  captureSelectedConnections,
+  changedSetupConnections,
+  updateSetupConnection,
+} from "./setup-discovery.js";
+import { ChangedConnection } from "./model-fields.js";
 import { hydrateSetupSource } from "./setup-source.js";
 
 const sections = [
@@ -34,31 +46,26 @@ const sections = [
   ["evaluation", "Evaluation", "Repeats, limits, and judging"],
   ["research", "Research", "Optional agent improvements"],
 ] as const;
-const researchOptions = researchSchema
-  .pick({
-    allowedChanges: true,
-    searchSpace: true,
-    objectiveMode: true,
-    objectiveMetrics: true,
-  })
-  .strict();
 export function Setup({
   workspace,
   refresh,
   sourceRunId,
   blueprintId,
+  copyId,
 }: {
   workspace: WorkspaceView;
   refresh: () => void;
   sourceRunId?: string;
   blueprintId?: string;
+  copyId?: string;
 }) {
   const storageKey = setupDraftKey(workspace.workspaceId);
-  const source = sourceRunId
+  const origin = sourceRunId
     ? `run:${sourceRunId}`
     : blueprintId
       ? `blueprint:${blueprintId}`
       : "";
+  const source = origin && copyId ? `${origin}:${copyId}` : origin;
   const [saved] = useState(() => {
     try {
       return storageKey
@@ -76,82 +83,134 @@ export function Setup({
     restoreSaved ? saved!.section : "agent",
   );
   const [draftSource, setDraftSource] = useState(source || saved?.source || "");
-  const [draftReady, setDraftReady] = useState(!source || restoreSaved);
+  const [sourceStatus, setSourceStatus] = useState<
+    "loading" | "failed" | "ready"
+  >(!source || restoreSaved ? "ready" : "loading");
+  const draftReady = sourceStatus === "ready";
+  const activeDraft = useRef<SetupDraft | null>(null);
+  useLayoutEffect(() => {
+    activeDraft.current = draft;
+    return () => {
+      activeDraft.current = null;
+    };
+  }, [draft]);
   const [storageError, setStorageError] = useState<unknown>(null);
   const [runtime, setRuntime] = useState<RuntimeCatalog | undefined>(
     workspace.runtime,
   );
-  const [discoveredTools, setDiscoveredTools] = useState<ToolChoice[]>([]);
-  const [discoveringTools, setDiscoveringTools] = useState(false);
-  const [toolsError, setToolsError] = useState<unknown>(null);
   const [modelsError, setModelsError] = useState<unknown>(null);
   const [error, setError] = useState<unknown>(null);
   const [pending, setPending] = useState(false);
-  const [loadingSource, setLoadingSource] = useState(!!source && !restoreSaved);
+  const [externalEdit, setExternalEdit] = useState(false);
+  // A page reload can lose the save response after the catalog has changed.
+  const reviewExternalSave =
+    draft.targetKind === "external" && draft.externalSavePending;
+  const targetSaving = useTargetSaving(
+    draft.targetKind === "external" ? draft.externalTarget : undefined,
+  );
   const [toolsRefresh, setToolsRefresh] = useState(0);
   const [modelsRefresh, setModelsRefresh] = useState(0);
   const [discoveringModels, setDiscoveringModels] = useState(false);
+  const [modelFocused, setModelFocused] = useState(false);
+  const changed = changedSetupConnections(draft, workspace.connections);
+  // The runtime can change between workspace polls. Include the reviewed
+  // public configuration in both the probe request and its resource key.
+  const expected = (id: string) => {
+    const current = workspace.connections.find(
+      (connection) => connection.id === id,
+    );
+    return current && discoveryExpectation(current);
+  };
+  const canDiscover = (id: string) =>
+    draftReady &&
+    workspace.banks.length > 0 &&
+    workspace.connections.some(
+      (connection) => connection.id === id && connection.hasCredentials,
+    ) &&
+    !changed.some((connection) => connection.id === id);
+  const managed = draft.targetKind === "managed";
+  const discoverLocal =
+    draftReady &&
+    workspace.banks.length > 0 &&
+    (draft.judge ||
+      (managed &&
+        Boolean(
+          modelFocused ||
+          modelsRefresh ||
+          draft.model ||
+          draft.providerConnectionId ||
+          draft.research,
+        )));
+  const discoverTableau = managed && canDiscover(draft.connectionId);
   const agentCatalog = useRoleCatalog(
     runtime,
     draft.harness,
     draft.providerConnectionId,
     draft.providerConnectionProvider,
-    draftReady && draft.targetKind === "managed",
+    managed && canDiscover(draft.providerConnectionId),
+    expected(draft.providerConnectionId),
+    modelsRefresh,
   );
   const judgeCatalog = useRoleCatalog(
     runtime,
     draft.judgeHarness,
     draft.judgeProviderConnectionId,
     draft.judgeProviderConnectionProvider,
-    draftReady && draft.judge,
+    draft.judge && canDiscover(draft.judgeProviderConnectionId),
+    expected(draft.judgeProviderConnectionId),
+    modelsRefresh,
   );
   const researchCatalog = useRoleCatalog(
     runtime,
     draft.researcherHarness,
     draft.researcherProviderConnectionId,
     draft.researcherProviderConnectionProvider,
-    draftReady && draft.research && draft.targetKind === "managed",
+    managed &&
+      draft.research &&
+      canDiscover(draft.researcherProviderConnectionId),
+    expected(draft.researcherProviderConnectionId),
+    modelsRefresh,
   );
+  const editDraft = (action: SetStateAction<SetupDraft>) =>
+    setDraft((previous) =>
+      captureSelectedConnections(
+        previous,
+        typeof action === "function" ? action(previous) : action,
+        workspace.connections,
+      ),
+    );
   const set = <K extends keyof SetupDraft>(key: K, value: SetupDraft[K]) =>
-    setDraft((previous) => ({ ...previous, [key]: value }));
-  const discoverTools = async () => {
+    editDraft((previous) => ({ ...previous, [key]: value }));
+  const discoverTools = () => {
     setToolsRefresh((value) => value + 1);
   };
-  useEffect(() => {
-    const controller = new AbortController();
-    setToolsError(null);
-    setDiscoveredTools([]);
-    if (!draft.connectionId || draft.targetKind !== "managed" || !draftReady) {
-      setDiscoveringTools(false);
-      return;
-    }
-    setDiscoveringTools(true);
-    void (async () => {
-      try {
-        const response = await command(
-          "connections.test",
-          { connectionId: draft.connectionId },
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        if (!response.ok) throw new Error(response.message);
-        const tools = parseToolCatalog(response.tools);
-        setDiscoveredTools(tools);
-        if (!tools.length)
-          throw new Error(
+  const tools = useResource(
+    "connections.test",
+    {
+      connectionId: draft.connectionId,
+      expected: expected(draft.connectionId),
+    },
+    undefined,
+    discoverTableau,
+    String(toolsRefresh),
+  );
+  const discoveredTools = useMemo(
+    () => parseToolCatalog(tools.data?.ok ? tools.data.tools : undefined),
+    [tools.data],
+  );
+  const discoveringTools = discoverTableau && !tools.data && !tools.error;
+  const toolsError =
+    tools.error ??
+    (tools.data && !tools.data.ok
+      ? new Error(tools.data.message)
+      : tools.data && !discoveredTools.length
+        ? new Error(
             "The connection returned no tools. Inspect connection discovery in Settings.",
-          );
-      } catch (cause) {
-        if (!controller.signal.aborted) setToolsError(cause);
-      } finally {
-        if (!controller.signal.aborted) setDiscoveringTools(false);
-      }
-    })();
-    return () => controller.abort();
-  }, [draft.connectionId, draft.targetKind, draftReady, toolsRefresh]);
+          )
+        : undefined);
   useEffect(() => {
     setModelsError(null);
-    if (!draftReady || (draft.targetKind !== "managed" && !draft.judge)) {
+    if (!discoverLocal) {
       setDiscoveringModels(false);
       return;
     }
@@ -175,7 +234,7 @@ export function Setup({
     draft.judgeHarness,
     draft.research,
     draft.researcherHarness,
-    draftReady,
+    discoverLocal,
     modelsRefresh,
   ]);
   useEffect(() => {
@@ -211,9 +270,9 @@ export function Setup({
     }
   }, [draft, section, draftSource, draftReady, storageKey]);
   useEffect(() => {
-    if (restoreSaved || !source) return;
+    if (sourceStatus !== "loading") return;
     const controller = new AbortController();
-    setLoadingSource(true);
+    setError(null);
     const blueprint = blueprintId
       ? workspace.blueprints.find((item) => item.id === blueprintId)
       : undefined;
@@ -230,33 +289,30 @@ export function Setup({
       .then((restored) => {
         if (!controller.signal.aborted) {
           setDraft(restored);
-          setDraftReady(true);
+          setSourceStatus("ready");
         }
       })
       .catch((cause) => {
-        if (!controller.signal.aborted) setError(cause);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoadingSource(false);
+        if (controller.signal.aborted) return;
+        setError(cause);
+        setSourceStatus("failed");
       });
     return () => controller.abort();
-  }, [sourceRunId, blueprintId]);
+  }, [sourceRunId, blueprintId, sourceStatus]);
   const selectedBankId =
     draft.bankId ||
     workspace.banks.find(
       (item) => item.latestRevisionId === draft.bankRevisionId,
     )?.id ||
     "";
-  const detail = useResource(
-    "banks.get",
-    { bankId: selectedBankId },
-    undefined,
-    !!selectedBankId,
+  const bankRecord = workspace.banks.find((item) => item.id === selectedBankId);
+  const detail = useBankDetail(
+    draft.bankRevisionId ? selectedBankId : undefined,
+    bankRecord?.latestRevisionId,
   );
   const bank = detail.data?.revisions.find(
     (item) => item.id === draft.bankRevisionId,
   );
-  const bankRecord = workspace.banks.find((item) => item.id === selectedBankId);
   const published = workspace.banks.map((item) => ({
     id: item.latestRevisionId,
     name: item.name,
@@ -273,89 +329,73 @@ export function Setup({
   const launch = async () => {
     setPending(true);
     setError(null);
+    const route = window.location.hash;
+    const stillCurrent = () =>
+      activeDraft.current === draft && window.location.hash === route;
     try {
-      const input = {
-        ...createLaunch(draft),
-        idempotencyKey: crypto.randomUUID(),
-      };
-      if (draft.research && draft.targetKind === "managed") {
-        const result = await command("research.launch", {
-          ...researchOptions.parse(objectJson(draft.researchSettings)),
-          name: draft.name,
-          baseline: input,
-          researcher: {
-            harness: draft.researcherHarness,
-            model: draft.researcherModel,
-            systemPrompt: initialSetup().researcherPrompt,
-            settings: roleSettings(
-              draft.researcherSettings,
-              draft.researcherProviderConnectionId,
-            ),
-            tools: draft.originalResearcher?.tools ?? [],
-            connections: draft.researcherProviderConnectionId
-              ? [
-                  {
-                    connectionId: draft.researcherProviderConnectionId,
-                    provider: draft.researcherProviderConnectionProvider,
-                    settings:
-                      draft.originalResearcher?.connections.find(
-                        (item) =>
-                          item.connectionId ===
-                          draft.researcherProviderConnectionId,
-                      )?.settings ?? {},
-                    credentialFields:
-                      draft.originalResearcher?.connections.find(
-                        (item) =>
-                          item.connectionId ===
-                          draft.researcherProviderConnectionId,
-                      )?.credentialFields ?? [],
-                  },
-                ]
-              : [],
-          },
-          objective: draft.researchInstructions,
-          guidance: "",
-          allowResearcherStop: draft.allowResearcherStop,
-          stopGuidance: draft.stopGuidance || undefined,
-          selectionMetric: draft.selectionMetric,
-          maxCandidates: draft.maxCandidates,
-          maxDurationMs: draft.maxMinutes * 60_000,
-          maxTargetInvocations: draft.maxTargetInvocations,
-          maxResearcherTurns: draft.maxResearcherTurns,
-          maxTotalTokens: draft.maxTotalTokens.trim()
-            ? Number(draft.maxTotalTokens)
-            : undefined,
-          maxCostUsd: draft.maxCostUsd.trim()
-            ? Number(draft.maxCostUsd)
-            : undefined,
-          idempotencyKey: input.idempotencyKey,
+      if (!bank) return;
+      const { input, digest } = await prepareSetupLaunch(
+        draft,
+        draftSource,
+        workspace.connections,
+        bank.questions,
+        storageKey,
+      );
+      if (!stillCurrent()) return;
+      const idempotencyKey = reserveLaunchKey(storageKey, digest);
+      let destination: string;
+      if ("baseline" in input) {
+        const { session } = await command("research.launch", {
+          ...input,
+          idempotencyKey,
         });
-        try {
-          if (storageKey) sessionStorage.removeItem(storageKey);
-        } catch {
-          /* The run is already saved by the engine. */
-        }
-        navigate(
-          `/observe/${result.session.currentRunId}?session=${result.session.id}`,
-        );
+        destination = `/observe/${session.currentRunId}?session=${session.id}`;
       } else {
-        const result = await command("runs.launch", input);
-        try {
-          if (storageKey) sessionStorage.removeItem(storageKey);
-        } catch {
-          /* The run is already saved by the engine. */
-        }
-        navigate(`/observe/${result.run.id}`);
+        const { run } = await command("runs.launch", {
+          ...input,
+          idempotencyKey,
+        });
+        destination = `/observe/${run.id}`;
       }
+      if (!stillCurrent()) return;
+      try {
+        if (storageKey) clearSetupDraft(storageKey, idempotencyKey);
+      } catch {
+        /* The run is already saved by the engine. */
+      }
+      navigate(destination);
       refresh();
     } catch (cause) {
-      setError(cause);
+      if (stillCurrent())
+        setError(
+          cause instanceof Error &&
+            "code" in cause &&
+            cause.code === "idempotency_conflict"
+            ? new Error(
+                "An earlier launch used different settings. Check Results for the original run before starting another evaluation.",
+              )
+            : cause,
+        );
     } finally {
       setPending(false);
     }
   };
-  if (loadingSource)
+  if (sourceStatus === "loading")
     return <div className="loading">Loading frozen run configuration...</div>;
+  if (sourceStatus === "failed")
+    return (
+      <div className="stack">
+        <ErrorNotice error={error} />
+        <div className="actions">
+          <button className="button" onClick={() => setSourceStatus("loading")}>
+            Retry loading configuration
+          </button>
+          <a className="button secondary" href="#/run">
+            {saved ? "Return to saved draft" : "Open new setup"}
+          </a>
+        </div>
+      </div>
+    );
   return (
     <>
       <PageHeading
@@ -369,14 +409,13 @@ export function Setup({
             if (!window.confirm("Discard this setup draft and start fresh?"))
               return;
             try {
-              if (storageKey) sessionStorage.removeItem(storageKey);
+              if (storageKey) clearSetupDraft(storageKey);
             } catch {
               /* Reported by the persistence effect. */
             }
             setDraft(initialSetup());
             setSection("agent");
             setDraftSource("");
-            setDraftReady(true);
             setError(null);
             navigate("/run");
           }}
@@ -386,6 +425,23 @@ export function Setup({
       </PageHeading>
       <ErrorNotice error={error} />
       <ErrorNotice error={storageError} />
+      {detail.error && (
+        <div className="stack">
+          <ErrorNotice error={detail.error} />
+          <button className="button" onClick={detail.refresh}>
+            Retry loading question bank
+          </button>
+        </div>
+      )}
+      {changed.map((connection) => (
+        <ChangedConnection
+          key={connection.id}
+          connection={connection}
+          onUse={() =>
+            setDraft((previous) => updateSetupConnection(previous, connection))
+          }
+        />
+      ))}
       <ErrorNotice error={toolsError} />
       <ErrorNotice error={modelsError} />
       <ErrorNotice
@@ -407,7 +463,7 @@ export function Setup({
           evaluation.
         </Empty>
       ) : (
-        <div className="setup-layout">
+        <div className="setup-layout" inert={pending}>
           <nav className="setup-nav" aria-label="Run setup sections">
             {sections
               .filter(
@@ -421,6 +477,9 @@ export function Setup({
                   className={section === id ? "active" : ""}
                   aria-current={section === id ? "step" : undefined}
                   aria-controls="setup-section"
+                  disabled={
+                    (externalEdit || reviewExternalSave) && section !== id
+                  }
                   onClick={() => setSection(id)}
                 >
                   <span>
@@ -478,7 +537,7 @@ export function Setup({
                 <RunQuestions
                   draft={draft}
                   set={set}
-                  setDraft={setDraft}
+                  setDraft={editDraft}
                   bank={bank}
                   published={published}
                   workspace={workspace}
@@ -492,9 +551,7 @@ export function Setup({
                       disabled={discoveringModels}
                       onClick={() => {
                         setModelsRefresh((value) => value + 1);
-                        agentCatalog.refresh();
-                        judgeCatalog.refresh();
-                        researchCatalog.refresh();
+                        setRuntime(undefined);
                       }}
                     >
                       {discoveringModels
@@ -508,6 +565,7 @@ export function Setup({
                   >
                     <select
                       aria-label="Agent ownership"
+                      disabled={externalEdit}
                       value={draft.targetKind}
                       onChange={(event) =>
                         setDraft((value) => ({
@@ -527,13 +585,23 @@ export function Setup({
                   {draft.targetKind === "external" ? (
                     <ExternalAgentPicker
                       target={draft.externalTarget}
-                      onChange={(target) => set("externalTarget", target)}
+                      onLaunchBlocked={setExternalEdit}
+                      reviewRequired={reviewExternalSave}
+                      onSaveStart={() => set("externalSavePending", true)}
+                      onChange={(externalTarget) =>
+                        editDraft((previous) => ({
+                          ...previous,
+                          externalTarget,
+                          externalSavePending: undefined,
+                        }))
+                      }
                     />
                   ) : (
                     <AgentSettings
                       draft={draft}
                       set={set}
                       catalog={agentCatalog.catalog}
+                      onModelFocus={() => setModelFocused(true)}
                       connections={workspace.connections}
                     />
                   )}
@@ -547,15 +615,17 @@ export function Setup({
                   discoveredTools={discoveredTools}
                   discoveringTools={discoveringTools}
                   discoverTools={discoverTools}
+                  reviewRequired={changed.some(
+                    (connection) => connection.id === draft.connectionId,
+                  )}
                 />
               )}
               {section === "evaluation" && (
                 <EvaluationSettings
                   bankDetail={detail.data ?? undefined}
-                  refreshBank={detail.refresh}
                   draft={draft}
                   set={set}
-                  setDraft={setDraft}
+                  setDraft={editDraft}
                   catalog={judgeCatalog.catalog}
                   bankRecord={bankRecord}
                   evaluatorRevisions={detail.data?.evaluatorRevisions ?? []}
@@ -566,7 +636,7 @@ export function Setup({
                 <ResearchSettings
                   draft={draft}
                   set={set}
-                  setDraft={setDraft}
+                  setDraft={editDraft}
                   catalog={researchCatalog.catalog}
                   connections={workspace.connections}
                 />
@@ -576,13 +646,21 @@ export function Setup({
               <span>
                 {bank
                   ? `${selectedQuestionIds(draft, bank.questions).length} questions × ${draft.repetitions} repetitions`
-                  : "Choose a question bank"}
+                  : detail.error
+                    ? "Could not load the question bank"
+                    : draft.bankRevisionId
+                      ? "Loading question bank..."
+                      : "Choose a question bank"}
               </span>
               <button
                 className="button primary"
                 disabled={
                   pending ||
+                  externalEdit ||
+                  reviewExternalSave ||
+                  targetSaving ||
                   !draftReady ||
+                  changed.length > 0 ||
                   !bank ||
                   (draft.questionSelection === "selected" &&
                     !draft.questionIds.length) ||

@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { openCodeProvider } from "./model-providers.js";
 import type { ProcessSpec, ProcessSupervisor } from "./process-supervisor.js";
@@ -6,7 +7,19 @@ interface Bridge {
   name: string;
   command: string;
   args: string[];
-  tools: string[];
+}
+
+const instructionsFile = "opencode-instructions.json";
+
+export function writeOpenCodeInstructions(cwd: string, system: string) {
+  // OpenCode trims {file:...} content and expands placeholders before parsing
+  // JSON. Escape only the prompt's opening braces so the parser restores them.
+  const literal = JSON.stringify(system).replaceAll("{", "\\u007b");
+  return writeFile(
+    path.join(cwd, instructionsFile),
+    `{"agents":{"evaluation":{"system":${literal}}}}`,
+    { mode: 0o600 },
+  );
 }
 
 export function openCodeToolOutputTruncated(raw: Record<string, unknown>) {
@@ -64,7 +77,8 @@ export async function openCodeConversationExists(input: {
     result.exitCode !== 0 ||
     result.interrupted ||
     result.timedOut ||
-    result.outputLimited
+    result.outputLimited ||
+    result.invalidOutput
   )
     return false;
   try {
@@ -78,10 +92,8 @@ export async function openCodeConversationExists(input: {
 export function openCodeCommand(input: {
   cwd: string;
   prompt: string;
-  systemPrompt: string;
   model: string;
   maxTurns: number;
-  reasoningEffort?: string;
   temperature?: number;
   maxOutputTokens?: number;
   env: Record<string, string>;
@@ -90,9 +102,7 @@ export function openCodeCommand(input: {
   timeoutMs: number;
   maxOutputBytes?: number;
 }): ProcessSpec {
-  const model = input.reasoningEffort
-    ? `${input.model.replace(/#[^#]+$/, "")}#${input.reasoningEffort}`
-    : input.model;
+  const { model } = input;
   const servers = Object.fromEntries(
     input.bridges.map((bridge) => [
       bridge.name,
@@ -111,13 +121,13 @@ export function openCodeCommand(input: {
   );
   const permissions = [
     { action: "*", resource: "*", effect: "deny" },
-    ...input.bridges.flatMap((bridge) =>
-      (bridge.tools.length ? bridge.tools : ["*"]).map((tool) => ({
-        action: `${bridge.name}_${tool}`,
-        resource: "*",
-        effect: "allow",
-      })),
-    ),
+    // OpenCode renames actions (read.data becomes read_data). The bridge
+    // filters both discovery and dispatch using the original MCP names.
+    ...input.bridges.map((bridge) => ({
+      action: `${bridge.name}_*`,
+      resource: "*",
+      effect: "allow",
+    })),
     ...input.bridges.flatMap((bridge) => [
       {
         action: "opencode_list_mcp_resources",
@@ -143,22 +153,19 @@ export function openCodeCommand(input: {
           ? { maxTokens: input.maxOutputTokens }
           : {}),
       };
-    } else if (["anthropic", "openai", "openrouter"].includes(provider)) {
+    } else {
       if (input.temperature !== undefined)
         requestBody.temperature = input.temperature;
       if (input.maxOutputTokens !== undefined)
         requestBody[
           provider === "openai" ? "max_output_tokens" : "max_tokens"
         ] = input.maxOutputTokens;
-    } else {
-      throw new Error(
-        `OpenCode request settings are not supported for provider: ${provider}.`,
-      );
     }
   }
   const env = input.env;
   env.XDG_CONFIG_HOME = path.join(input.cwd, "config");
   env.OPENCODE_CONFIG_DIR = path.join(input.cwd, "config", "opencode");
+  env.OPENCODE_CONFIG = path.join(input.cwd, instructionsFile);
   env.OPENCODE_DISABLE_PROJECT_CONFIG = "true";
   env.OPENCODE_CONFIG_PROJECT_DISABLE = "true";
   env.OPENCODE_DISABLE_CLAUDE_CODE = "true";
@@ -187,8 +194,8 @@ export function openCodeCommand(input: {
         description: "Evaluation agent",
         mode: "primary",
         model,
-        system: input.systemPrompt,
-        steps: input.maxTurns,
+        // OpenCode disables tools on the final step.
+        steps: input.maxTurns + (input.bridges.length ? 1 : 0),
         permissions,
       },
     },

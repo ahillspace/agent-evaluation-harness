@@ -12,19 +12,48 @@ import { temporalValue } from "../contracts/temporal.js";
 export function validateEvaluationFormat(
   format: AnswerFormat | undefined,
   answer: Json,
-  settings: EvaluatorSettings,
+  settings: Pick<
+    EvaluatorSettings,
+    "representationPolicy" | "columnRules" | "dateComparison" | "answerPath"
+  >,
 ): Verdict | undefined {
   if (!format) return undefined;
-  let invalidTemporal = false;
+  const invalid = (
+    explanation: string,
+    location?: { row: number; column: string },
+  ): Verdict => ({
+    status: "incorrect",
+    explanation,
+    details: {
+      reason: "public_format",
+      path: settings.answerPath ?? "",
+      ...location,
+    },
+  });
+  if (settings.representationPolicy === "strict") {
+    const result = validateSubmittedAnswer(format, answer);
+    return result.ok
+      ? undefined
+      : invalid(
+          result.error ??
+            "The submitted answer does not satisfy its public format.",
+        );
+  }
+  let invalidTemporal: Verdict | undefined;
   const project = (
     value: Json,
     type: string,
     rule: { dateComparison?: "calendar_date" | "instant" } = settings,
+    location?: { row: number; column: string },
   ): Json => {
     if (value === null) return value;
     if (rule.dateComparison && ["date", "datetime", "string"].includes(type)) {
       const temporal = temporalValue(value, rule.dateComparison);
-      if (temporal === undefined) invalidTemporal = true;
+      if (temporal === undefined)
+        invalidTemporal ??= invalid(
+          "The submitted answer does not satisfy the declared temporal representation policy.",
+          location,
+        );
       return temporal ?? value;
     }
     if (
@@ -69,7 +98,7 @@ export function validateEvaluationFormat(
       ) as typeof format.itemType,
     };
   } else if (format.type === "table" && Array.isArray(answer)) {
-    projected = answer.map((row) => {
+    projected = answer.map((row, index) => {
       if (row === null || typeof row !== "object" || Array.isArray(row))
         return row;
       return Object.fromEntries(
@@ -78,7 +107,10 @@ export function validateEvaluationFormat(
           return [
             key,
             column
-              ? project(value, column.type, settings.columnRules?.[key] ?? {})
+              ? project(value, column.type, settings.columnRules?.[key] ?? {}, {
+                  row: index,
+                  column: key,
+                })
               : value,
           ];
         }),
@@ -95,15 +127,12 @@ export function validateEvaluationFormat(
       })),
     };
   }
+  if (invalidTemporal) return invalidTemporal;
   const result = validateSubmittedAnswer(effectiveFormat, projected);
-  return result.ok && !invalidTemporal
+  return result.ok
     ? undefined
-    : {
-        status: "incorrect",
-        explanation: invalidTemporal
-          ? "The submitted answer does not satisfy the declared temporal representation policy."
-          : (result.error ??
-            "The submitted answer does not satisfy its public format."),
-        details: { reason: "public_format", path: settings.answerPath ?? "" },
-      };
+    : invalid(
+        result.error ??
+          "The submitted answer does not satisfy its public format.",
+      );
 }

@@ -33,3 +33,14 @@ export const executionFailureSchema = z
   })
   .strict();
 export type ExecutionFailure = z.infer<typeof executionFailureSchema>;
+
+/** A rejected waiter owns no unfinished resources of its own. */
+export function isCleanupAdmissionError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "cleanup_failed" &&
+    "beforeAdmission" in error &&
+    error.beforeAdmission === true
+  );
+}

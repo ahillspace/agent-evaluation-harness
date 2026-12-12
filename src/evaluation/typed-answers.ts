@@ -9,15 +9,16 @@ import {
   decimalsMatch,
   isIntegerDecimal,
   parseDecimal,
+  roundedDecimal,
   roundedDecimalsMatch,
-  compareDecimals,
 } from "./decimal.js";
 import { temporalValue } from "../contracts/temporal.js";
-import { rowsMatch } from "./row-matching.js";
+import { rowComparator } from "./table-ranking.js";
+import { rowsMatch, rowSearchBudget } from "./row-matching.js";
 import { columnAliasMap, renameSubmittedColumns } from "./column-aliases.js";
 import { validateEvaluationFormat } from "./submission-format.js";
 import { referenceAnswerValue } from "../contracts/answer-format.js";
-import { scalarRepresentation } from "./answer-policy.js";
+import { decodeCompatibleJson, selectRepresentation } from "./answer-policy.js";
 
 type ObjectValue = { [key: string]: Json };
 type Settings = EvaluatorSettings;
@@ -30,12 +31,21 @@ interface Table {
   columns: Column[];
   rows: ObjectValue[];
 }
+interface ReferenceTable extends Table {
+  aliases: Map<string, string>;
+}
+export interface ValidatedReference {
+  expected: Json;
+  settings: Settings;
+  table?: ReferenceTable;
+}
 const states = new Set([
   "empty_table",
   "null_scalar",
   "unanswerable",
   "clarification",
 ]);
+const referenceTypes = new Set(["string", "numeric", "table", ...states]);
 const types = new Set([
   "string",
   "decimal",
@@ -172,12 +182,12 @@ function cellMatches(
   return expected === actual;
 }
 
-/** Whole-group equality is sufficient even when numeric tolerances overlap.
- * Never consume a partial exact assignment before the tolerance matcher. */
-function exactRowKey(
+/** Only matching uses display precision. Ties and distinct rows use the source values. */
+function rowKey(
   row: ObjectValue,
   columns: Column[],
   settings: Settings,
+  purpose: "source" | "match",
 ): string | undefined {
   const values: Json[] = [];
   for (const column of columns) {
@@ -199,6 +209,12 @@ function exactRowKey(
     else if (column.type === "integer" || column.type === "decimal") {
       if (column.type === "integer" && !isIntegerDecimal(value))
         return undefined;
+      if (purpose === "match" && policy.decimalPlaces !== undefined) {
+        const rounded = roundedDecimal(value, policy.decimalPlaces);
+        if (rounded === undefined) return undefined;
+        values.push(rounded.toString());
+        continue;
+      }
       const decimal = parseDecimal(value);
       if (!decimal) return undefined;
       let { coefficient, scale } = decimal;
@@ -215,39 +231,54 @@ function exactRowKey(
   }
   return JSON.stringify(values);
 }
-function exactRowsMatch(
-  left: ObjectValue[],
-  right: ObjectValue[],
+function matchesByKey(
+  choices: ObjectValue[],
+  submitted: ObjectValue[],
   columns: Column[],
   settings: Settings,
-): boolean | undefined {
+): boolean {
   const counts = new Map<string, number>();
-  for (const row of left) {
-    const key = exactRowKey(row, columns, settings);
-    if (key === undefined) return undefined;
+  for (const row of choices) {
+    const key = rowKey(row, columns, settings, "match");
+    if (key === undefined) return false;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  for (const row of right) {
-    const key = exactRowKey(row, columns, settings);
-    if (key === undefined) return undefined;
+  for (const row of submitted) {
+    const key = rowKey(row, columns, settings, "match");
+    if (key === undefined) return false;
     const remaining = counts.get(key) ?? 0;
     if (!remaining) return false;
     counts.set(key, remaining - 1);
   }
-  return [...counts.values()].every((value) => value === 0);
+  return true;
+}
+
+function validateOrderingKeys(
+  keys: Json | undefined,
+  table?: Table,
+  aliases?: Map<string, string>,
+): void {
+  if (keys === undefined) return;
+  const names = new Set(table?.columns.map((column) => column.name));
+  if (
+    !Array.isArray(keys) ||
+    !keys.length ||
+    keys.some(
+      (key) =>
+        typeof key !== "string" || !names.delete(aliases?.get(key) ?? key),
+    )
+  )
+    throw new Error("Ordering keys must name unique declared columns.");
 }
 
 function compareTables(
   expected: ObjectValue,
+  gold: ReferenceTable,
   answer: ObjectValue,
   settings: Settings,
   format?: AnswerFormat,
 ): Verdict {
-  const gold = readTable(expected);
-  const aliases = columnAliasMap(
-    gold.columns.map((column) => column.name),
-    settings.columnAliases ?? {},
-  );
+  const { aliases } = gold;
   let actual: Table;
   try {
     const renamed = renameSubmittedColumns(answer, aliases);
@@ -266,8 +297,8 @@ function compareTables(
               ? {
                   ...column,
                   nullable: true,
-                  ...(settings.columnRules?.[String(column.name)]
-                    ?.dateComparison
+                  ...((column.type === "date" || column.type === "datetime") &&
+                  settings.columnRules?.[String(column.name)]?.dateComparison
                     ? { type: "string" }
                     : {}),
                 }
@@ -275,6 +306,7 @@ function compareTables(
           )
         : renamed.columns!,
     });
+    validateOrderingKeys(renamed.order_by, actual, aliases);
   } catch (error) {
     return verdict(
       false,
@@ -282,11 +314,31 @@ function compareTables(
       { reason: "invalid_submission", path: "" },
     );
   }
+  // A public string column can still have an evaluator-specific temporal rule.
+  for (const [column, rule] of Object.entries(settings.columnRules ?? {})) {
+    const mode = rule.dateComparison;
+    if (!mode) continue;
+    const row = actual.rows.findIndex(
+      (item) =>
+        item[column] !== null &&
+        temporalValue(item[column]!, mode) === undefined,
+    );
+    if (row >= 0)
+      return verdict(
+        false,
+        `Row ${row + 1}, column ${column} does not satisfy the declared temporal policy.`,
+        { reason: "invalid_submission", path: `/${row}`, row, column },
+      );
+  }
+  const sort = settings.topK?.orderBy ?? settings.sortOrder;
+  const rank = sort && rowComparator(gold.columns, settings, sort);
+  // A distinct class keeps its highest-ranked member, regardless of pool order.
+  if (rank) gold = { ...gold, rows: gold.rows.toSorted(rank) };
   if (settings.duplicateRows === "distinct") {
     const distinct = (rows: ObjectValue[], columns: Column[]) => {
       const seen = new Set<string>();
       return rows.filter((row) => {
-        const key = exactRowKey(row, columns, settings);
+        const key = rowKey(row, columns, settings, "source");
         if (key === undefined)
           throw new Error("Cannot establish the declared distinct row grain.");
         if (seen.has(key)) return false;
@@ -294,17 +346,20 @@ function compareTables(
         return true;
       });
     };
-    gold.rows = distinct(gold.rows, gold.columns);
+    gold = { ...gold, rows: distinct(gold.rows, gold.columns) };
     actual.rows = distinct(actual.rows, actual.columns);
   }
-  if (!settings.topK && gold.rows.length !== actual.rows.length)
+  const count = settings.topK
+    ? Math.min(settings.topK.count, gold.rows.length)
+    : gold.rows.length;
+  if (count !== actual.rows.length)
     return verdict(
       false,
-      `Expected ${gold.rows.length} rows; received ${actual.rows.length}.`,
+      `Expected ${count} rows; received ${actual.rows.length}.`,
       {
         reason: "row_count",
         path: "",
-        expectedCount: gold.rows.length,
+        expectedCount: count,
         actualCount: actual.rows.length,
       },
     );
@@ -355,56 +410,70 @@ function compareTables(
         settings,
       );
     });
-  const matchGroup = (left: ObjectValue[], right: ObjectValue[]): boolean => {
-    const exact = exactRowsMatch(left, right, gold.columns, settings);
-    if (exact === true) return true;
-    // Nonnumeric cells have equivalence-based comparison. A mismatched multiset is definitive.
+  const search = rowSearchBudget();
+  const fixedColumns = gold.columns.filter(({ name, type }) => {
+    if (type !== "decimal" && type !== "integer") return true;
+    const rule = { ...settings, ...settings.columnRules?.[name] };
+    // Integer values cannot differ by a positive amount smaller than one.
+    return (
+      rule.decimalPlaces !== undefined ||
+      (rule.relativeTolerance === 0 &&
+        (rule.absoluteTolerance === 0 ||
+          (type === "integer" && rule.absoluteTolerance < 1)))
+    );
+  });
+  const matchCandidates = (
+    choices: ObjectValue[],
+    submitted: ObjectValue[],
+  ) => {
+    if (choices.length === 1 && submitted.length === 1)
+      return matchRow(choices[0]!, submitted[0]!);
+    // Never consume partial exact assignments when tolerances can overlap.
+    if (matchesByKey(choices, submitted, gold.columns, settings)) return true;
+    if (fixedColumns.length === gold.columns.length) return false;
+    return rowsMatch(
+      submitted.length,
+      (i, j) => matchRow(choices[j]!, submitted[i]!),
+      choices.length,
+      search,
+    );
+  };
+  const matchGroup = (pool: ObjectValue[], submitted: ObjectValue[]) => {
     if (
-      exact === false &&
-      gold.columns.every(
-        (column) => !["decimal", "integer"].includes(column.type),
-      )
+      pool.length === 1 ||
+      !fixedColumns.length ||
+      fixedColumns.length === gold.columns.length
     )
-      return false;
-    return rowsMatch(left.length, (a, b) => matchRow(left[a]!, right[b]!));
+      return matchCandidates(pool, submitted);
+    // Partition on all cells whose comparison defines an equality key.
+    const groups = new Map<
+      string,
+      { choices: ObjectValue[]; submitted: ObjectValue[] }
+    >();
+    for (const row of pool) {
+      const key = rowKey(row, fixedColumns, settings, "match")!;
+      const group = groups.get(key);
+      if (group) group.choices.push(row);
+      else groups.set(key, { choices: [row], submitted: [] });
+    }
+    for (const row of submitted) {
+      const group = groups.get(rowKey(row, fixedColumns, settings, "match")!);
+      if (!group || group.submitted.length === group.choices.length)
+        return false;
+      group.submitted.push(row);
+    }
+    for (const group of groups.values())
+      if (
+        group.submitted.length &&
+        !matchCandidates(group.choices, group.submitted)
+      )
+        return false;
+    return true;
   };
   const ordered =
     settings.tableOrder === "ordered" ||
     (settings.tableOrder !== "unordered" && expected.ordered === true);
-  const keys = settings.orderBy ?? expected.order_by;
-  if (settings.topK) return compareTopK(gold, actual, settings, matchRow);
-  if (settings.sortOrder?.length) {
-    if (!matchGroup(gold.rows, actual.rows))
-      return verdict(
-        false,
-        "The submitted rows differ from the reference collection.",
-        { reason: "row_membership", path: "" },
-      );
-    const rank = rowComparator(gold, settings, settings.sortOrder);
-    const mismatch = actual.rows.findIndex(
-      (row, index) => index > 0 && rank(actual.rows[index - 1]!, row) > 0,
-    );
-    return verdict(
-      mismatch < 0,
-      mismatch < 0
-        ? "All rows match and follow the declared ordering and collation."
-        : "The rows match, but their order violates the declared ordering and collation.",
-      { reason: "sort_order", path: `/${mismatch}`, row: mismatch },
-    );
-  }
-  if (
-    keys !== undefined &&
-    (!Array.isArray(keys) ||
-      !keys.length ||
-      keys.some(
-        (key) =>
-          typeof key !== "string" ||
-          !gold.columns.some((column) => column.name === key),
-      ) ||
-      new Set(keys).size !== keys.length)
-  )
-    throw new Error("Ordering keys must name unique declared columns.");
-  if (!ordered)
+  if (!sort && !ordered)
     return verdict(
       matchGroup(gold.rows, actual.rows),
       "Compared the full table as an unordered collection, preserving duplicate rows.",
@@ -415,7 +484,8 @@ function compareTables(
         actualCount: actual.rows.length,
       },
     );
-  if (!keys) {
+  const keys = settings.orderBy ?? expected.order_by;
+  if (!sort && !keys) {
     const mismatch = gold.rows.findIndex(
       (row, index) => !matchRow(row, actual.rows[index]!),
     );
@@ -425,31 +495,37 @@ function compareTables(
       row: mismatch,
     });
   }
-  const tieColumns = (keys as string[]).map((key) =>
-    gold.columns.find((column) => column.name === key)!,
-  );
+  const pool = gold.rows;
+  if (rank) {
+    const mismatch = actual.rows.findIndex(
+      (row, index) =>
+        index > 0 &&
+        rank(actual.rows[index - 1]!, row, [pool[index - 1]!, pool[index]!]) >
+          0,
+    );
+    if (mismatch >= 0)
+      return verdict(
+        false,
+        "The row order violates the declared ordering and collation.",
+        { reason: "sort_order", path: `/${mismatch}`, row: mismatch },
+      );
+  }
+  const tieColumns = rank
+    ? []
+    : (keys as string[]).map((key) =>
+        gold.columns.find((column) => column.name === key)!,
+      );
+  const tied = (left: ObjectValue, right: ObjectValue) =>
+    rank
+      ? rank(left, right) === 0
+      : rowKey(left, tieColumns, settings, "source") ===
+        rowKey(right, tieColumns, settings, "source");
+  // Compare against exact reference ranks. Only the cutoff group may be partial.
   let start = 0;
-  while (start < gold.rows.length) {
+  while (start < count) {
     let end = start + 1;
-    while (
-      end < gold.rows.length &&
-      tieColumns.every((column) =>
-        cellMatches(
-          gold.rows[start]![column.name]!,
-          gold.rows[end]![column.name]!,
-          column,
-          {
-            ...settings,
-            absoluteTolerance: 0,
-            relativeTolerance: 0,
-            decimalPlaces: undefined,
-            columnRules: {},
-          },
-        ),
-      )
-    )
-      end++;
-    if (!matchGroup(gold.rows.slice(start, end), actual.rows.slice(start, end)))
+    while (end < pool.length && tied(pool[start]!, pool[end]!)) end++;
+    if (!matchGroup(pool.slice(start, end), actual.rows.slice(start, end)))
       return verdict(
         false,
         "Values or ranking differ outside the allowed tied groups.",
@@ -475,27 +551,11 @@ function normalizeSubmittedAnswer(
 ): Json {
   if (
     settings.representationPolicy !== "strict" &&
-    ["numeric", "string"].includes(String(expected.type)) &&
-    answer !== expected.value
-  )
-    answer = scalarRepresentation(answer);
-  if (
-    settings.representationPolicy !== "strict" &&
     expected.type === "table" &&
     typeof answer === "string"
   ) {
-    try {
-      const parsed = JSON.parse(answer) as Json;
-      if (
-        Array.isArray(parsed) ||
-        (parsed !== null &&
-          typeof parsed === "object" &&
-          !Array.isArray(parsed))
-      )
-        answer = parsed;
-    } catch {
-      /* Plain prose remains a different answer representation. */
-    }
+    const parsed = decodeCompatibleJson(answer);
+    if (Array.isArray(parsed) || record(parsed)) answer = parsed;
   }
   if (record(answer) && Object.hasOwn(answer, "type")) return answer;
   if (
@@ -523,7 +583,8 @@ function normalizeSubmittedAnswer(
     return {
       ...answer,
       type: "table",
-      columns: answer.columns ?? expected.columns!,
+      columns:
+        answer.columns === undefined ? expected.columns! : answer.columns,
     };
   if (expected.type === "null_scalar" && answer === null)
     return { type: "null_scalar" };
@@ -536,104 +597,35 @@ function normalizeSubmittedAnswer(
   return answer;
 }
 
-function compareTopK(
-  gold: Table,
-  actual: Table,
+/** Validate private reference structure and policy before publication or comparison. */
+export function validateReference(
+  expected: Json,
   settings: Settings,
-  matches: (left: ObjectValue, right: ObjectValue) => boolean,
-): Verdict {
-  const policy = settings.topK!;
-  const rank = rowComparator(gold, settings, policy.orderBy);
-  const pool = [...gold.rows].sort(rank);
-  const count = Math.min(policy.count, pool.length);
-  if (actual.rows.length !== count)
-    return verdict(
-      false,
-      `Expected ${count} ranked rows; received ${actual.rows.length}.`,
-    );
-  if (!count) return verdict(true, "The complete ranking pool is empty.");
-  const cutoff = pool[count - 1]!;
-  const eligible = pool.filter((row) => rank(row, cutoff) <= 0);
-  const correct = rowsMatch(eligible.length, (left, right) =>
-    right < count
-      ? matches(eligible[left]!, actual.rows[right]!)
-      : rank(eligible[left]!, cutoff) === 0,
-  );
-  if (!correct)
-    return verdict(
-      false,
-      "The ranking omits a required row or includes a row outside the complete cutoff pool.",
+): ValidatedReference {
+  const typed = isTypedReference(expected) ? expected : undefined;
+  const table = typed?.type === "table" ? readTable(typed) : undefined;
+  if (
+    table &&
+    settings.mode !== "auto" &&
+    settings.mode !== "custom" &&
+    (settings.sortOrder ||
+      settings.orderBy ||
+      settings.tableOrder !== "expected" ||
+      settings.collation ||
+      settings.duplicateRows === "distinct" ||
+      settings.allowColumnPermutation ||
+      Object.keys(settings.columnAliases ?? {}).length)
+  )
+    throw new Error(
+      "Table ordering, duplicate and column mapping policies require Auto comparison.",
     );
   if (
-    actual.rows.some(
-      (row, index) => index > 0 && rank(actual.rows[index - 1]!, row) > 0,
-    )
+    settings.collation &&
+    !Intl.Collator.supportedLocalesOf(settings.collation.locale).length
   )
-    return verdict(
-      false,
-      "Rows differ from the declared ranking outside tied groups.",
+    throw new Error(
+      `Unsupported sorting locale: ${settings.collation.locale}.`,
     );
-  return verdict(
-    true,
-    "All higher-ranked rows match; cutoff ties come from the complete reference pool.",
-  );
-}
-
-function rowComparator(
-  gold: Table,
-  settings: Settings,
-  keys: Array<{ column: string; direction: "asc" | "desc" }>,
-) {
-  const collator = settings.collation
-    ? new Intl.Collator(settings.collation.locale, settings.collation)
-    : undefined;
-  return (left: ObjectValue, right: ObjectValue): number => {
-    for (const key of keys) {
-      const column = gold.columns.find((item) => item.name === key.column)!;
-      const a = left[key.column]!,
-        b = right[key.column]!;
-      if (a === null || b === null) {
-        const order = a === b ? 0 : a === null ? -1 : 1;
-        if (order) return key.direction === "asc" ? order : -order;
-        continue;
-      }
-      let order: number;
-      if (["integer", "decimal"].includes(column.type))
-        order = compareDecimals(a, b);
-      else {
-        const temporalMode =
-          settings.columnRules?.[column.name]?.dateComparison ??
-          (column.type === "date" || column.type === "datetime"
-            ? column.type
-            : undefined);
-        const temporalRank = (value: Json) =>
-          temporalValue(value, temporalMode!)!.replace(
-            /\.(\d+)Z$/,
-            (_match, fraction: string) => `.${fraction.padEnd(9, "0")}Z`,
-          );
-        const x = temporalMode ? temporalRank(a) : String(a);
-        const y = temporalMode ? temporalRank(b) : String(b);
-        order =
-          !temporalMode && collator
-            ? collator.compare(x, y)
-            : x < y
-              ? -1
-              : x > y
-                ? 1
-                : 0;
-      }
-      if (order) return key.direction === "asc" ? order : -order;
-    }
-    return 0;
-  };
-}
-
-/** Validate private reference structure and policy before publication or comparison. */
-export function validateReference(expected: Json, settings: Settings): void {
-  const typed = record(expected) ? expected : undefined;
-  const table = typed?.type === "table" ? readTable(typed) : undefined;
-  if (settings.collation)
-    new Intl.Collator(settings.collation.locale, settings.collation);
   if (settings.sortOrder) {
     if (
       !table ||
@@ -656,12 +648,7 @@ export function validateReference(expected: Json, settings: Settings): void {
     throw new Error(
       "Singleton unwrapping cannot apply to a typed table; its outer array represents rows.",
     );
-  if (
-    typed &&
-    typeof typed.type === "string" &&
-    states.has(typed.type) &&
-    !validState(typed)
-  )
+  if (typed && states.has(typed.type) && !validState(typed))
     throw new Error(
       "The expected answer state contains contradictory or unsupported fields.",
     );
@@ -692,15 +679,17 @@ export function validateReference(expected: Json, settings: Settings): void {
   if (
     settings.dateComparison &&
     !(
-      (settings.mode === "text" && typeof expected === "string") ||
-      (settings.mode === "auto" &&
-        (typeof expected === "string" || typed?.type === "string"))
+      (settings.mode === "text" || settings.mode === "auto") &&
+      (typeof expected === "string" || typed?.type === "string")
     )
   )
     throw new Error(
       "A scalar date policy requires text comparison or an Auto string reference. Use column rules for tables.",
     );
-  if (settings.mode === "numeric" && parseDecimal(expected) === undefined)
+  if (
+    settings.mode === "numeric" &&
+    parseDecimal(referenceAnswerValue(expected)) === undefined
+  )
     throw new Error("Numeric comparison requires a valid numeric reference.");
   if (
     table &&
@@ -723,25 +712,8 @@ export function validateReference(expected: Json, settings: Settings): void {
           typed.aliases.some((value) => typeof value !== "string"))))
   )
     throw new Error("The expected string value or aliases are invalid.");
-  const keys = settings.orderBy ?? typed?.order_by;
-  if (
-    keys !== undefined &&
-    (!table ||
-      !Array.isArray(keys) ||
-      !keys.length ||
-      new Set(keys).size !== keys.length ||
-      keys.some(
-        (key) =>
-          typeof key !== "string" ||
-          !table.columns.some((column) => column.name === key),
-      ))
-  )
-    throw new Error("Ordering keys must name unique declared columns.");
+  validateOrderingKeys(settings.orderBy ?? typed?.order_by, table);
   if (table) {
-    columnAliasMap(
-      table.columns.map((column) => column.name),
-      settings.columnAliases ?? {},
-    );
     for (const [name, rule] of Object.entries(settings.columnRules ?? {})) {
       const column = table.columns.find((item) => item.name === name);
       if (!column)
@@ -800,6 +772,38 @@ export function validateReference(expected: Json, settings: Settings): void {
           "Top-k ordering keys must name declared, non-null columns.",
         );
   }
+  if (!table) return { expected, settings };
+  const aliases = columnAliasMap(
+    table.columns.map((column) => column.name),
+    settings.columnAliases ?? {},
+  );
+  return { expected, settings, table: { ...table, aliases } };
+}
+
+function validEnvelope(answer: ObjectValue): boolean {
+  if (answer.type === "table")
+    return (
+      Object.keys(answer).every((key) =>
+        ["type", "columns", "rows", "ordered", "order_by"].includes(key),
+      ) &&
+      (answer.ordered === undefined || typeof answer.ordered === "boolean")
+    );
+  if (answer.type === "string")
+    return Object.keys(answer).every(
+      (key) => key === "type" || key === "value",
+    );
+  if (answer.type === "numeric")
+    return (
+      Object.keys(answer).every((key) =>
+        ["type", "value", "value_type"].includes(key),
+      ) &&
+      (answer.value_type === undefined ||
+        answer.value_type === "decimal" ||
+        (answer.value_type === "integer" &&
+          answer.value !== undefined &&
+          isIntegerDecimal(answer.value)))
+    );
+  return true;
 }
 
 function validState(value: ObjectValue): boolean {
@@ -820,6 +824,16 @@ function validState(value: ObjectValue): boolean {
   );
 }
 
+function isTypedReference(
+  value: Json,
+): value is ObjectValue & { type: string } {
+  return (
+    record(value) &&
+    typeof value.type === "string" &&
+    referenceTypes.has(value.type)
+  );
+}
+
 /** Return null for generic JSON; explicit typed states keep their semantic meaning. */
 export function gradeTypedAnswer(
   expected: Json,
@@ -827,108 +841,13 @@ export function gradeTypedAnswer(
   settings: EvaluatorSettings,
   format?: AnswerFormat,
 ): Verdict | null {
-  if (
-    !record(expected) ||
-    typeof expected.type !== "string" ||
-    !["string", "numeric", "table", ...states].includes(expected.type)
-  )
-    return null;
+  if (!isTypedReference(expected)) return null;
   try {
-    validateReference(expected, settings);
-    if (expected.type === "table") readTable(expected);
-    if (
-      expected.type === "numeric" &&
-      (expected.value === undefined ||
-        parseDecimal(expected.value) === undefined)
-    )
-      throw new Error("The expected numeric value is invalid.");
-    if (expected.type === "string" && typeof expected.value !== "string")
-      throw new Error("The expected string value is invalid.");
-    if (settings.representationPolicy === "strict" && format) {
-      const invalid = validateEvaluationFormat(format, answer, settings);
-      if (invalid) return invalid;
-    }
-    answer = normalizeSubmittedAnswer(expected, answer, settings);
-    if (!record(answer) || answer.type !== expected.type)
-      return verdict(
-        false,
-        `Expected answer type ${expected.type}; received a different answer state.`,
-      );
-    if (expected.type !== "table") {
-      const invalid = validateEvaluationFormat(
-        format,
-        referenceAnswerValue(answer),
-        settings,
-      );
-      if (invalid) return invalid;
-    }
-    if (states.has(expected.type))
-      return validState(answer)
-        ? verdict(true, `The ${expected.type} state matches.`)
-        : verdict(
-            false,
-            "The submitted answer state contains contradictory or unsupported fields.",
-            { reason: "invalid_answer_state", path: "" },
-          );
-    if (expected.type === "numeric") {
-      if (
-        expected.value_type === "integer" &&
-        !isIntegerDecimal(expected.value!)
-      )
-        throw new Error(
-          "Expected integers must be exact integer values; use decimal strings for large integers.",
-        );
-      const correct =
-        answer.value !== undefined &&
-        (expected.value_type !== "integer" || isIntegerDecimal(answer.value)) &&
-        (settings.decimalPlaces !== undefined
-          ? roundedDecimalsMatch(
-              expected.value!,
-              answer.value,
-              settings.decimalPlaces,
-            )
-          : decimalsMatch(
-              expected.value!,
-              answer.value,
-              settings.absoluteTolerance,
-              settings.relativeTolerance,
-            ));
-      return verdict(
-        correct,
-        correct
-          ? "The numeric value matches the frozen decimal tolerances."
-          : "The numeric value differs beyond the frozen tolerances or is invalid.",
-      );
-    }
-    if (expected.type === "string") {
-      if (
-        expected.aliases !== undefined &&
-        (!Array.isArray(expected.aliases) ||
-          expected.aliases.some((alias) => typeof alias !== "string"))
-      )
-        throw new Error("String aliases must be strings.");
-      const aliases = [
-        expected.value as string,
-        ...((expected.aliases ?? []) as string[]),
-      ];
-      const submitted = answer.value;
-      const correct =
-        typeof submitted === "string" &&
-        aliases.some((alias) =>
-          settings.dateComparison
-            ? temporalValue(alias, settings.dateComparison) !== undefined &&
-              temporalValue(alias, settings.dateComparison) ===
-                temporalValue(submitted, settings.dateComparison)
-            : normalized(alias, settings) === normalized(submitted, settings),
-        );
-      return verdict(
-        correct,
-        correct
-          ? "The normalized answer matches an accepted value."
-          : "The answer does not match the expected value or its aliases.",
-      );
-    }
-    return compareTables(expected, answer, settings, format);
+    return compareTypedAnswer(
+      validateReference(expected, settings),
+      answer,
+      format,
+    );
   } catch (error) {
     return {
       status: "error",
@@ -936,4 +855,105 @@ export function gradeTypedAnswer(
         error instanceof Error ? error.message : "Typed evaluation failed.",
     };
   }
+}
+
+function matchesString(
+  expected: ObjectValue,
+  submitted: Json | undefined,
+  settings: Settings,
+): boolean {
+  if (typeof submitted !== "string") return false;
+  const key = (value: string) =>
+    settings.dateComparison
+      ? temporalValue(value, settings.dateComparison)
+      : normalized(value, settings);
+  const actual = key(submitted);
+  const aliases = (expected.aliases ?? []) as string[];
+  return (
+    actual !== undefined &&
+    (actual === key(expected.value as string) ||
+      aliases.some((alias) => actual === key(alias)))
+  );
+}
+
+export function compareTypedAnswer(
+  { expected, settings, table }: ValidatedReference,
+  answer: Json,
+  format?: AnswerFormat,
+): Verdict | null {
+  if (!isTypedReference(expected)) return null;
+  answer = selectRepresentation(
+    answer,
+    settings,
+    (expected.type === "numeric" || expected.type === "string") &&
+      answer !== expected.value,
+    expected.type === "string"
+      ? (literal) => matchesString(expected, literal, settings)
+      : undefined,
+  );
+  if (settings.representationPolicy === "strict" && format) {
+    const invalid = validateEvaluationFormat(format, answer, settings);
+    if (invalid) return invalid;
+  }
+  answer = normalizeSubmittedAnswer(expected, answer, settings);
+  if (!record(answer) || answer.type !== expected.type)
+    return verdict(
+      false,
+      `Expected answer type ${expected.type}; received a different answer state.`,
+    );
+  if (!validEnvelope(answer))
+    return verdict(
+      false,
+      "The submitted answer contains contradictory or unsupported fields.",
+      { reason: "invalid_submission", path: settings.answerPath ?? "" },
+    );
+  if (expected.type !== "table") {
+    const invalid = validateEvaluationFormat(
+      format,
+      referenceAnswerValue(answer),
+      settings,
+    );
+    if (invalid) return invalid;
+  }
+  if (states.has(expected.type))
+    return validState(answer)
+      ? verdict(true, `The ${expected.type} state matches.`)
+      : verdict(
+          false,
+          "The submitted answer state contains contradictory or unsupported fields.",
+          { reason: "invalid_answer_state", path: "" },
+        );
+  if (expected.type === "numeric") {
+    const correct =
+      answer.value !== undefined &&
+      (expected.value_type !== "integer" || isIntegerDecimal(answer.value)) &&
+      (settings.decimalPlaces !== undefined
+        ? roundedDecimalsMatch(
+            expected.value!,
+            answer.value,
+            settings.decimalPlaces,
+          )
+        : decimalsMatch(
+            expected.value!,
+            answer.value,
+            settings.absoluteTolerance,
+            settings.relativeTolerance,
+          ));
+    return verdict(
+      correct,
+      correct
+        ? "The numeric value matches the frozen decimal tolerances."
+        : "The numeric value differs beyond the frozen tolerances or is invalid.",
+    );
+  }
+  if (expected.type === "string") {
+    const correct = matchesString(expected, answer.value, settings);
+    return verdict(
+      correct,
+      correct
+        ? "The normalized answer matches an accepted value."
+        : "The answer does not match the expected value or its aliases.",
+    );
+  }
+  return compareTables(expected, table!, answer, settings, format);
 }

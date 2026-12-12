@@ -1,5 +1,9 @@
 import { useState } from "react";
-import type { AssessmentPass, RunView } from "../contracts.js";
+import type {
+  AssessmentPass,
+  CommandResultMap,
+  RunView,
+} from "../contracts.js";
 import { command, useResource } from "./api.js";
 import { Answer } from "./answer.js";
 import { AssessmentScore } from "./assessment-controls.js";
@@ -27,21 +31,27 @@ export function unansweredReviewResultIds(view: RunView, pass: AssessmentPass) {
 export function ReviewDialog({
   view,
   pass,
+  resumed,
+  onLoadLatest,
   resultId,
   unansweredOnly = false,
   onClose,
   onSaved,
 }: {
   view: RunView;
-  pass: AssessmentPass;
+  pass: CommandResultMap["runs.assessment"];
+  resumed?: boolean;
+  onLoadLatest?: () => void;
   resultId?: string;
   unansweredOnly?: boolean;
   onClose: () => void;
   onSaved: (id: string) => void;
 }) {
-  const resultIds = unansweredOnly
-    ? unansweredReviewResultIds(view, pass)
-    : view.results.map((result) => result.id);
+  const [resultIds] = useState(() =>
+    unansweredOnly
+      ? unansweredReviewResultIds(view, pass)
+      : view.results.map((result) => result.id),
+  );
   const [selected, setSelected] = useState(resultId ?? resultIds[0] ?? "");
   const [changes, setChanges] = useState<Record<string, ReviewChange>>(() =>
     unansweredOnly
@@ -61,7 +71,10 @@ export function ReviewDialog({
   const change = changes[selected] ?? { choice: "note", note: "" };
   const judgment = pass.judgments.find((item) => item.resultId === selected);
   const result = view.results.find((item) => item.id === selected);
-  const attemptId = result?.completedAttemptId ?? result?.attemptIds.at(-1);
+  const hasAnswer = result?.status === "completed" && !!judgment?.attemptId;
+  const attemptId =
+    judgment?.attemptId ??
+    (result?.status === "failed" ? result.attemptIds.at(-1) : undefined);
   const attemptSummary = view.attempts.find((item) => item.id === attemptId);
   const evidence = useResource(
     "runs.attempt",
@@ -85,6 +98,7 @@ export function ReviewDialog({
       const saved = await command("runs.review-assessment", {
         runId: view.run.id,
         parentPassId: pass.id,
+        expectedParentVersion: pass.reviewVersion,
         name,
         reviewer,
         overrides: edited.map(([id, item]) => ({
@@ -126,6 +140,27 @@ export function ReviewDialog({
         </p>
       )}
       <ErrorNotice error={error ?? evidence.error} />
+      {resumed && (
+        <p role="status">
+          This assessment has resumed. Your edits will stay here while it runs.
+        </p>
+      )}
+      {onLoadLatest && (
+        <p className="notice">
+          The original score changed. Check your edits against the new answers
+          before saving.{" "}
+          <button
+            className="button secondary"
+            disabled={pending}
+            onClick={() => {
+              setError(null);
+              onLoadLatest();
+            }}
+          >
+            Review updated score
+          </button>
+        </p>
+      )}
       <fieldset className="judge-fieldset stack" disabled={pending}>
         <div className="review-basis">
           <span>Before review</span>
@@ -168,13 +203,13 @@ export function ReviewDialog({
             <Answer value={evidence.data.attempt.output.answer} />
           ) : (
             <p className="subtle">
-              {result?.completedAttemptId
+              {hasAnswer
                 ? "Loading saved answer..."
-                : "No answer recorded."}
+                : "No answer recorded in this score."}
             </p>
           )}
           <h3>Expected answer</h3>
-          <Answer value={question?.expected} />
+          <Answer value={question?.expected} reference />
         </details>
         <div className="actions">
           <Status value={judgment?.status ?? "unjudged"} />
@@ -182,6 +217,13 @@ export function ReviewDialog({
             {judgment?.explanation ?? "No judgment recorded."}
           </span>
         </div>
+        {result?.status === "completed" && !hasAnswer && (
+          <p className="notice">
+            This answer was recorded after the selected score. Choose another
+            score that includes the answer to mark it correct or incorrect. You
+            can still add a note or exclude it here.
+          </p>
+        )}
         {result?.status !== "completed" && (
           <p className="notice">
             This question has no completed answer. You can mark a failed
@@ -199,14 +241,12 @@ export function ReviewDialog({
               }
             >
               <option value="note">Keep judgment and add a note</option>
-              <option value="correct" disabled={result?.status !== "completed"}>
+              <option value="correct" disabled={!hasAnswer}>
                 Pass
               </option>
               <option
                 value="incorrect"
-                disabled={
-                  !result || !["completed", "failed"].includes(result.status)
-                }
+                disabled={!hasAnswer && result?.status !== "failed"}
               >
                 Fail
               </option>
@@ -256,6 +296,8 @@ export function ReviewDialog({
         <button
           className="button primary"
           disabled={
+            resumed ||
+            !!onLoadLatest ||
             !edited.length ||
             !name.trim() ||
             !reviewer.trim() ||

@@ -1,22 +1,46 @@
 import type { TargetOutput } from "../contracts.js";
+import { CostTotal } from "../contracts/cost.js";
+import { codexUsageMissing } from "../contracts/harnesses.js";
 import { record } from "./harness.js";
 
-type KnownUsage = {
-  inputTokens: number;
-  outputTokens: number;
-  cachedInputTokens?: number;
-  costUsd?: number;
-};
+type KnownUsage = NonNullable<TargetOutput["usage"]>;
 const tokens = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** An absent split is unavailable. An explicit contradiction invalidates older saved reads too. */
+export function codexPromptTokens(data: Record<string, unknown>) {
+  const input = data.input_tokens,
+    read = data.cached_input_tokens,
+    written = data.cache_write_input_tokens;
+  if (!tokens(input) || read === undefined) return undefined;
+  if (
+    !tokens(read) ||
+    (written !== undefined && !tokens(written)) ||
+    read + (written ?? 0) > input
+  )
+    return null;
+  return {
+    newInputTokens: input - read - (written ?? 0),
+    cacheReadTokens: read,
+    cacheWriteTokens: written,
+  };
+}
+
+function addTokens(current?: number, addition?: number) {
+  return current !== undefined &&
+    addition !== undefined &&
+    tokens(current + addition)
+    ? current + addition
+    : undefined;
+}
 
 export function normalizeHarnessUsage(
   harness: string,
   data: unknown,
 ): KnownUsage | undefined {
   if (!record(data)) return undefined;
-  let inputTokens: number;
-  let outputTokens: number;
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
   let cachedInputTokens: number | undefined;
   if (harness === "opencode") {
     const usage = data.tokens;
@@ -42,36 +66,42 @@ export function normalizeHarnessUsage(
     )
       return undefined;
   } else if (harness === "codex") {
-    if (!tokens(data.input_tokens) || !tokens(data.output_tokens))
+    if (
+      !tokens(data.input_tokens) ||
+      !tokens(data.output_tokens) ||
+      codexUsageMissing(data.input_tokens, data.output_tokens)
+    )
       return undefined;
     // Codex reports inclusive input/output counts; cache and reasoning are subsets.
     inputTokens = data.input_tokens;
     outputTokens = data.output_tokens;
-    if (
-      tokens(data.cached_input_tokens) &&
-      data.cached_input_tokens <= inputTokens
-    )
-      cachedInputTokens = data.cached_input_tokens;
+    cachedInputTokens = codexPromptTokens(data)?.cacheReadTokens;
   } else if (harness === "claude") {
+    const {
+      input_tokens: input,
+      cache_read_input_tokens: read = 0,
+      cache_creation_input_tokens: written = 0,
+    } = data;
     if (
-      !tokens(data.input_tokens) ||
-      !tokens(data.output_tokens) ||
-      !tokens(data.cache_read_input_tokens ?? 0) ||
-      !tokens(data.cache_creation_input_tokens ?? 0)
+      tokens(input) &&
+      tokens(read) &&
+      tokens(written) &&
+      tokens(input + read + written)
     )
-      return undefined;
-    inputTokens =
-      data.input_tokens +
-      Number(data.cache_read_input_tokens ?? 0) +
-      Number(data.cache_creation_input_tokens ?? 0);
-    outputTokens = data.output_tokens;
+      inputTokens = input + read + written;
+    if (tokens(data.output_tokens)) outputTokens = data.output_tokens;
     if (tokens(data.cache_read_input_tokens))
       cachedInputTokens = data.cache_read_input_tokens;
   } else return undefined;
-  if (!tokens(inputTokens + outputTokens)) return undefined;
-  return {
-    inputTokens,
-    outputTokens,
+  if (
+    inputTokens !== undefined &&
+    outputTokens !== undefined &&
+    !tokens(inputTokens + outputTokens)
+  )
+    return undefined;
+  const report = {
+    ...(inputTokens === undefined ? {} : { inputTokens }),
+    ...(outputTokens === undefined ? {} : { outputTokens }),
     ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
     ...(typeof data.cost === "number" &&
     Number.isFinite(data.cost) &&
@@ -79,31 +109,72 @@ export function normalizeHarnessUsage(
       ? { costUsd: data.cost }
       : {}),
   };
+  return Object.keys(report).length ? report : undefined;
 }
 
 /** Aggregate provider steps without hiding incomplete reports or counting duplicate IDs. */
 export class HarnessUsage {
   private readonly seen = new Map<string, string>();
+  private readonly openSteps = new Set<string>();
   private observed = false;
   private unknown = false;
-  private unknownCost = false;
-  private inputTokens = 0;
-  private outputTokens = 0;
-  private costUsd = 0;
-  private cachedInputTokens = 0;
-  private unknownCache = false;
+  private inputTokens: number | undefined = 0;
+  private outputTokens: number | undefined = 0;
+  private readonly cost = new CostTotal();
+  private legacySum?: number;
+  private cachedInputTokens: number | undefined = 0;
   constructor(private readonly harness: string) {}
 
+  static replay(harness: string, events: unknown[], legacyCostUsd?: number) {
+    const usage = new HarnessUsage(harness);
+    // Reproduce the pre-v6 addition order on the same validated, unique steps.
+    // A different total means these events cannot explain the sealed charge.
+    if (legacyCostUsd !== undefined) usage.legacySum = 0;
+    for (const event of events) usage.add(event);
+    if (usage.legacySum !== legacyCostUsd) return undefined;
+    const total = usage.value();
+    if (
+      total &&
+      harness === "codex" &&
+      events.some((event) => record(event) && codexPromptTokens(event) === null)
+    )
+      return { ...total, cacheConflict: true as const };
+    return total;
+  }
+
+  // OpenCode's start and finish parts have distinct IDs but share a message.
+  // Keep reported usage events as evidence even if a later step never settles.
+  startStep(part: unknown): void {
+    if (record(part) && typeof part.messageID === "string")
+      this.openSteps.add(part.messageID);
+    else this.unknown = true;
+  }
+
   add(data: unknown): void {
+    const usage = normalizeHarnessUsage(this.harness, data);
+    if (!usage) {
+      this.unknown = true;
+      return;
+    }
+    if (record(data) && typeof data.messageID === "string")
+      this.openSteps.delete(data.messageID);
     if (
       this.harness === "opencode" &&
       record(data) &&
+      record(data.tokens) &&
+      record(data.tokens.cache) &&
       typeof data.id === "string"
     ) {
-      const fingerprint = JSON.stringify({
-        tokens: data.tokens,
-        cost: data.cost,
-      });
+      // Compare validated disjoint counts. Equal inclusive totals can hide a
+      // different cache or reasoning split, and object key order is irrelevant.
+      const fingerprint = JSON.stringify([
+        data.tokens.input,
+        data.tokens.output,
+        data.tokens.reasoning,
+        data.tokens.cache.read,
+        data.tokens.cache.write,
+        usage.costUsd,
+      ]);
       const previous = this.seen.get(data.id);
       if (previous !== undefined) {
         if (previous !== fingerprint) this.unknown = true;
@@ -111,36 +182,40 @@ export class HarnessUsage {
       }
       this.seen.set(data.id, fingerprint);
     }
-    const usage = normalizeHarnessUsage(this.harness, data);
-    if (!usage) {
-      this.unknown = true;
-      return;
-    }
     this.observed = true;
-    this.inputTokens += usage.inputTokens;
-    this.outputTokens += usage.outputTokens;
-    if (usage.cachedInputTokens === undefined) this.unknownCache = true;
-    else this.cachedInputTokens += usage.cachedInputTokens;
-    if (usage.costUsd === undefined) this.unknownCost = true;
-    else this.costUsd += usage.costUsd;
+    this.inputTokens = addTokens(this.inputTokens, usage.inputTokens);
+    this.outputTokens = addTokens(this.outputTokens, usage.outputTokens);
+    this.cachedInputTokens = addTokens(
+      this.cachedInputTokens,
+      usage.cachedInputTokens,
+    );
+    this.cost.add(usage.costUsd);
+    if (this.legacySum !== undefined && usage.costUsd !== undefined)
+      this.legacySum += usage.costUsd;
   }
 
   value(): TargetOutput["usage"] {
     if (
       !this.observed ||
+      this.openSteps.size > 0 ||
       this.unknown ||
-      !tokens(this.inputTokens + this.outputTokens)
+      (this.harness !== "claude" &&
+        addTokens(this.inputTokens, this.outputTokens) === undefined)
     )
       return undefined;
-    return {
-      inputTokens: this.inputTokens,
-      outputTokens: this.outputTokens,
-      ...(!this.unknownCache && tokens(this.cachedInputTokens)
+    const costUsd = this.cost.value();
+    const report = {
+      ...(this.inputTokens === undefined
+        ? {}
+        : { inputTokens: this.inputTokens }),
+      ...(this.outputTokens === undefined
+        ? {}
+        : { outputTokens: this.outputTokens }),
+      ...(tokens(this.cachedInputTokens)
         ? { cachedInputTokens: this.cachedInputTokens }
         : {}),
-      ...(!this.unknownCost && Number.isFinite(this.costUsd)
-        ? { costUsd: this.costUsd }
-        : {}),
+      ...(costUsd === undefined ? {} : { costUsd }),
     };
+    return Object.keys(report).length ? report : undefined;
   }
 }

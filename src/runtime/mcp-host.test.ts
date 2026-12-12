@@ -6,6 +6,10 @@ import { helperCommand } from "./harness.js";
 import { createProcessSupervisor } from "./platform.js";
 import type { AnswerFormat, Json } from "../contracts.js";
 
+const comparisonTimeout = 15_000;
+const defaultProcessTimeout = 120_000;
+const cleanupBudget = 5_000;
+
 it.skipIf(!["win32", "darwin", "linux"].includes(process.platform)).each([
   { name: "selected tools", tools: ["selected"] },
   { name: "wildcard tools", tools: [] },
@@ -109,11 +113,12 @@ for await(const line of lines){
               }
             : {},
           processLimit: 4,
-          timeoutMs: 15_000,
+          timeoutMs: comparisonTimeout,
           maxOutputBytes: 10_000_000,
           input,
         });
         expect(result.exitCode, result.stderr).toBe(0);
+        expect(result.timedOut).toBe(false);
         expect(result.outputLimited).toBe(false);
         const messages = result.stdout
           .trim()
@@ -163,6 +168,7 @@ for await(const line of lines){
       await rm(directory, { recursive: true, force: true });
     }
   },
+  2 * (comparisonTimeout + cleanupBudget),
 );
 
 it.skipIf(!["win32", "darwin", "linux"].includes(process.platform)).each([
@@ -236,6 +242,7 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform)).each([
             .join("\n") + "\n",
       });
       expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.timedOut).toBe(false);
       const responses = result.stdout
         .trim()
         .split("\n")
@@ -262,6 +269,7 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform)).each([
       await rm(directory, { recursive: true, force: true });
     }
   },
+  defaultProcessTimeout + cleanupBudget,
 );
 
 it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
@@ -310,6 +318,7 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
           requests.map((request) => JSON.stringify(request)).join("\n") + "\n",
       });
       expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.timedOut).toBe(false);
       const responses = result.stdout
         .trim()
         .split("\n")
@@ -325,6 +334,7 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
       await rm(directory, { recursive: true, force: true });
     }
   },
+  defaultProcessTimeout + cleanupBudget,
 );
 it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
   "advertises the public row schema and permits correction before recording one answer",
@@ -389,6 +399,7 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
             .join("\n") + "\n",
       });
       expect(result.exitCode, result.stderr).toBe(0);
+      expect(result.timedOut).toBe(false);
       const responses = result.stdout
         .trim()
         .split("\n")
@@ -428,4 +439,5 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
       await rm(directory, { recursive: true, force: true });
     }
   },
+  defaultProcessTimeout + cleanupBudget,
 );

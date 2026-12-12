@@ -11,3 +11,7 @@
 - [ ] Stop question findings from creating duplicate deterministic snapshots and cluttering the score cards.
       Reuse unchanged grading snapshots and keep snapshots saved only for findings out of the main score-card list.
       Preserve the exact grading evidence for each finding and keep existing finding links valid.
+
+- [ ] Remove the double scrollbar in the run observer's Questions pane.
+      On a long run, both the pane and the question list scroll vertically.
+      Use one vertical scrollbar and keep the question filter accessible while scrolling.

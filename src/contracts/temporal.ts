@@ -11,6 +11,14 @@ function validDate(value: string): boolean {
   return month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1]!;
 }
 
+const date = String.raw`(\d{4}-\d{2}-\d{2})`;
+const time = String.raw`([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?`;
+const zone = String.raw`([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)`;
+const calendarTimestamp = new RegExp(`^${date}[Tt ]${time}${zone}?$`);
+export const instantTimestamp = new RegExp(
+  `^${date}[Tt]${time}(?!-00:00$)${zone}$`,
+);
+
 /** Calendar comparisons preserve the written date; instants require a known offset. */
 export function temporalValue(
   value: Json,
@@ -20,24 +28,13 @@ export function temporalValue(
   if (validDate(value))
     return mode === "date" || mode === "calendar_date" ? value : undefined;
   if (mode === "date") return undefined;
-  const match =
-    /^(\d{4}-\d{2}-\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?([Zz]|[+-]\d{2}:\d{2})?$/.exec(
-      value,
-    );
+  const pattern =
+    mode === "calendar_date" ? calendarTimestamp : instantTimestamp;
+  const match = pattern.exec(value);
   if (!match || !validDate(match[1]!)) return undefined;
-  if (Number(match[2]) > 23 || Number(match[3]) > 59 || Number(match[4]) > 59)
-    return undefined;
-  const zone = match[6];
-  if (
-    zone &&
-    !/^[Zz]$/.test(zone) &&
-    (Number(zone.slice(1, 3)) > 23 || Number(zone.slice(4, 6)) > 59)
-  )
-    return undefined;
   if (mode === "calendar_date") return match[1];
-  if (!zone || zone === "-00:00" || value[10] === " ") return undefined;
   const milliseconds = Date.parse(
-    `${match[1]}T${match[2]}:${match[3]}:${match[4]}${zone}`,
+    `${match[1]}T${match[2]}:${match[3]}:${match[4]}${match[6]}`,
   );
   if (!Number.isFinite(milliseconds)) return undefined;
   const fraction = (match[5] ?? "").replace(/0+$/, "").padEnd(3, "0");

@@ -5,7 +5,7 @@ import {
   type TableAnswerFormat,
   type Json,
 } from "../contracts.js";
-import { temporalValue } from "./temporal.js";
+import { instantTimestamp, temporalValue } from "./temporal.js";
 import { decimalStringPattern, parseDecimal } from "./numeric.js";
 
 const object = (value: Json): value is Record<string, Json> =>
@@ -46,6 +46,19 @@ export function deriveAnswerFormat(expected: Json): AnswerFormat | undefined {
   });
 }
 
+/** Private table nullability does not establish a public source constraint. */
+export function defaultPublicFormat(derived: AnswerFormat | undefined) {
+  return derived?.type === "table"
+    ? {
+        ...derived,
+        columns: derived.columns.map((column) => ({
+          ...column,
+          nullable: true,
+        })),
+      }
+    : derived;
+}
+
 /** Extract the natural reference value for structural validation, never for target delivery. */
 export function referenceAnswerValue(expected: Json): Json {
   if (!object(expected)) return expected;
@@ -62,6 +75,12 @@ export function referenceAnswerValue(expected: Json): Json {
 }
 
 const integerPattern = "^[+-]?[0-9]+$";
+const datetimeHint =
+  "Use T between the date and time, a known offset (Z or ±HH:MM, excluding -00:00) and at most 9 fractional digits.";
+function cellHint(type: string): string {
+  return type === "datetime" ? " " + datetimeHint : "";
+}
+
 function cellSchema(column: TableAnswerFormat["columns"][number]): Json {
   let schema: Json;
   if (column.type === "integer")
@@ -84,7 +103,12 @@ function cellSchema(column: TableAnswerFormat["columns"][number]): Json {
     };
   else if (column.type === "date") schema = { type: "string", format: "date" };
   else if (column.type === "datetime")
-    schema = { type: "string", format: "date-time" };
+    schema = {
+      type: "string",
+      format: "date-time",
+      pattern: instantTimestamp.source,
+      description: datetimeHint,
+    };
   else schema = { type: column.type };
   return column.nullable ? { anyOf: [schema, { type: "null" }] } : schema;
 }
@@ -162,7 +186,7 @@ export function validateSubmittedAnswer(
       ? { ok: true }
       : {
           ok: false,
-          error: `Submit one ${validated.valueType} value${validated.nullable ? " or null" : ""}, not a wrapper or list.`,
+          error: `Submit one ${validated.valueType} value${validated.nullable ? " or null" : ""}, not a wrapper or list.${cellHint(validated.valueType)}`,
         };
   if (validated.type === "list") {
     if (!Array.isArray(answer) || answer.length > MAX_ANSWER_ITEMS)
@@ -186,7 +210,7 @@ export function validateSubmittedAnswer(
       if (!valid)
         return {
           ok: false,
-          error: `Item ${index + 1} must be ${validated.itemType}${validated.nullable ? " or null" : ""}.`,
+          error: `Item ${index + 1} must be ${validated.itemType}${validated.nullable ? " or null" : ""}.${cellHint(validated.itemType)}`,
         };
     }
     return { ok: true };
@@ -212,7 +236,7 @@ export function validateSubmittedAnswer(
     if (invalid)
       return {
         ok: false,
-        error: `Row ${index + 1}, column ${invalid.name} must be ${invalid.type}${invalid.nullable ? " or null" : ""}.`,
+        error: `Row ${index + 1}, column ${invalid.name} must be ${invalid.type}${invalid.nullable ? " or null" : ""}.${cellHint(invalid.type)}`,
       };
   }
   return { ok: true };

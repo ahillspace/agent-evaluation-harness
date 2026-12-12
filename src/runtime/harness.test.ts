@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import {
   buildHarnessCommand,
   normalizeEvent,
+  reserveNativeTools,
   redact,
   buildTargetPrompt,
 } from "./harness.js";
@@ -18,6 +19,7 @@ const agent: AgentConfig = {
 it("isolates target tools and places the configured system prompt in the system configuration", () => {
   const command = buildHarnessCommand({
     agent,
+    codexCatalogPath: "C:/isolated/catalog.json",
     cwd: "C:/isolated",
     prompt: "public question",
     mcp: [],
@@ -57,6 +59,7 @@ it("shows exactly the public answer schema in the target prompt and forwards its
   expect(prompt).toContain("additionalProperties");
   const target = buildHarnessCommand({
     agent,
+    codexCatalogPath: "C:/isolated/catalog.json",
     cwd: "C:/isolated",
     prompt,
     mcp: [],
@@ -67,6 +70,7 @@ it("shows exactly the public answer schema in the target prompt and forwards its
   expect(target.args.join(" ")).toContain("answer-format.json");
   const judge = buildHarnessCommand({
     agent,
+    codexCatalogPath: "C:/isolated/catalog.json",
     cwd: "C:/isolated",
     prompt: "Judge",
     mcp: [],
@@ -98,6 +102,7 @@ it("OpenCode denies default tools and enables only configured MCP bindings", () 
 it("lets Codex MCP calls use the invocation deadline instead of a shorter native default", () => {
   const command = buildHarnessCommand({
     agent,
+    codexCatalogPath: "C:/isolated/catalog.json",
     cwd: "C:/isolated",
     prompt: "public question",
     mcp: [
@@ -119,6 +124,7 @@ it("lets Codex MCP calls use the invocation deadline instead of a shorter native
 it("exposes selected MCP argument schemas without requiring deferred tool search", () => {
   const command = buildHarnessCommand({
     agent,
+    codexCatalogPath: "C:/isolated/catalog.json",
     cwd: "C:/isolated",
     prompt: "public question",
     mcp: [
@@ -166,7 +172,7 @@ it("disables Code Mode for every Codex role while retaining native MCP schema an
       ],
       role,
       timeoutMs: 900_000,
-      codexNativeCatalogPath: "C:/isolated/native-model-catalog.json",
+      codexCatalogPath: "C:/isolated/native-model-catalog.json",
     });
     const modeIndex = command.args.indexOf("code_mode_host");
     expect(command.args[modeIndex - 1]).toBe("--disable");
@@ -236,6 +242,7 @@ it("redacts raw and JSON escaped credentials", () => {
 it("selects explicit API credentials without putting their values in command arguments", () => {
   const command = buildHarnessCommand({
     agent,
+    codexCatalogPath: "C:/isolated/catalog.json",
     cwd: "C:/isolated",
     prompt: "question",
     mcp: [],
@@ -282,4 +289,54 @@ it("classifies Codex capacity only from trusted provider error envelopes", () =>
       },
     })?.data,
   ).toBeUndefined();
+});
+
+it("charges native calls once and leaves bridge calls for the MCP helper", () => {
+  const codex = (type: string, server: string) =>
+    normalizeEvent("codex", {
+      type,
+      item: { type: "mcp_tool_call", server, tool: "lookup" },
+    });
+  const openCode = (tool: string) =>
+    normalizeEvent("opencode", {
+      type: "tool_use",
+      part: { type: "tool", tool },
+    });
+  const claude = normalizeEvent("claude", {
+    type: "assistant",
+    message: {
+      content: ["ToolSearch", "Read", "mcp__tableau__query"].map((name) => ({
+        type: "tool_use",
+        name,
+      })),
+    },
+  });
+  let calls = 0;
+  const reserve = () => ++calls <= 4;
+  expect(reserveNativeTools("claude", claude, reserve)).toBe(true);
+  expect(calls).toBe(2);
+  for (const event of [
+    codex("item.started", "codex"),
+    codex("item.completed", "codex"),
+    codex("item.started", "answer"),
+  ])
+    expect(reserveNativeTools("codex", event, reserve)).toBe(true);
+  expect(calls).toBe(3);
+  expect(
+    reserveNativeTools("opencode", openCode("answer_submit_answer"), reserve),
+  ).toBe(true);
+  expect(
+    reserveNativeTools(
+      "opencode",
+      openCode("opencode_read_mcp_resource"),
+      reserve,
+    ),
+  ).toBe(true);
+  expect(
+    reserveNativeTools(
+      "opencode",
+      openCode("opencode_list_mcp_resources"),
+      reserve,
+    ),
+  ).toBe(false);
 });

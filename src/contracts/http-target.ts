@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { jsonSchema, type Json } from "./json.js";
+import { isCredentialField } from "./public-settings.js";
 
 const unsafeKeys = new Set(["__proto__", "prototype", "constructor"]);
 export function pointerSegments(pointer: string): string[] {
@@ -32,7 +33,10 @@ function boundedJson(value: Json, depth = 0): boolean {
   if (depth > 32) return false;
   if (value === null || typeof value !== "object") return true;
   return Object.entries(value).every(
-    ([key, item]) => !unsafeKeys.has(key) && boundedJson(item, depth + 1),
+    ([key, item]) =>
+      !unsafeKeys.has(key) &&
+      !(isCredentialField(key, false) && item !== null && item !== "") &&
+      boundedJson(item, depth + 1),
   );
 }
 const pointerSchema = z
@@ -52,6 +56,8 @@ const headerName = z
   .max(200);
 const forbiddenHeaders = new Set([
   "host",
+  "expect",
+  "__proto__",
   "content-length",
   "connection",
   "transfer-encoding",
@@ -65,9 +71,50 @@ const forbiddenHeaders = new Set([
   "trailer",
   "te",
 ]);
-const sensitiveName =
-  /(?:authorization|password|secret|token|api[-_]?key|credential|signature)/iu;
-export const httpTargetSchema = z
+function isSensitiveHttpName(name: string): boolean {
+  return (
+    isCredentialField(name, false) ||
+    /(?:authorization|password|secret|token|api[-_]?key|credential|signature)/iu.test(
+      name,
+    )
+  );
+}
+/** The stored value must match the bytes sent and checked for echoes. */
+export function isHttpHeaderValue(value: string): boolean {
+  return value === value.trim() && /^[\t -~]*$/u.test(value);
+}
+
+export const httpRequestLimit = 1_048_576;
+const bodyError =
+  "Keep credentials out of the request template and use supported keys, depth and size.";
+function validHttpBody(value: Json): boolean {
+  return (
+    boundedJson(value) &&
+    new TextEncoder().encode(JSON.stringify(value)).length <= httpRequestLimit
+  );
+}
+export const httpBodySchema = jsonSchema.refine(validHttpBody, bodyError);
+
+export const httpBindingsSchema = z
+  .array(
+    z
+      .object({
+        pointer: pointerSchema,
+        source: z.enum([
+          "question",
+          "context",
+          "answerFormat",
+          "runId",
+          "questionId",
+          "repetition",
+          "attemptId",
+        ]),
+      })
+      .strict(),
+  )
+  .max(100);
+
+export const storedHttpTargetSchema = z
   .object({
     endpoint: z.string().url().max(8000),
     authentication: z
@@ -102,34 +149,18 @@ export const httpTargetSchema = z
       context: null,
       answerFormat: null,
     }),
-    bindings: z
-      .array(
-        z
-          .object({
-            pointer: pointerSchema,
-            source: z.enum([
-              "question",
-              "context",
-              "answerFormat",
-              "runId",
-              "questionId",
-              "repetition",
-              "attemptId",
-            ]),
-          })
-          .strict(),
-      )
-      .max(100)
-      .default([
-        { pointer: "/question", source: "question" },
-        { pointer: "/context", source: "context" },
-        { pointer: "/answerFormat", source: "answerFormat" },
-      ]),
+    bindings: httpBindingsSchema.default([
+      { pointer: "/question", source: "question" },
+      { pointer: "/context", source: "context" },
+      { pointer: "/answerFormat", source: "answerFormat" },
+    ]),
     answerPointer: pointerSchema.default("/answer"),
     deploymentLabel: z.string().max(500).optional(),
   })
-  .strict()
-  .superRefine((value, context) => {
+  .strict();
+
+export const httpTargetSchema = storedHttpTargetSchema.superRefine(
+  (value, context) => {
     const issue = (message: string) =>
       context.addIssue({ code: z.ZodIssueCode.custom, message });
     let url: URL;
@@ -151,34 +182,35 @@ export const httpTargetSchema = z
       url.username ||
       url.password ||
       url.hash ||
-      [...url.searchParams.keys()].some((name) => sensitiveName.test(name))
+      [...url.searchParams.keys()].some(
+        (name) =>
+          isSensitiveHttpName(name) || /^(?:key|sig|auth)$/iu.test(name.trim()),
+      )
     )
       issue("Endpoint URLs cannot contain credentials or fragments.");
-    const names = Object.keys(value.headers).map((name) => name.toLowerCase());
+    const names = Object.keys(value.headers);
+    const normalized = new Set(names.map((name) => name.toLowerCase()));
     if (
       names.length > 50 ||
-      new Set(names).size !== names.length ||
+      normalized.size !== names.length ||
       names.some(
-        (name) => forbiddenHeaders.has(name) || sensitiveName.test(name),
+        (name) =>
+          forbiddenHeaders.has(name.toLowerCase()) || isSensitiveHttpName(name),
       )
     )
       issue(
         "Use unique non-secret headers; configure authentication separately.",
       );
+    if (!Object.values(value.headers).every(isHttpHeaderValue))
+      issue("Use printable HTTP header values without surrounding whitespace.");
     if (value.authentication.kind === "api-key") {
       const name = value.authentication.header.toLowerCase();
-      if (forbiddenHeaders.has(name) || names.includes(name))
+      if (forbiddenHeaders.has(name) || normalized.has(name))
         issue(
           "The API key header conflicts with a reserved or configured header.",
         );
     }
-    if (
-      !boundedJson(value.body) ||
-      new TextEncoder().encode(JSON.stringify(value.body)).length > 1_048_576
-    )
-      issue(
-        "The request template exceeds supported size or depth, or contains unsafe keys.",
-      );
+    if (!validHttpBody(value.body)) issue(bodyError);
     let paths: string[][];
     try {
       paths = value.bindings.map((binding) => pointerSegments(binding.pointer));
@@ -202,5 +234,6 @@ export const httpTargetSchema = z
       )
         issue("Input bindings cannot overlap.");
     });
-  });
+  },
+);
 export type HttpTargetConfig = z.infer<typeof httpTargetSchema>;

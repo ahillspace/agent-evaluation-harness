@@ -1,21 +1,31 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { z } from "zod";
-import type { Json, TargetOutput } from "../contracts.js";
+import {
+  jevReportedUsage,
+  jevTokenTotals,
+  maxJevHttpAttempts,
+} from "../contracts/jev-usage.js";
+import type {
+  ClassificationJudgePort,
+  Json,
+  TargetOutput,
+  UsageReport,
+} from "../contracts.js";
 import { redact } from "./harness.js";
 import { withInvocationDeadline } from "./deadline.js";
 
 export const TYPESAFE_ENDPOINT = "https://api.typesafe.ai/v1";
-export interface HttpAttempt {
+export type HttpAttempt = {
   status: number;
   response: Json;
   requestId?: string;
   contextWindow?: "standard" | "long";
-}
+};
 export class JevFailure extends Error {
   request?: Json;
   response?: Json;
   requestId?: string;
   usage?: TargetOutput["usage"];
+  usageReports?: UsageReport[];
   httpStatus?: number;
   attempts?: HttpAttempt[];
   contextWindow?: "standard" | "long";
@@ -27,34 +37,18 @@ export class JevFailure extends Error {
     this.name = "JevFailure";
   }
 }
-const usageSchema = z.object({
-  input_tokens: z.number().int().nonnegative(),
-  output_tokens: z.number().int().nonnegative(),
-});
-export function reportedUsage(response: Json): TargetOutput["usage"] {
-  if (!response || typeof response !== "object" || Array.isArray(response))
-    return undefined;
-  const parsed = usageSchema.safeParse(response.usage);
-  return parsed.success
-    ? {
-        inputTokens: parsed.data.input_tokens,
-        outputTokens: parsed.data.output_tokens,
-      }
-    : undefined;
-}
-function totalUsage(attempts: HttpAttempt[]): TargetOutput["usage"] {
-  const usages = attempts
-    .map((attempt) => reportedUsage(attempt.response))
-    .filter((usage) => usage !== undefined);
-  return usages.length
-    ? {
-        inputTokens: usages.reduce((sum, usage) => sum + usage.inputTokens!, 0),
-        outputTokens: usages.reduce(
-          (sum, usage) => sum + usage.outputTokens!,
-          0,
-        ),
-      }
-    : undefined;
+function redactDecoded(value: Json, secrets: string[]): Json {
+  if (typeof value === "string") return redact(value, secrets);
+  if (Array.isArray(value))
+    return value.map((item) => redactDecoded(item, secrets));
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        redact(key, secrets),
+        redactDecoded(item, secrets),
+      ]),
+    );
+  return value;
 }
 async function boundedBody(
   response: Response,
@@ -88,7 +82,16 @@ async function boundedBody(
   } finally {
     reader.releaseLock();
   }
-  return Buffer.concat(chunks).toString("utf8");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      Buffer.concat(chunks),
+    );
+  } catch {
+    throw new JevFailure(
+      "invalid_provider_response",
+      "TypeSafe returned invalid UTF-8.",
+    );
+  }
 }
 function retryDelay(header: string | null, attempt: number): number {
   if (header !== null) {
@@ -112,12 +115,14 @@ function tokenLimitResponse(status: number, response: Json): boolean {
       value &&
       typeof value === "object" &&
       !Array.isArray(value) &&
-      [value.code, value.error_type, value.type].some((code) =>
-        [
-          "max_tokens_exceeded",
-          "context_length_exceeded",
-          "token_limit_exceeded",
-        ].includes(String(code)),
+      [value.code, value.error_type, value.type].some(
+        (code) =>
+          typeof code === "string" &&
+          [
+            "max_tokens_exceeded",
+            "context_length_exceeded",
+            "token_limit_exceeded",
+          ].includes(code),
       ),
   );
 }
@@ -132,6 +137,10 @@ export async function jevHttp(input: {
   maxResponseBytes?: number;
   secrets?: string[];
   onRequest?: (request: Json) => void;
+  beforeRetry?: Parameters<
+    ClassificationJudgePort["evaluate"]
+  >[0]["beforeRetry"];
+  onRetry?: Parameters<ClassificationJudgePort["evaluate"]>[0]["onRetry"];
   retryWithLongContext?: boolean;
 }) {
   const secrets = [input.apiKey, ...(input.secrets ?? [])];
@@ -143,7 +152,8 @@ export async function jevHttp(input: {
   let lastResponse: Json | undefined;
   let requestId: string | undefined;
   let status: number | undefined;
-  let unresolvedUsage = false;
+  const reports: UsageReport[] = [];
+  let inFlight = false;
   let contextWindow: "standard" | "long" = "standard";
   let overloadRetries = 0;
   try {
@@ -151,10 +161,11 @@ export async function jevHttp(input: {
       input.timeoutMs,
       input.signal,
       async (signal) => {
-        if (request !== undefined) input.onRequest?.(request);
-        for (let attempt = 0; attempt < 4; attempt++) {
+        for (let attempt = 0; attempt < maxJevHttpAttempts; attempt++) {
           signal.throwIfAborted();
-          unresolvedUsage = true;
+          if (attempt === 0 && request !== undefined)
+            input.onRequest?.(request);
+          inFlight = true;
           lastResponse = undefined;
           requestId = undefined;
           status = undefined;
@@ -193,7 +204,7 @@ export async function jevHttp(input: {
           );
           let validJson = true;
           try {
-            lastResponse = JSON.parse(text) as Json;
+            lastResponse = redactDecoded(JSON.parse(text) as Json, secrets);
           } catch {
             lastResponse = text;
             validJson = false;
@@ -205,31 +216,34 @@ export async function jevHttp(input: {
             contextWindow,
           });
           const tokenLimit = tokenLimitResponse(status, lastResponse!);
-          // Explicit rate/overload rejections have not admitted model work.
-          // Every accepted or ambiguous request needs reported usage before totals are known.
-          unresolvedUsage =
-            reportedUsage(lastResponse!) === undefined &&
-            status !== 429 &&
-            status !== 529 &&
-            !tokenLimit;
-          if (
+          const usage = jevReportedUsage(lastResponse!);
+          const overload = status === 429 || status === 529;
+          if (usage || (!overload && !tokenLimit)) reports.push({ usage });
+          inFlight = false;
+          const expand =
             tokenLimit &&
             input.retryWithLongContext &&
             contextWindow === "standard" &&
-            request !== undefined
-          ) {
-            contextWindow = "long";
-            continue;
-          }
-          if ((status === 429 || status === 529) && overloadRetries < 2) {
-            await delay(
-              retryDelay(
-                response.headers.get("retry-after"),
-                overloadRetries++,
-              ),
-              undefined,
-              { signal },
-            );
+            request !== undefined;
+          if (expand || (overload && overloadRetries < 2)) {
+            input.onRetry?.({
+              attempts: [...attempts],
+              contextWindow,
+              usageReports: [...reports],
+            });
+            if (!expand)
+              await delay(
+                retryDelay(
+                  response.headers.get("retry-after"),
+                  overloadRetries++,
+                ),
+                undefined,
+                { signal },
+              );
+            signal.throwIfAborted();
+            const nextWindow = expand ? "long" : contextWindow;
+            input.beforeRetry?.(nextWindow);
+            contextWindow = nextWindow;
             continue;
           }
           if (!response.ok) {
@@ -261,7 +275,7 @@ export async function jevHttp(input: {
             requestId,
             attempts,
             contextWindow,
-            usage: unresolvedUsage ? undefined : totalUsage(attempts),
+            ...jevTokenTotals(reports),
           };
         }
         throw new JevFailure(
@@ -285,6 +299,7 @@ export async function jevHttp(input: {
               ? redact(error.message, secrets)
               : "TypeSafe evaluation failed.",
           );
+    if (inFlight) reports.push({});
     Object.assign(failure, {
       request,
       response: lastResponse,
@@ -292,7 +307,7 @@ export async function jevHttp(input: {
       httpStatus: status,
       attempts,
       contextWindow,
-      usage: unresolvedUsage ? undefined : totalUsage(attempts),
+      ...(inFlight || attempts.length ? jevTokenTotals(reports) : {}),
     });
     throw failure;
   }

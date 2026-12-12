@@ -22,6 +22,10 @@ Use that catalog for authoritative fields, defaults, and supported settings.
 Discovery does not launch an evaluation.
 
 Choose one input source: `--file path.json`, `--json JSON`, or `--stdin`.
+Use UTF-8 for files and standard input.
+The engine accepts JSON requests up to 8,000,000 bytes.
+The CLI and HTTP API reject numbers that overflow or lose precision when parsed and saved.
+When the schema allows strings, quote exact decimals and large IDs such as `"1.0000000000000001"` and `"9007199254740993"`.
 The examples below use files to avoid shell-dependent JSON quoting.
 Commands return JSON; failures return an `error` object and exit with code 1.
 
@@ -32,8 +36,18 @@ node dist/cli.js workspace.get --url http://127.0.0.1:4390
 ```
 
 Alternatively, set `AEH_URL` in the CLI's environment.
-The CLI accepts loopback HTTP endpoints only.
+The CLI accepts loopback HTTP endpoints only and refuses redirects.
 The HTTP equivalent is `POST /api/commands/<operation>` with the same JSON body; discovery uses `GET /api/discovery`.
+
+`connections.test` accepts a `connectionId` to test the current saved connection.
+To test only the configuration you reviewed, also send `expected` with the connection's public `provider` and `settings` from `workspace.get`.
+Include its `revision` in `expected` to detect a credential rotation as well.
+The engine checks those values before contacting the provider.
+
+When editing or deleting a connection, pass its `revision` as `expectedRevision` to `connections.save` or `connections.delete`.
+If another client has changed the connection, read `workspace.get` and review the new version before retrying.
+A successful response with `cleanupWarning` means the change took effect and the engine still needs to retire an old credential.
+`workspace.get` reports `connectionCleanupWarning` while cleanup remains outstanding.
 
 ## Create a bank and launch a run
 
@@ -60,7 +74,16 @@ node dist/cli.js banks.create --file bank.json
 node dist/cli.js runtime.discover
 ```
 
-Copy the returned `bank.latestRevisionId` and a model ID from discovery into `launch.json`:
+Set `bankRevisionId` in `launch.json` to the top-level `id` returned by `banks.create`.
+To publish edits with `banks.revise`, supply `bankId`, `name` and the full `questions` array.
+Include the revision you edited as `baseRevisionId` so the engine rejects stale edits with `conflict`.
+If that happens, use `banks.get` to reconcile your changes with the newest revision.
+Omitting `baseRevisionId` skips this check.
+Changing a question's text, context or authored guidance while its ID has an active exclusion requires review.
+To keep the listed exclusions, supply `baseRevisionId` and set `retainExclusionsForEvaluatorId` to the reviewed bank's `activeEvaluatorRevisionId`.
+Otherwise, update the evaluator before revising the questions.
+
+Choose a model ID from discovery.
 
 ```json
 {
@@ -84,6 +107,9 @@ Copy the returned `bank.latestRevisionId` and a model ID from discovery into `la
 This example uses local Codex authentication and no external tools.
 Launching invokes your provider and consumes its quota or paid usage.
 For analytics questions, configure the required connections and tool allowlist through the discovered schemas or web setup.
+Agent `settings` appear in discovery as a JSON object; the engine validates their per-harness rules when a run launches.
+See [Claude Code environment settings](configuration-guide.md#claude-code-environment-settings) for the `environment` setting.
+Enabling `ENABLE_TOOL_SEARCH` there adds only the `ToolSearch` built-in to a Claude Code agent; `false` or unset adds no built-in tool.
 
 ```sh
 node dist/cli.js runs.launch --file launch.json
@@ -104,7 +130,10 @@ node dist/cli.js runs.events --file run-reference.json
 
 Use event cursors for incremental reads rather than repeatedly requesting the entire history.
 `runs.observe` returns live observation without the full frozen manifest.
-`runs.attempt` retrieves full evidence for a selected attempt; its input requires `runId` and `attemptId`.
+Set `includeEvents` to `false` in `runs.get` or `runs.observe` to skip event previews and preserve the input cursor.
+`runs.attempt` takes `runId` and `attemptId` and returns the selected evidence with up to 5,000 activity events.
+If the response includes `nextEventCursor`, pass it as `cursor` to `runs.attempt-events` with the same IDs.
+Continue with each returned `cursor` until the event page is empty.
 
 Reusing a launch idempotency key with identical input returns the original run.
 Reusing it with different input is an error.
@@ -123,6 +152,9 @@ node dist/cli.js runs.control --file control.json
 ```
 
 Supported actions are `pause`, `halt`, `resume`, and `cancel`.
+Check the available actions in `runs.get` or `runs.observe` before resuming.
+If `resumeRequiresAcknowledgment` is true, an external request may already have run.
+Review the interrupted attempts and include `"acknowledgeDuplicateWork": true` in `runs.control` only if repeating the work is acceptable.
 See [control and recovery behavior](configuration-guide.md#control-and-recover-work).
 
 To rerun failed questions after active work settles, save `retry.json`:
@@ -140,6 +172,9 @@ node dist/cli.js runs.retry-failed --file retry.json
 
 This creates a linked run rather than changing original answers.
 An optional `resultIds` array restricts the selection.
+To confirm all currently failed slots, pass `retryEligibility.selectionDigest` from `runs.get` as `selectionDigest` and omit `resultIds`.
+The engine rejects a changed selection.
+Use the same idempotency key and input to recover an unconfirmed retry.
 The retry retains the original tool mode as well as its other frozen settings.
 To try different agent settings, such as Codex `"codeMode": false`, reuse the configuration and create a new launch with the desired `questionIds` instead.
 If the engine requires acknowledgment of possible repeated actions, inspect the prior attempts before setting `acknowledgeDuplicateWork` to `true`.
@@ -166,6 +201,12 @@ The operation creates a named assessment pass without another target invocation.
 Deterministic assessment uses no model calls.
 For model assessment, use `source: "llm"` with `judge`, or `source: "jev"` with `jevJudge`, following discovery schemas.
 Model assessment can consume provider usage.
+The CLI waits for the engine to complete the assessment.
+For `runs.assess` and `runs.retry-assessment`, include a unique `idempotencyKey` on the first request to make retries safe.
+If the connection drops, repeat the same operation with the same key and input to retrieve the existing pass, which may still be running.
+The engine rejects a changed request under the same key for that operation.
+Use a fresh key for a deliberate new pass.
+Without a key, inspect the assessment passes with `runs.get` before repeating a request that may incur another charge.
 
 Save a pass reference with `runId` and the returned assessment `id` as `passId`:
 
@@ -209,23 +250,79 @@ node dist/cli.js runs.review-assessment --file review.json
 ```
 
 The result is a new human assessment pass; unchanged judgments and the original score remain available.
+When `runs.assessment` returns a `reviewVersion` for a paused original, pass it as `expectedParentVersion` to check that the reviewed evidence is still current.
+On `invalid_state`, read the assessment again and confirm your edits against the updated answers.
 For a failed execution with no valid answer, use `"verdict": false` and explain why it counts as incorrect in `note`.
 Multiple overrides can mark a reviewed group of unanswered questions incorrect in one derived pass.
 This records a human decision about the failure to answer, without inventing an answer or a Jev verdict.
 An unanswered execution cannot be marked correct, and pending executions cannot receive a correctness override.
 The failed attempt remains eligible for `runs.retry-failed`; that operation creates a linked execution run with the original frozen configuration.
-Use `banks.report-finding` and `banks.resolve-finding` for reference issues that require a bank correction or exclusion policy.
 
-## Automate research and reuse
+For an individual `runs.review` record, an optional `scoreSetId` links the review to a score that includes the exact completed attempt.
+If the answer arrived after that score was saved, choose a score that includes the answer or omit `scoreSetId` to record the review independently.
+
+## Report and resolve a question finding
+
+Use `banks.report-finding` with `bankId`, `bankRevisionId`, `questionId`, `kind`, and `title`.
+To link evidence, include `runId` and `resultId`.
+You can omit `resultId` when the run has exactly one result for that question.
+Include `attemptId` to reopen a particular attempt for that result, even if a later retry supplied the graded answer.
+Without `passId`, use the run's frozen bank revision.
+The finding links to the original deterministic assessment and captures a snapshot if the run is still live.
+To link a different assessment, supply its `passId` and the bank revision it used.
+
+Use `banks.findings` with `bankId` to inspect decisions and open issues.
+Send `banks.resolve-finding` the `findingId`, a `status` of `accepted` or `dismissed`, and an optional `reviewer` and `note`.
+Accepting without a change records the decision alone.
+To publish a correction, include the new `expected` value in the current answer format.
+If the new value would introduce a different public answer format, edit the question separately.
+To exclude the question instead, include `"exclude": true` and keep the reason in `note` within 5,000 characters.
+A blank reason uses the finding title.
+The resolution records the published `bankRevisionId` or `evaluatorRevisionId`.
+
+Publication checks the question against the finding's source revision by default.
+If the reference changed, inspect the latest revision with `banks.get` and pass its ID as `reviewedBankRevisionId` after review.
+Changes to the question text, context, or evaluation guidance require a separate finding for the new task.
+If another decision or publication conflicts, refresh the finding and bank before retrying.
+
+## Automate research
 
 `research.launch` takes a baseline launch configuration, researcher configuration, objective, permitted changes, and budgets.
+Set `idempotencyKey` at the top level to replay the entire session, including its baseline.
+If you copy a keyed Run request into `baseline`, move the key to the top level.
+A baseline key alone is rejected.
+For existing requests with both keys, keep both unchanged when replaying.
 Its discovery schema describes `selectionMetric`, `allowResearcherStop`, `stopGuidance`, and the available limits.
 The baseline and candidates invoke target providers; researcher turns also consume provider usage.
 
 Use `research.get` to inspect session state, `research.turn` for a specific saved turn, and `research.control` for session controls.
+Pass the zero-based index in the saved `turns` array to `research.turn`.
+The decision's `invocation` number matches the evidence audit and counts interrupted calls, so numbers can skip.
+Older decisions may have no invocation number.
+Use `research.evidence` with `sessionId`, `runId` and an optional `resultId` to inspect saved results.
+Each attempt returns up to 200 events per page.
+If it includes `nextEventCursor`, pass that value as `eventCursor` with the same result to read the next page.
+Set `includeGold` to true only when expected answers are needed.
+The audit identifies the operator or researcher turn, the run and the result scope.
 See [bounded research behavior](configuration-guide.md#run-bounded-research) before automating it.
 
-Use `runs.compare` with a `runIds` array to compare two or more saved runs.
+## Compare saved runs
+
+Use `runs.compare` with a `runIds` array to compare two or more runs using their current saved scores.
+To check that the scores match what you saw in `runs.list`, include an optional `expectedPassIds` object mapping each run ID to its `selectedAssessmentPassId`.
+Use `null` to expect the original deterministic score.
+If a selection has changed, the command returns an `invalid_state` error.
+Read `runs.list` again and verify the selected scores before retrying.
+Omit `expectedPassIds` when comparing an explicit `evaluatorRevisionId`.
+An explicit revision uses the most recently created score among published scores for that evaluator in each run.
+Publishing an older preview later does not change its place in that order.
+If a run has no such score, its score ID and accuracy are null and the comparison includes a warning.
+Both modes leave intentionally excluded questions out of deterministic grading.
+Comparisons require at least one eligible question slot and a deterministic verdict for every eligible slot when using deterministic scores.
+Comparisons warn if a selected score omitted an eligible answer recorded later, or if the selected judges used different abstention or grading policies.
+
+## Reuse and export
+
 Use `blueprints.save` with `name` and `runId` to save reusable launch settings.
 
 Export the frozen target configuration as JSON:

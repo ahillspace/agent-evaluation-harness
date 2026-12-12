@@ -14,6 +14,8 @@ export interface ProcessSpec {
   maxOutputBytes?: number;
   processLimit?: number;
   signal?: AbortSignal;
+  admissionSignal?: AbortSignal;
+  beforeAdmission?(): void;
   onLine?: (line: string, write: (line: string) => void) => void;
 }
 export interface ProcessResult {
@@ -23,6 +25,7 @@ export interface ProcessResult {
   interrupted: boolean;
   timedOut: boolean;
   outputLimited: boolean;
+  invalidOutput?: boolean;
   durationMs: number;
 }
 
@@ -31,10 +34,7 @@ export class ProcessSupervisor {
   private reserved = 0;
   private readonly waiters = new Set<() => void>();
   private readonly inflight = new Set<Promise<void>>();
-  private readonly active = new Map<
-    string,
-    { stop: () => void; done: Promise<void> }
-  >();
+  private readonly active = new Map<string, () => void>();
   private ready = false;
   private closed = false;
   private poisoned = false;
@@ -56,24 +56,41 @@ export class ProcessSupervisor {
   get activeReservations(): number {
     return this.reserved;
   }
+  get cleanupBlocked(): boolean {
+    return this.poisoned;
+  }
+  private requireAdmission() {
+    if (this.poisoned)
+      throw Object.assign(
+        new Error(
+          "Process cleanup is unresolved. Restart before admitting local work.",
+        ),
+        { code: "cleanup_failed", beforeAdmission: true },
+      );
+    if (this.closed) throw new Error("Process admission is closed.");
+  }
 
   async recover(): Promise<{ recovered: number }> {
-    if (this.active.size)
-      throw new Error("Cannot recover active process scopes.");
+    if (this.reserved) throw new Error("Cannot recover active process scopes.");
     const report = await this.driver.recover();
     this.ready = true;
     return report;
   }
 
   private async acquire(cost: number, signal?: AbortSignal): Promise<void> {
-    if (cost > this.maxConcurrentInvocations)
+    if (!this.ready)
+      throw new Error("Recover process scopes before starting runtime work.");
+    if (
+      !Number.isInteger(cost) ||
+      cost < 1 ||
+      cost > this.maxConcurrentInvocations
+    )
       throw new Error(
         "The requested process scope exceeds the invocation capacity.",
       );
     while (this.reserved + cost > this.maxConcurrentInvocations) {
       signal?.throwIfAborted();
-      if (this.closed || this.poisoned)
-        throw new Error("Process admission is closed.");
+      this.requireAdmission();
       await new Promise<void>((resolve, reject) => {
         const wake = () => {
           this.waiters.delete(wake);
@@ -90,84 +107,141 @@ export class ProcessSupervisor {
       });
     }
     signal?.throwIfAborted();
-    if (this.closed || this.poisoned)
-      throw new Error("Process admission is closed.");
+    this.requireAdmission();
     this.reserved += cost;
   }
 
-  async run(spec: ProcessSpec): Promise<ProcessResult> {
-    if (this.closed) throw new Error("Process admission is closed.");
+  private release(count: number) {
+    this.reserved -= count;
+    for (const wake of [...this.waiters]) wake();
+  }
+
+  /** Claim a complete set before any long-lived bridge starts waiting for its peers. */
+  async reserve(count: number, signal?: AbortSignal) {
+    await this.acquire(count, signal);
+    let remaining = count;
+    return {
+      run: (spec: ProcessSpec) =>
+        this.start(spec, () => {
+          if (!remaining)
+            throw new Error("No process slots left in this reservation.");
+          remaining--;
+        }),
+      // A started scope returns its own slot only after verified cleanup.
+      release: () => {
+        this.release(remaining);
+        remaining = 0;
+      },
+    };
+  }
+
+  run(spec: ProcessSpec): Promise<ProcessResult> {
+    return this.start(spec);
+  }
+
+  private async start(
+    spec: ProcessSpec,
+    claim?: () => void,
+  ): Promise<ProcessResult> {
+    this.requireAdmission();
+    const limit = spec.processLimit ?? 12;
+    if (!Number.isInteger(limit) || limit < 1)
+      throw new Error("Invalid process scope limit.");
+    const started = performance.now();
+    const timeoutMs = spec.timeoutMs ?? 120_000;
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = spec.signal
+      ? AbortSignal.any([spec.signal, timeout])
+      : timeout;
+    const stopped = (timedOut: boolean): ProcessResult => ({
+      exitCode: null,
+      stdout: "",
+      stderr: "",
+      outputLimited: false,
+      timedOut,
+      interrupted: !timedOut,
+      durationMs: Math.round(performance.now() - started),
+    });
     let finish!: () => void;
     const done = new Promise<void>((resolve) => {
       finish = resolve;
     });
     this.inflight.add(done);
     try {
-      return await this.runOwned(spec, done);
+      if (claim) claim();
+      else {
+        try {
+          await this.acquire(
+            1,
+            spec.admissionSignal
+              ? AbortSignal.any([signal, spec.admissionSignal])
+              : signal,
+          );
+        } catch (error) {
+          if (timeout.aborted && error === timeout.reason) return stopped(true);
+          throw error;
+        }
+      }
+      const id = randomUUID();
+      try {
+        await this.driver.prepare(id);
+      } catch (error) {
+        // No child can exist until a complete initial lease has been published.
+        this.release(1);
+        throw error;
+      }
+      try {
+        this.requireAdmission();
+        if (signal.aborted)
+          return stopped(timeout.aborted && signal.reason === timeout.reason);
+        if (performance.now() - started >= timeoutMs) return stopped(true);
+        spec.admissionSignal?.throwIfAborted();
+        spec.beforeAdmission?.();
+        return await this.spawnScope(
+          { ...spec, signal },
+          limit,
+          id,
+          started,
+          timeout,
+        );
+      } finally {
+        await this.cleanup(id);
+      }
     } finally {
       this.inflight.delete(done);
       finish();
     }
   }
 
-  private async runOwned(
-    spec: ProcessSpec,
-    done: Promise<void>,
-  ): Promise<ProcessResult> {
-    if (!this.ready)
-      throw new Error("Recover process scopes before starting runtime work.");
-    const limit = spec.processLimit ?? 12;
-    if (!Number.isInteger(limit) || limit < 1)
-      throw new Error("Invalid process scope limit.");
-    const cost = 1;
-    await this.acquire(cost, spec.signal);
-    const id = randomUUID();
-    let cleaned = false;
+  private async cleanup(id: string) {
+    this.active.delete(id);
     try {
-      await this.driver.prepare(id);
-      let result: ProcessResult | undefined;
-      let executionError: unknown;
-      try {
-        if (this.closed || this.poisoned)
-          throw new Error("Process admission is closed.");
-        result = await this.spawnScope(spec, limit, id, done);
-      } catch (error) {
-        executionError = error;
-      }
-      try {
-        await this.driver.cleanup(id);
-        cleaned = true;
-      } catch {
-        const error = new Error(
-          "Process cleanup failed. Runtime admissions are stopped.",
-        ) as Error & { code: string };
-        error.code = "cleanup_failed";
-        throw error;
-      }
-      if (executionError) throw executionError;
-      return result!;
-    } finally {
-      this.active.delete(id);
-      if (cleaned) this.reserved -= cost;
-      else this.poisoned = true;
-      for (const wake of [...this.waiters]) wake();
+      await this.driver.cleanup(id);
+    } catch {
+      this.poisoned = true;
+      this.release(0);
+      throw Object.assign(
+        new Error("Process cleanup failed. Runtime admissions are stopped."),
+        { code: "cleanup_failed" },
+      );
     }
+    this.release(1);
   }
 
   private async spawnScope(
     spec: ProcessSpec,
     limit: number,
     id: string,
-    done: Promise<void>,
+    started: number,
+    timeout: AbortSignal,
   ): Promise<ProcessResult> {
-    const started = Date.now();
     const env = { ...inheritedEnvironment(), ...spec.env };
     const command = resolveCommand(spec.executable, spec.args, env);
     let interrupted = false,
       timedOut = false,
+      invalidOutput = false,
       outputLimited = false;
     let captured = 0,
-      pending = "",
       stdout = "",
       stderr = "";
     let callbackError: unknown;
@@ -183,10 +257,11 @@ export class ProcessSupervisor {
     const child = scope.child;
     const stop = () => scope.stop();
     const abort = () => {
-      interrupted = true;
+      timedOut = timeout.aborted && spec.signal?.reason === timeout.reason;
+      interrupted = !timedOut;
       stop();
     };
-    this.active.set(id, { stop: abort, done });
+    this.active.set(id, abort);
     const write = (line: string) => {
       if (!child.stdin.destroyed) child.stdin.write(line);
     };
@@ -202,19 +277,45 @@ export class ProcessSupervisor {
         stop();
       }
     };
-    const stdoutDecoder = new StringDecoder("utf8");
+    // Decode complete protocol lines so a corrupt packet cannot rewrite a
+    // verdict or discard valid usage packets from the same read.
+    const stdoutDecoder = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    });
+    const pending: Buffer[] = [];
+    const decodeLine = (bytes: Buffer, terminated: boolean) => {
+      let text: string;
+      try {
+        text = stdoutDecoder.decode(bytes);
+      } catch {
+        if (!terminated && (outputLimited || timedOut || interrupted)) return;
+        invalidOutput = true;
+        stop();
+        return;
+      }
+      stdout += text;
+      if (terminated) stdout += "\n";
+      if (!invalidOutput || !spec.keepStdinOpen)
+        emit(terminated ? text.replace(/\r$/, "") : text);
+    };
     const stderrDecoder = new StringDecoder("utf8");
     child.stdout.on("data", (chunk: Buffer) => {
       const available = Math.max(0, maximum - captured);
-      const text = stdoutDecoder.write(chunk.subarray(0, available));
-      captured += Math.min(available, chunk.length);
-      stdout += text;
-      pending += text;
+      const bytes = chunk.subarray(0, available);
+      captured += bytes.length;
+      let start = 0;
       let newline: number;
-      while ((newline = pending.indexOf("\n")) >= 0) {
-        emit(pending.slice(0, newline).replace(/\r$/, ""));
-        pending = pending.slice(newline + 1);
+      while ((newline = bytes.indexOf(10, start)) >= 0) {
+        const part = bytes.subarray(start, newline);
+        decodeLine(
+          pending.length ? Buffer.concat([...pending, part]) : part,
+          true,
+        );
+        pending.length = 0;
+        start = newline + 1;
       }
+      if (start < bytes.length) pending.push(bytes.subarray(start));
       if (chunk.length > available) {
         outputLimited = true;
         stop();
@@ -232,10 +333,6 @@ export class ProcessSupervisor {
     spec.signal?.addEventListener("abort", abort, { once: true });
     // Shutdown can start while the platform driver is still launching the scope.
     if (spec.signal?.aborted || this.closed || this.poisoned) abort();
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      stop();
-    }, spec.timeoutMs ?? 120_000);
     try {
       const completion = new Promise<number | null>((resolve, reject) => {
         child.once("error", reject);
@@ -245,14 +342,13 @@ export class ProcessSupervisor {
         if (spec.input) write(spec.input);
       } else child.stdin.end(spec.input);
       const exitCode = await completion;
-      const finalText = stdoutDecoder.end();
-      stdout += finalText;
-      pending += finalText;
+      if (pending.length) decodeLine(Buffer.concat(pending), false);
       stderr += stderrDecoder.end();
-      if (pending) emit(pending);
       if (callbackError) throw callbackError;
       if (exitCode === 125 && stderr.includes("Containment:"))
-        throw new Error(stderr.trim());
+        throw new Error(
+          "Process containment failed. Check the native process helper.",
+        );
       return {
         exitCode,
         stdout,
@@ -260,10 +356,10 @@ export class ProcessSupervisor {
         interrupted,
         timedOut,
         outputLimited,
-        durationMs: Date.now() - started,
+        invalidOutput,
+        durationMs: Math.round(performance.now() - started),
       };
     } finally {
-      clearTimeout(timeout);
       spec.signal?.removeEventListener("abort", abort);
     }
   }
@@ -272,7 +368,7 @@ export class ProcessSupervisor {
     this.closed = true;
     for (const wake of [...this.waiters]) wake();
     const active = [...this.active.values()];
-    for (const scope of active) scope.stop();
+    for (const stop of active) stop();
     await Promise.all([...this.inflight]);
   }
 }

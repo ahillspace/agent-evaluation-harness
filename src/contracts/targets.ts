@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type {
   AgentConfig,
   TargetCapabilities,
@@ -37,6 +38,13 @@ export const externalCapabilities: TargetCapabilities = {
   research: false,
   exportScope: "endpoint",
 };
+
+/** Keep only bounded facts when the full response cannot be sealed. */
+export const transportSummarySchema = z.object({
+  startedAt: z.string().max(40).datetime(),
+  finishedAt: z.string().max(40).datetime(),
+  httpStatus: z.number().int().min(100).max(599).optional(),
+});
 
 /** Persistence can reorder object keys without changing a frozen configuration. */
 export function sameTarget(

@@ -1,6 +1,49 @@
 import { readFile } from "node:fs/promises";
+import { request, type IncomingMessage } from "node:http";
 import { resolve } from "node:path";
+import { buffer, json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
+import { decodeUtf8, serializeCommand } from "./contracts/command-input.js";
+import { JsonNumberError, parseExactJson } from "./contracts/json-numbers.js";
+
+// A saved assessment can legitimately take longer than fetch's header timeout.
+// One HTTP request waits for the engine and never follows a redirect or retries.
+async function callEngine(url: URL, body?: string): Promise<unknown> {
+  function unconfirmed(cause: unknown): never {
+    throw new Error(
+      body === undefined
+        ? "Could not read engine discovery. Check the local endpoint."
+        : "Could not confirm the command result. Inspect saved work with workspace.get or runs.get before retrying.",
+      { cause },
+    );
+  }
+  const response = await new Promise<IncomingMessage>(
+    (resolveResponse, reject) => {
+      const options =
+        body === undefined
+          ? {}
+          : {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Content-Length": Buffer.byteLength(body),
+              },
+            };
+      request(url, options, resolveResponse).on("error", reject).end(body);
+    },
+  ).catch(unconfirmed);
+  const status = response.statusCode!;
+  if (status >= 300 && status < 400) {
+    response.destroy();
+    throw new Error("The local engine returned an unexpected redirect.");
+  }
+  const result = await json(response).catch(unconfirmed);
+  if (status < 200 || status >= 300)
+    throw Object.assign(new Error("Engine command failed."), {
+      response: result,
+    });
+  return result;
+}
 
 export async function runCli(args: string[]): Promise<unknown> {
   let operation: string | undefined;
@@ -21,16 +64,24 @@ export async function runCli(args: string[]): Promise<unknown> {
       inputSet = true;
       let raw: string;
       if (arg === "--stdin") {
-        const chunks: Buffer[] = [];
-        for await (const chunk of process.stdin)
-          chunks.push(Buffer.from(chunk as Buffer));
-        raw = Buffer.concat(chunks).toString("utf8");
+        raw = decodeUtf8(await buffer(process.stdin));
       } else {
         const value = args[++index];
         if (!value) throw new Error(`${arg} requires a value.`);
-        raw = arg === "--file" ? await readFile(value, "utf8") : value;
+        raw =
+          arg === "--file"
+            ? decodeUtf8(await readFile(value))
+            : value.replace(/^\uFEFF/, "");
       }
-      input = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown;
+      try {
+        input = parseExactJson(raw);
+      } catch (error) {
+        throw new Error(
+          error instanceof JsonNumberError
+            ? error.message
+            : "Input must be valid JSON.",
+        );
+      }
       continue;
     }
     if (arg === "--help" || arg === "-h")
@@ -55,30 +106,17 @@ export async function runCli(args: string[]): Promise<unknown> {
   const url = new URL(endpoint);
   if (
     !["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) ||
-    url.protocol !== "http:"
+    url.protocol !== "http:" ||
+    url.username ||
+    url.password
   )
     throw new Error("Use a local HTTP engine endpoint.");
-  const response = await fetch(
-    new URL(
-      operation === "discover"
-        ? "/api/discovery"
-        : `/api/commands/${encodeURIComponent(operation)}`,
-      url,
-    ),
-    operation === "discover"
-      ? undefined
-      : {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(input),
-        },
+  if (operation === "discover")
+    return callEngine(new URL("/api/discovery", url));
+  return callEngine(
+    new URL(`/api/commands/${encodeURIComponent(operation)}`, url),
+    serializeCommand(input),
   );
-  const result = (await response.json()) as unknown;
-  if (!response.ok)
-    throw Object.assign(new Error("Engine command failed."), {
-      response: result,
-    });
-  return result;
 }
 if (
   process.argv[1] &&

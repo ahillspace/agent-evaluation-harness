@@ -2,8 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { canonical } from "../../contracts/canonical.js";
 import {
   targetSchema,
+  type CredentialCleanup,
   type ExternalTargetConfig,
   type ExternalTargetInput,
   type ExternalTargetRecord,
@@ -24,14 +26,57 @@ const storageSchema = z
     records: z.array(storedTarget),
     pendingDeletes: z.array(z.string()),
     retainedReferences: z.array(z.string()),
+    pendingSample: z
+      .object({
+        attemptId: z.string().regex(/^sample_[0-9a-f-]{36}$/),
+        reference: z.string(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 type CatalogFile = z.infer<typeof storageSchema>;
 import type { TargetCredentialBinding } from "./contracts.js";
 export type { TargetCredentialBinding } from "./contracts.js";
+
+class CredentialUnavailable extends Error {}
+
+function assertPublicTarget(
+  target: ExternalTargetConfig,
+  credential: string | undefined,
+): void {
+  if (
+    credential &&
+    JSON.stringify(target).includes(JSON.stringify(credential).slice(1, -1))
+  )
+    throw new Error(
+      "Credentials cannot appear in public external agent configuration.",
+    );
+}
+
+function revision(record: z.infer<typeof storedTarget>) {
+  return createHash("sha256").update(canonical(record)).digest("hex");
+}
+
+function requireRevision(
+  expected: string | undefined,
+  record?: z.infer<typeof storedTarget>,
+) {
+  if (expected !== undefined && (!record || expected !== revision(record)))
+    throw Object.assign(
+      new Error(
+        "This external agent changed or was removed. Reopen the current entry to review it before saving or removing it.",
+      ),
+      { code: "invalid_state" },
+    );
+}
+
 export class ExternalTargetCatalog {
   private readonly filename: string;
   private mutation: Promise<unknown> = Promise.resolve();
+  private samplePublished?: (attemptId: string) => Promise<boolean>;
+  private runTargets: (reference: string) => Iterable<ExternalTargetConfig> =
+    () => [];
   constructor(
     directory: string,
     private readonly secrets: SecretStore,
@@ -74,15 +119,6 @@ export class ExternalTargetCatalog {
   }
   private identity(target: ExternalTargetConfig): string {
     const bound = this.binding(target).bind(undefined);
-    const canonical = (value: unknown): string => {
-      if (value && typeof value === "object" && !Array.isArray(value))
-        return `{${Object.entries(value)
-          .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-          .map(([key, item]) => `${JSON.stringify(key)}:${canonical(item)}`)
-          .join(",")}}`;
-      if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
-      return JSON.stringify(value);
-    };
     return createHash("sha256")
       .update(
         canonical({
@@ -93,7 +129,40 @@ export class ExternalTargetCatalog {
       )
       .digest("hex");
   }
+  setSnapshotReaders(
+    read: (reference: string) => Iterable<ExternalTargetConfig>,
+    samplePublished: (attemptId: string) => Promise<boolean>,
+  ): void {
+    this.runTargets = read;
+    this.samplePublished = samplePublished;
+  }
+  private usedByRun(reference: string): boolean {
+    for (const target of this.runTargets(reference))
+      if (this.binding(target).reference === reference) return true;
+    return false;
+  }
+  /** Keep replacement and deletion out of the gap between validation and commit. */
+  withCredential<T>(
+    target: ExternalTargetConfig,
+    publish: () => T,
+  ): Promise<T> {
+    return this.serialize(async () => {
+      await this.credential(target);
+      return publish();
+    });
+  }
+  private async recoverSample(file: CatalogFile) {
+    const pending = file.pendingSample;
+    if (!pending) return;
+    if (!this.samplePublished)
+      throw new Error("Sample snapshot recovery is unavailable.");
+    if (await this.samplePublished(pending.attemptId))
+      file.retainedReferences.push(pending.reference);
+    delete file.pendingSample;
+    await writePrivateJson(this.filename, file);
+  }
   private async cleanup(file: CatalogFile): Promise<void> {
+    await this.recoverSample(file);
     for (const reference of [...file.pendingDeletes]) {
       const referenced = file.records.some(
         (record) =>
@@ -103,6 +172,7 @@ export class ExternalTargetCatalog {
       if (
         !referenced &&
         !file.retainedReferences.includes(reference) &&
+        !this.usedByRun(reference) &&
         (await this.secrets.owns(reference))
       )
         await this.secrets.delete(reference);
@@ -112,30 +182,69 @@ export class ExternalTargetCatalog {
       await writePrivateJson(this.filename, file);
     }
   }
+  private async commit(file: CatalogFile): Promise<CredentialCleanup> {
+    await writePrivateJson(this.filename, file);
+    try {
+      await this.cleanup(file);
+      return {};
+    } catch {
+      return {
+        cleanupWarning:
+          "The catalog change was saved. Credential cleanup is pending and will be retried on restart.",
+      };
+    }
+  }
   recover(): Promise<void> {
     return this.serialize(async () => this.cleanup(await this.read()));
   }
   /** Published snapshots own their credential versions for the workspace lifetime. */
-  retain(target: ExternalTargetConfig): Promise<void> {
+  retain(
+    target: ExternalTargetConfig,
+    sample?: { attemptId: string; publish: () => Promise<void> },
+  ): Promise<void> {
     return this.serialize(async () => {
       const validated = this.validate(target);
       const binding = this.binding(validated);
-      if (!binding.required) return;
+      if (!binding.required) return sample?.publish();
       await this.credential(validated);
       const file = await this.read();
-      if (!file.retainedReferences.includes(binding.reference!)) {
-        file.retainedReferences.push(binding.reference!);
+      await this.recoverSample(file);
+      const reference = binding.reference!;
+      if (file.retainedReferences.includes(reference)) return sample?.publish();
+      // Only one publication can hold the catalog queue. A restart checks
+      // the atomic rename before deciding whether this version has an owner.
+      if (sample) {
+        file.pendingSample = { reference, attemptId: sample.attemptId };
         await writePrivateJson(this.filename, file);
+        await sample.publish();
+        delete file.pendingSample;
       }
+      file.retainedReferences.push(reference);
+      await writePrivateJson(this.filename, file);
     });
   }
   private async public(
     record: CatalogFile["records"][number],
   ): Promise<ExternalTargetRecord> {
     const target = record.target as ExternalTargetConfig;
+    const version = revision(record);
+    try {
+      this.validate(target);
+    } catch (error) {
+      if (!(error instanceof z.ZodError)) throw error;
+      // Keep an unsafe legacy entry removable without redisplaying inline credentials.
+      return {
+        id: record.id,
+        revision: version,
+        name: record.name,
+        target: { ...target, configuration: {} },
+        hasCredentials: false,
+      };
+    }
     const binding = this.binding(target);
     return {
       id: record.id,
+      revision: version,
       name: record.name,
       target,
       hasCredentials:
@@ -154,7 +263,7 @@ export class ExternalTargetCatalog {
     const binding = this.binding(this.validate(target));
     if (!binding.required) return undefined;
     if (!binding.reference || !(await this.secrets.owns(binding.reference)))
-      throw new Error(
+      throw new CredentialUnavailable(
         "Rebind this external agent's credential in the current workspace before launch.",
       );
     try {
@@ -168,41 +277,43 @@ export class ExternalTargetCatalog {
         .parse(JSON.parse(await this.secrets.read(binding.reference)));
       if (secret.identity !== this.identity(target))
         throw new Error("Credential binding mismatch");
+      binding.validateCredential?.(secret.value);
       return secret.value;
     } catch {
-      throw new Error(
+      throw new CredentialUnavailable(
         "The external agent credential is unavailable. Rebind it before launch.",
       );
     }
   }
   async resolve(target: ExternalTargetConfig): Promise<ExternalTargetConfig> {
     const validated = this.validate(target);
-    await this.credential(validated);
+    assertPublicTarget(validated, await this.credential(validated));
     return structuredClone(validated);
   }
-  save(input: ExternalTargetInput): Promise<ExternalTargetRecord> {
+  save(
+    input: ExternalTargetInput,
+  ): Promise<ExternalTargetRecord & CredentialCleanup> {
     return this.serialize(async () => {
       const name = z.string().trim().min(1).max(200).parse(input.name);
       const file = await this.read();
-      await this.cleanup(file);
       const existing = input.id
         ? file.records.find((record) => record.id === input.id)
         : undefined;
+      requireRevision(input.expectedRevision, existing);
       if (input.id && !existing)
         throw new Error("The external agent does not exist.");
+      await this.cleanup(file);
       let target = this.validate({ ...input.target, name });
       const binding = this.binding(target);
-      const previous = existing
-        ? this.binding(existing.target as ExternalTargetConfig)
-        : undefined;
+      const current = existing?.target as ExternalTargetConfig | undefined;
+      const previous = current && this.binding(current);
       const replacing = input.credential !== undefined;
       // A saved binding cannot transfer silently to a changed endpoint or configuration.
       if (
         binding.required &&
         !replacing &&
-        existing &&
-        this.identity(target) !==
-          this.identity(existing.target as ExternalTargetConfig)
+        current &&
+        this.identity(target) !== this.identity(current)
       )
         throw new Error(
           "Re-enter the credential when changing external agent settings.",
@@ -220,14 +331,22 @@ export class ExternalTargetCatalog {
           throw new Error(
             "Use a nonempty credential without control characters.",
           );
-        if (
-          JSON.stringify({ name, target }).includes(
-            JSON.stringify(input.credential).slice(1, -1),
+        assertPublicTarget(target, input.credential);
+        binding.validateCredential?.(input.credential);
+      }
+      if (current && previous?.required && (replacing || !binding.required)) {
+        const value = await this.credential(current).catch((error: unknown) => {
+          // A missing credential or invalid legacy configuration must remain replaceable.
+          if (
+            error instanceof CredentialUnavailable ||
+            error instanceof z.ZodError
           )
-        )
-          throw new Error(
-            "Credentials cannot appear in public external agent configuration.",
-          );
+            return undefined;
+          throw error;
+        });
+        assertPublicTarget(target, value);
+      }
+      if (input.credential !== undefined) {
         reference = await this.secrets.allocate();
         file.pendingDeletes.push(reference);
         await writePrivateJson(this.filename, file);
@@ -241,18 +360,8 @@ export class ExternalTargetCatalog {
         );
       }
       target = binding.bind(binding.required ? reference : undefined);
-      if (binding.required) {
-        const value = await this.credential(target);
-        if (
-          value &&
-          JSON.stringify({ name, target }).includes(
-            JSON.stringify(value).slice(1, -1),
-          )
-        )
-          throw new Error(
-            "Credentials cannot appear in public external agent configuration.",
-          );
-      }
+      if (binding.required)
+        assertPublicTarget(target, await this.credential(target));
       const record = { id: existing?.id ?? randomUUID(), name, target };
       file.records = file.records.filter((item) => item.id !== record.id);
       file.records.push(record);
@@ -264,24 +373,23 @@ export class ExternalTargetCatalog {
         previous.reference !== (binding.required ? reference : undefined)
       )
         file.pendingDeletes.push(previous.reference);
-      await writePrivateJson(this.filename, file);
-      await this.cleanup(file);
-      return this.public(record);
+      const result = await this.public(record);
+      return { ...result, ...(await this.commit(file)) };
     });
   }
-  delete(id: string): Promise<void> {
+  delete(id: string, expectedRevision?: string): Promise<CredentialCleanup> {
     return this.serialize(async () => {
       const file = await this.read();
-      await this.cleanup(file);
       const record = file.records.find((item) => item.id === id);
+      requireRevision(expectedRevision, record);
+      await this.cleanup(file);
       if (!record) throw new Error("The external agent does not exist.");
       const reference = this.binding(
         record.target as ExternalTargetConfig,
       ).reference;
       file.records = file.records.filter((item) => item.id !== id);
       if (reference) file.pendingDeletes.push(reference);
-      await writePrivateJson(this.filename, file);
-      await this.cleanup(file);
+      return this.commit(file);
     });
   }
 }

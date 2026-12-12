@@ -77,3 +77,26 @@ describe("explicit evaluation contracts", () => {
     ).toBeNull();
   });
 });
+
+it("validates every own evaluator map key, including __proto__", () => {
+  const name = "__proto__";
+  const aliases = Object.fromEntries(
+    Array.from({ length: 100 }, (_, index) => [
+      "column" + index,
+      ["alias" + index],
+    ]),
+  );
+  const names = { [name]: ["a"], [":" + name]: ["b"], constructor: ["c"] };
+  const parsed = evaluatorSettingsSchema.parse({ columnAliases: names });
+  expect(Object.entries(parsed.columnAliases)).toEqual(Object.entries(names));
+  expect(Object.getPrototypeOf(parsed.columnAliases)).toBe(Object.prototype);
+  for (const settings of [
+    { columnAliases: { ...aliases, [name]: ["alias"] } },
+    { columnAliases: { [name]: ["a"], other: ["a"] } },
+    { columnRules: { [name]: { decimalPlaces: -1 } } },
+    { columnRules: { ["x".repeat(201)]: { decimalPlaces: 1 } } },
+    { questionOverrides: { [name]: { referenceDisposition: "needs_review" } } },
+    { questionOverrides: { [name]: { mode: "custom" } } },
+  ])
+    expect(evaluatorSettingsSchema.safeParse(settings).success).toBe(false);
+});

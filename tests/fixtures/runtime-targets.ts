@@ -6,7 +6,11 @@ import {
 
 export const targetFixture: Pick<
   RuntimePort,
-  "resolveTarget" | "recoverTarget" | "previewTarget" | "externalTargets"
+  | "resolveTarget"
+  | "recoverTarget"
+  | "previewTarget"
+  | "externalTargets"
+  | "exportTargetConfiguration"
 > = {
   async resolveTarget(target) {
     return {
@@ -28,8 +32,13 @@ export const targetFixture: Pick<
   previewTarget: async () => {
     throw new Error("Unused preview");
   },
+  exportTargetConfiguration: () => {
+    throw new Error("Unused external export");
+  },
   externalTargets: {
-    retain: async () => {},
+    setSnapshotReaders: () => {},
+    withCredential: async (_target, publish) => publish(),
+    retain: async (_target, sample) => sample?.publish(),
     list: async () => [],
     save: async () => {
       throw new Error("Unused catalog");

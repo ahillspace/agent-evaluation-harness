@@ -1,19 +1,23 @@
 import { useState } from "react";
-import type { BankFinding, RunView } from "../contracts.js";
+import type { BankFinding } from "../contracts.js";
 import { command } from "./api.js";
 import { ErrorNotice, Field, Modal } from "./ui.js";
 
+export interface FindingSource {
+  bankId: string;
+  bankRevisionId: string;
+  runId: string;
+  questionId: string;
+  resultId: string;
+  attemptId?: string;
+  passId?: string;
+}
+
 export function ReportFinding({
-  view,
-  resultId,
-  passId,
-  bankRevisionId,
+  source,
   onClose,
 }: {
-  view: RunView;
-  resultId: string;
-  passId?: string;
-  bankRevisionId?: string;
+  source: FindingSource;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState("");
@@ -21,12 +25,11 @@ export function ReportFinding({
   const [kind, setKind] = useState<BankFinding["kind"]>("reference");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const result = view.results.find((item) => item.id === resultId);
   return (
     <Modal title="Report a question finding" onClose={onClose}>
       <p className="subtle">
-        Save a suspected question or reference problem for review in the
-        question bank. This run supplies the evidence.
+        Report an issue with <strong>{source.questionId}</strong> for review in
+        the question bank. This run supplies the evidence.
       </p>
       <ErrorNotice error={error} />
       <div className="stack">
@@ -60,20 +63,14 @@ export function ReportFinding({
         </Field>
         <button
           className="button primary"
-          disabled={pending || !title.trim() || !result}
+          disabled={pending || !title.trim()}
           onClick={() => {
-            if (!result) return;
             setPending(true);
             void command("banks.report-finding", {
-              bankId: view.run.manifest.bank.bankId,
-              bankRevisionId: bankRevisionId ?? view.run.manifest.bank.id,
-              questionId: result.questionId,
+              ...source,
               kind,
               title,
               note,
-              runId: view.run.id,
-              resultId,
-              passId,
             })
               .then(onClose)
               .catch(setError)

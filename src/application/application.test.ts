@@ -1,4 +1,7 @@
-import { targetFixture } from "../../tests/fixtures/runtime-targets.js";
+import {
+  fixtureAgent as agent,
+  fixtureRuntime,
+} from "../../tests/fixtures/application.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,39 +18,8 @@ import { createApplication } from "./application.js";
 import { Database } from "../storage/database.js";
 import { digest } from "../domain/identity.js";
 
-const agent: AgentConfig = {
-  harness: "codex",
-  model: "test",
-  systemPrompt: "Answer the question.",
-  settings: {},
-  tools: [],
-  connections: [],
-};
 function runtime(execute?: RuntimePort["execute"]): RuntimePort {
-  return {
-    ...targetFixture,
-    resolveAgent: async (value) => value,
-    discover: async () => ({
-      harnesses: [],
-      connectionProviders: [],
-      maxConcurrency: 1,
-    }),
-    recover: async () => ({ recovered: [], errors: [] }),
-    close: async () => {},
-    listConnections: async () => [],
-    saveConnection: async () => {
-      throw new Error("Unused");
-    },
-    deleteConnection: async () => {},
-    testConnection: async () => ({ ok: true, message: "ok" }),
-    execute: execute ?? (async () => ({ answer: 42, text: "42" })),
-    judge: async () => {
-      throw new Error("Judge must stay disabled");
-    },
-    researcher: async () => {
-      throw new Error("Unused");
-    },
-  };
+  return fixtureRuntime(execute ? { execute } : {});
 }
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -967,6 +939,42 @@ describe("shared application", () => {
       app.execute("runs.launch", { ...input, repetitions: 3 }),
     ).rejects.toThrow(/idempotency/i);
   });
+  it("freezes Claude Code environment settings in the manifest, export, and idempotency identity", async () => {
+    const { app, bank } = await setup();
+    const claude: AgentConfig = {
+      ...agent,
+      harness: "claude",
+      model: "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+      settings: { maxTurns: 8, environment: { ENABLE_TOOL_SEARCH: "false" } },
+    };
+    const input = {
+      bankRevisionId: bank.id,
+      agent: claude,
+      idempotencyKey: "claude-environment",
+    };
+    const run = (await app.execute("runs.launch", input)) as RunView;
+    expect(run.run.manifest.target).toMatchObject({
+      kind: "managed",
+      agent: { settings: { environment: { ENABLE_TOOL_SEARCH: "false" } } },
+    });
+    await app.waitForIdle();
+    const exported = (await app.execute("runs.export-agent", {
+      runId: run.run.id,
+    })) as { agent: AgentConfig };
+    expect(exported.agent.settings).toEqual(claude.settings);
+    await expect(
+      app.execute("runs.launch", {
+        ...input,
+        agent: {
+          ...claude,
+          settings: {
+            maxTurns: 8,
+            environment: { ENABLE_TOOL_SEARCH: "auto" },
+          },
+        },
+      }),
+    ).rejects.toThrow(/idempotency/i);
+  });
   it("rescores immutable saved evidence after preview and evaluator publication", async () => {
     const { app, bank } = await setup(
       runtime(async () => ({ answer: 42.05, text: "42.05" })),
@@ -1025,6 +1033,7 @@ describe("shared application", () => {
       bankRevisionId: bank.id,
       agent,
     })) as RunView;
+    await vi.waitFor(() => expect(calls).toBe(1));
     await app.execute("runs.control", { runId: run.run.id, action: "halt" });
     await app.waitForIdle();
     expect(
@@ -1340,4 +1349,315 @@ it("applies reduced shared admission to concurrent automatic retries", async () 
   await app.waitForIdle();
   expect(calls).toBe(4);
   expect(peak).toBe(1);
+});
+
+describe("evaluator revision lifecycle", () => {
+  const example = {
+    id: "label",
+    questionId: "q1",
+    answer: 42,
+    expectedStatus: "correct" as const,
+  };
+  it("gates the initial evaluator and records its formatted calibration basis", async () => {
+    const { app } = await setup();
+    const input = {
+      name: "Strict",
+      questions: [
+        {
+          id: "q1",
+          text: "Answer?",
+          expected: "42",
+          answerFormat: {
+            type: "scalar" as const,
+            valueType: "string" as const,
+          },
+        },
+      ],
+    };
+    const settings = {
+      representationPolicy: "strict" as const,
+      calibrationExamples: [example],
+    };
+    await expect(
+      app.execute("banks.create", { ...input, evaluator: settings }),
+    ).rejects.toMatchObject({ code: "calibration_failed" });
+    expect((await app.execute("workspace.get", {})).banks).toHaveLength(1);
+    const bank = await app.execute<"banks.create">("banks.create", {
+      ...input,
+      evaluator: {
+        ...settings,
+        calibrationExamples: [{ ...example, expectedStatus: "incorrect" }],
+      },
+    });
+    const detail = await app.execute("banks.get", { bankId: bank.bankId });
+    expect(detail.evaluatorRevisions[0]?.calibration).toMatchObject({
+      bankRevisionId: bank.id,
+      passed: 1,
+    });
+  });
+  it("enforces derived table formats in calibration and external preview", async () => {
+    const port = runtime(async () => ({
+      text: "rows",
+      answer: ["A"],
+      evidenceScope: "answer-only",
+    }));
+    const { app } = await setup(port);
+    const expected = {
+      type: "table",
+      columns: [{ name: "name", type: "string" }],
+      rows: [{ name: "A" }],
+    };
+    const bank = await app.execute("banks.create", {
+      name: "Names",
+      questions: [{ id: "q1", text: "Names?", expected }],
+    });
+    const { run } = await app.execute("runs.launch", {
+      bankRevisionId: bank.id,
+      target: {
+        kind: "external",
+        adapterId: "http",
+        adapterVersion: 1,
+        name: "Fixture",
+        configuration: {},
+      },
+    });
+    await app.waitForIdle();
+    const draft = await app.execute("evaluators.draft", {
+      name: "Strict",
+      bankId: bank.bankId,
+      settings: {
+        representationPolicy: "strict",
+        columnAliases: { name: ["alias"] },
+        calibrationExamples: [
+          { ...example, answer: ["A"] },
+          { ...example, id: "alias", answer: [{ alias: "A" }] },
+          { ...example, id: "rows", answer: expected.rows },
+        ],
+      },
+    });
+    const preview = await app.execute("evaluators.preview", {
+      draftId: draft.id,
+      runIds: [run.id],
+    });
+    expect(preview.calibration?.results.map((r) => r.actual.status)).toEqual([
+      "incorrect",
+      "incorrect",
+      "correct",
+    ]);
+    expect(preview.runs[0]?.rows[0]?.after).toEqual(
+      preview.calibration?.results[0]?.actual,
+    );
+    await expect(
+      app.execute("evaluators.publish", { draftId: draft.id }),
+    ).rejects.toMatchObject({ code: "calibration_failed" });
+  });
+  it.each(["managed", "external"] as const)(
+    "calibrates the same selected answer as %s preview",
+    async (kind) => {
+      const rows = [{ score: 42 }];
+      const managed = kind === "managed";
+      const answer = managed ? rows : { data: rows };
+      const { app } = await setup(
+        runtime(async () => ({ answer, text: "Done" })),
+      );
+      const settings = {
+        mode: "custom" as const,
+        evidenceRequirement: "answer" as const,
+        representationPolicy: "strict" as const,
+        answerPath: managed ? "/0/score" : "/data",
+        code: managed
+          ? "return {verdict: input.answer === 42};"
+          : "return {verdict: input.answer[0].score === 42};",
+      };
+      const bank = await app.execute<"banks.create">("banks.create", {
+        name: "Cells",
+        questions: [
+          {
+            id: "q1",
+            text: "Score?",
+            expected: {
+              type: "table",
+              columns: [{ name: "score", type: "integer" }],
+              rows,
+            },
+          },
+        ],
+        evaluator: settings,
+      });
+      const target = managed
+        ? { kind: "managed" as const, agent }
+        : {
+            kind: "external" as const,
+            name: "Fixture",
+            adapterId: "http",
+            adapterVersion: 1,
+            configuration: {},
+          };
+      const { run } = await app.execute<"runs.launch">("runs.launch", {
+        bankRevisionId: bank.id,
+        target,
+      });
+      await app.waitForIdle();
+      const draft = await app.execute<"evaluators.draft">("evaluators.draft", {
+        bankId: bank.bankId,
+        name: "Selected score",
+        settings: {
+          ...settings,
+          calibrationExamples: [
+            { ...example, answer },
+            {
+              ...example,
+              id: "extra",
+              answer: managed
+                ? [{ score: 42, extra: 1 }]
+                : { data: [{ score: 42, extra: 1 }] },
+              expectedStatus: "incorrect",
+            },
+          ],
+        },
+      });
+      const preview = await app.execute("evaluators.preview", {
+        draftId: draft.id,
+        runIds: [run.id],
+      });
+      const row = preview.runs[0]?.rows[0];
+      expect(row?.before?.status).toBe("correct");
+      expect(row?.after.status).toBe("correct");
+      expect(preview.calibration?.results[0]?.actual).toEqual(row?.after);
+      expect(preview.calibration?.passed).toBe(2);
+    },
+  );
+  it("requires table formats independently of reference row count", async () => {
+    const { app, bank } = await setup();
+    const answerFormat = { type: "list" as const, itemType: "json" as const };
+    for (const rows of [[], [{ name: "A" }]]) {
+      const expected = {
+        type: "table",
+        columns: [{ name: "name", type: "string" }],
+        rows,
+      };
+      await expect(
+        app.execute("banks.revise", {
+          bankId: bank.bankId,
+          name: "Tables",
+          questions: [{ id: "q1", text: "Names?", expected, answerFormat }],
+        }),
+      ).rejects.toThrow(/reference columns/i);
+    }
+    await expect(
+      app.execute("banks.create", {
+        name: "Empty",
+        questions: [
+          {
+            id: "q1",
+            text: "Names?",
+            expected: { type: "empty_table" },
+            answerFormat,
+          },
+        ],
+      }),
+    ).resolves.toHaveProperty("id");
+  });
+  it("checks activation and launch against the requested references and selection", async () => {
+    const port = runtime();
+    const resolve = vi.spyOn(port, "resolveTarget");
+    const { app, bank } = await setup(port);
+    const bankId = bank.bankId;
+    const draft = await app.execute("evaluators.draft", {
+      name: "Amounts",
+      bankId,
+      settings: { questionOverrides: { q1: { mode: "numeric" } } },
+    });
+    const evaluator = await app.execute("evaluators.publish", {
+      draftId: draft.id,
+      activate: false,
+    });
+    const changed = await app.execute("banks.revise", {
+      bankId,
+      name: "Revised",
+      questions: [
+        { id: "q1", text: "Amount?", expected: "forty-two" },
+        { id: "q2", text: "Value?", expected: 42 },
+      ],
+    });
+    const evaluatorRevisionId = evaluator.id;
+    await expect(
+      app.execute("evaluators.activate", { bankId, evaluatorRevisionId }),
+    ).rejects.toThrow(/numeric/i);
+    const launch = { agent, evaluatorRevisionId, bankRevisionId: changed.id };
+    await expect(app.execute("runs.launch", launch)).rejects.toThrow(
+      /numeric/i,
+    );
+    expect(resolve).not.toHaveBeenCalled();
+    await app.execute("runs.launch", { ...launch, questionIds: ["q2"] });
+    await app.execute("runs.launch", { ...launch, bankRevisionId: bank.id });
+    await app.waitForIdle();
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+  it("previews one snapshot and rejects conflicting edits and follow-up commands", async () => {
+    const { app, bank } = await setup();
+    const { run } = await app.execute("runs.launch", {
+      agent,
+      bankRevisionId: bank.id,
+    });
+    await app.waitForIdle();
+    const input = {
+      bankId: bank.bankId,
+      name: "Calibration",
+      settings: { calibrationExamples: [example] },
+    };
+    const first = await app.execute<"evaluators.draft">(
+      "evaluators.draft",
+      input,
+    );
+    const draftId = first.id;
+    const pending = app.execute("evaluators.preview", {
+      draftId,
+      runIds: [run.id],
+    });
+    const second = await app.execute("evaluators.draft", {
+      ...input,
+      draftId,
+      expectedVersion: first.version,
+      settings: {
+        calibrationExamples: [{ ...example, id: "changed", answer: 43 }],
+      },
+    });
+    expect((await pending).calibration?.results[0]?.id).toBe("label");
+    const stale = { draftId, expectedVersion: first.version };
+    await expect(
+      app.execute("evaluators.draft", { ...input, ...stale }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      app.execute("evaluators.publish", stale),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      app.execute("evaluators.calibrate", stale),
+    ).rejects.toMatchObject({ code: "conflict" });
+    await expect(
+      app.execute("evaluators.preview", { ...stale, runIds: [run.id] }),
+    ).rejects.toMatchObject({ code: "conflict" });
+    const detail = await app.execute("banks.get", { bankId: bank.bankId });
+    expect(detail.evaluatorDrafts).toEqual([second]);
+    expect(detail.evaluatorRevisions).toHaveLength(1);
+    const ready = await app.execute<"evaluators.draft">("evaluators.draft", {
+      ...input,
+      draftId,
+      expectedVersion: second.version,
+    });
+    const publication = await app.execute("evaluators.publish", {
+      draftId,
+      expectedVersion: ready.version,
+    });
+    const published = await app.execute("banks.get", { bankId: bank.bankId });
+    expect(published.evaluatorDrafts[0]?.publishedRevisionId).toBe(
+      publication.id,
+    );
+    await expect(
+      app.execute("evaluators.publish", {
+        draftId,
+        expectedVersion: ready.version,
+      }),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
 });

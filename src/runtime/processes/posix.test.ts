@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ProcessSupervisor } from "../process-supervisor.js";
 import { inheritedEnvironment } from "../commands.js";
 import { PosixProcessDriver } from "./posix.js";
-import { readLease, processIdentity } from "./posix-state.js";
+import { readLease, processIdentity, verifyOwner } from "./posix-state.js";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -30,6 +30,70 @@ async function setup() {
 describe.skipIf(process.platform === "win32")(
   "managed POSIX process scopes",
   () => {
+    it.skipIf(process.platform !== "linux")(
+      "verifies helpers installed under Unicode paths",
+      async () => {
+        const entry = "/tmp/Unité test/runner.js";
+        const id = randomUUID();
+        const child = spawn(process.execPath, [
+          "-e",
+          "setTimeout(()=>{},10000)",
+          entry,
+          id,
+        ]);
+        const exited = once(child, "exit");
+        try {
+          await once(child, "spawn");
+          const pid = child.pid!;
+          const started = (await processIdentity(pid))!.started;
+          await expect(verifyOwner(pid, started, id, entry)).resolves.toBe(
+            true,
+          );
+          await expect(
+            verifyOwner(pid, started, id, entry.replace("é", "??")),
+          ).rejects.toThrow(/identity/);
+        } finally {
+          child.kill();
+          await exited;
+        }
+      },
+    );
+    it.each([350000, 500000])(
+      "drains output under backpressure with a %i byte limit",
+      async (maxOutputBytes) => {
+        const { directory, supervisor } = await setup();
+        const result = await supervisor.run({
+          executable: process.execPath,
+          args: [
+            "-e",
+            'process.stdout.write("ready\\n" + "x".repeat(400000) + "\\nusage\\n"); process.stderr.write("diagnostic")',
+          ],
+          cwd: directory,
+          timeoutMs: 10000,
+          maxOutputBytes,
+          onLine(line) {
+            // Simulate the engine persisting a preceding event across group shutdown.
+            if (line === "ready")
+              Atomics.wait(
+                new Int32Array(new SharedArrayBuffer(4)),
+                0,
+                0,
+                1200,
+              );
+          },
+        });
+        expect(result.outputLimited).toBe(maxOutputBytes === 350000);
+        expect(result.stdout.length + result.stderr.length).toBe(
+          Math.min(maxOutputBytes, 400023),
+        );
+        if (!result.outputLimited) {
+          expect(result.exitCode).toBe(0);
+          expect(result.stdout.endsWith("\nusage\n")).toBe(true);
+          expect(result.stderr).toBe("diagnostic");
+        }
+      },
+      20000,
+    );
     it("preserves stdin and arguments without leaking helper events into output", async () => {
       const { directory, supervisor } = await setup();
       const result = await supervisor.run({
@@ -51,18 +115,20 @@ describe.skipIf(process.platform === "win32")(
         ),
       ).toEqual([]);
     });
-    it("stops a stubborn descendant when the direct target exits", async () => {
+    it("stops a stubborn descendant holding inherited pipes when the direct target exits", async () => {
       const { directory, supervisor } = await setup();
       const result = await supervisor.run({
         executable: process.execPath,
         args: [
           "-e",
-          "const c=require('node:child_process').spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"],{stdio:'ignore'});console.log(c.pid);setTimeout(()=>process.exit(0),100)",
+          "const c=require('node:child_process').spawn(process.execPath,['-e',\"process.on('SIGTERM',()=>{});setInterval(()=>{},1000)\"],{stdio:'inherit'});console.log(c.pid);setTimeout(()=>process.exit(0),100)",
         ],
         cwd: directory,
         timeoutMs: 10000,
       });
       const pid = Number(result.stdout.trim());
+      expect(result.timedOut).toBe(false);
+      expect(result.exitCode).toBe(0);
       expect(pid).toBeGreaterThan(1);
       expect(() => process.kill(pid, 0)).toThrow();
     });
@@ -98,6 +164,57 @@ describe.skipIf(process.platform === "win32")(
         expect(supervisor.activeReservations).toBe(0);
       }
     }, 15000);
+    it("recovers an exited watchdog before its parent reaps it", async () => {
+      const { directory, supervisor } = await setup();
+      // Keep the fixture parent in a synchronous read until recovery has finished.
+      const parent = spawn(process.execPath, [
+        "-e",
+        `const child = require("node:child_process").spawn(process.execPath, ["-e", ""]);
+         require("node:fs").writeSync(1, String(child.pid));
+         require("node:fs").readFileSync(0);`,
+      ]);
+      const closed = once(parent, "close");
+      try {
+        const [data] = await once(parent.stdout, "data");
+        const pid = Number(data);
+        expect(pid).toBeGreaterThan(1);
+        const snapshot = () =>
+          execFileSync(
+            "/bin/ps",
+            ["-p", String(pid), "-o", "state=", "-o", "lstart="],
+            {
+              encoding: "utf8",
+              env: { LC_ALL: "C", TZ: "UTC" },
+              timeout: 2000,
+            },
+          )
+            .trim()
+            .split(/\s+/);
+        await expect.poll(() => snapshot()[0]).toMatch(/^Z/);
+        const [, ...started] = snapshot();
+        const id = randomUUID();
+        const filename = path.join(directory, "process-scopes", `${id}.json`);
+        await writeFile(
+          filename,
+          JSON.stringify({
+            version: 1,
+            kind: "posix",
+            id,
+            state: "cleaned",
+            watchdogPid: pid,
+            watchdogStarted: started.join(" "),
+          }),
+        );
+        expect(await supervisor.recover()).toEqual({ recovered: 1 });
+        expect(snapshot()[0]).toMatch(/^Z/);
+        await expect(readFile(filename)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        parent.stdin.end();
+        await closed;
+      }
+    });
     it("rejects a recovery record pointing at an unrelated live process", async () => {
       const { directory } = await setup();
       const child = spawn(

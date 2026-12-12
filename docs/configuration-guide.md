@@ -12,13 +12,17 @@ A listed model does not establish that your account has permission to use it.
 | Harness                 | Authentication                                                                                       |
 | ----------------------- | ---------------------------------------------------------------------------------------------------- |
 | OpenAI Codex            | Local Codex sign-in for subscription access, or a saved OpenAI connection.                           |
-| Anthropic Claude Code   | Local Claude Code sign-in for subscription access, or a saved Anthropic connection.                  |
+| Anthropic Claude Code   | Local Claude Code sign-in for subscription access, or a saved Anthropic or Bedrock connection.       |
 | OpenCode                | Local OpenCode authentication, or a compatible OpenAI, Anthropic, OpenRouter, or Bedrock connection. |
 | Amazon Bedrock Converse | A saved Bedrock connection with a region and bearer token.                                           |
 
 Install local harness CLIs separately and keep them on `PATH` when starting the engine.
 Store API keys and bearer tokens in **Connections**, then choose the connection for the target, researcher, or judge that needs it.
 These roles can use different providers and models.
+Use HTTPS for model and Tableau endpoints, or HTTP for local loopback tests.
+Leave credentials, query parameters and fragments out of these URLs.
+When you change a saved connection's settings, enter its credential again and reselect the updated connection in any older setup.
+You can rotate a credential while keeping the same settings.
 
 ### Connect through a company gateway
 
@@ -29,13 +33,19 @@ Enter the gateway's model ID if it does not expose a model catalog.
 
 The built-in Bedrock Converse harness uses non-streaming requests.
 OpenCode's Bedrock integration requires ConverseStream support.
+Claude Code on a Bedrock connection uses Bedrock's streaming invocation, so a gateway must pass the `application/vnd.amazon.eventstream` response through unchanged.
+For a gateway that speaks the Anthropic Messages API instead, use an Anthropic connection with Claude Code.
 Connection discovery does not prove that a gateway accepts every model or invocation feature.
 
 ### Connect Tableau tools
 
 Create a Tableau connection for the intended server and site, then test it from **Settings**.
 In **Run**, select the connection and allowed actions under **Tools**.
-The engine manages the Tableau MCP process; an empty tool selection exposes no Tableau tools.
+The engine manages the Tableau MCP process.
+An empty selection exposes no Tableau tools.
+Entering `*` or `tableau.*` alone allows every tool on each selected connection, including future tools.
+If you mix a wildcard with tool names, only the named tools are available.
+Editing the checklist removes the wildcard and keeps the selected names.
 
 Keep datasource references consistent across the question context, system prompt, and datasource setting.
 A datasource ID provides prompt guidance; it does not restrict the account's underlying access.
@@ -46,6 +56,11 @@ Requests sharing a Tableau session credential can wait for that connection even 
 Open **Question banks** to create a bank or import validated JSON or CSV.
 Give each question a stable ID, clear text, and an expected answer.
 Use tags to organize subsets and public context to supply information the agent needs.
+Use UTF-8 for imports.
+CSV files need a `question` or `text` column and an `expected` column.
+Use unique, nonempty column names and the same number of fields in every row.
+You can include an `id` column and separate entries in the `tags` column with `|`.
+Use JSON for public context, grading guidance or explicit answer formats.
 
 References can contain scalar values, JSON, or typed tables.
 Typed declarations derive public answer formats without disclosing expected values or row counts.
@@ -53,6 +68,10 @@ Imports can supply an explicit `answerFormat`.
 Published evaluation requirements describe applicable representation, duplicate, and ordering rules.
 
 Publishing edits creates another bank revision.
+An edit preserves the existing public answer format by default.
+Choose **Derive a new public format** when a changed reference needs a different shape.
+For an untyped reference this removes the previous format.
+If another editor published first, copy your changes before reopening the latest revision.
 Existing runs retain their original questions, references, and grading settings.
 
 Expected-answer size indicators estimate tokens from serialized content.
@@ -79,8 +98,45 @@ Concurrency controls simultaneous admissions; provider and connection limits can
 Advanced JSON editors describe supported settings and validate input.
 Put credentials in **Connections**, not advanced JSON or prompts.
 
+### Claude Code environment settings
+
+A Claude Code agent can set a few documented Claude Code environment variables under `environment` in **Advanced agent settings**.
+The values are part of the frozen agent configuration, so they appear in the run manifest and exported agent and count toward idempotency.
+
+| Variable                                 | Accepted values                                     | Effect                                                                              |
+| ---------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `ENABLE_TOOL_SEARCH`                     | `true`, `false`, `auto`, or `auto:N` for N in 0-100 | Controls MCP tool search; `false` loads every tool upfront.                         |
+| `DISABLE_PROMPT_CACHING`                 | `1`                                                 | Disables prompt caching for all models.                                             |
+| `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS` | `1`                                                 | Strips pre-release API headers and fields for gateways; this keeps tool search off. |
+
+For example, `{"maxTurns": 40, "environment": {"ENABLE_TOOL_SEARCH": "false"}}` loads every selected Tableau tool upfront.
+Claude Code performs tool search through its `ToolSearch` built-in tool, so the harness exposes that tool when `ENABLE_TOOL_SEARCH` is `true`, `auto`, or `auto:N` and experimental betas are enabled.
+`ToolSearch` is the only built-in that tool search adds; shell, web, and agent tools stay unavailable, and only the selected tools can be called.
+Claude's restricted native MCP result and resource readers stay available either way.
+`ToolSearch` calls appear in the attempt's tool activity and count toward `maxTurns` like other tool calls.
+When `ENABLE_TOOL_SEARCH` is `false` or unset, `ToolSearch` stays off.
+Setting `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` keeps `ToolSearch` off even when tool search is requested.
+Other variable names are rejected.
+Names that look like credentials, and variables the harness controls such as `PATH`, `HOME`, `NODE_OPTIONS`, and the `ANTHROPIC_`, `AWS_`, `CLAUDE_CODE_USE_`, and `AEH_` families, are rejected with an explanation.
+Other harnesses reject `environment`.
+
+### Save and recover Setup
+
 Setup drafts survive navigation and refresh within the same tab and workspace.
-**Reset** discards the draft, and a successful launch clears it.
+The draft key includes the workspace location.
+Earlier drafts saved under the previous key and drafts from a different workspace copy do not load automatically.
+Review a connection in **Settings** if its public settings changed or an older draft omitted them.
+Choose **Use current settings** to refresh the catalog, then check the tool names and model you selected.
+Rotating a credential alone does not require another review.
+Setup refreshes the available models and tools when it detects a rotation and keeps your model ID and selected tools.
+If a connection changes before discovery starts, Setup rejects the request before contacting the new site or model provider.
+Review the connection in **Settings**, then retry discovery.
+If the launch response is lost, retry the same settings in that tab to reopen the original run or research session.
+Setup keeps a separate retry key for each unconfirmed request and sends no request if it cannot retain the key.
+An older launch that omitted connection settings or included disabled early stopping guidance can report a conflict when retried.
+Check **Results** for that run before starting another evaluation.
+A successful launch clears the draft and its matching retry key.
+**Reset** discards the draft and all pending Setup retry keys for this tab and workspace.
 Unavailable saved dependencies stay visible so you can replace them deliberately.
 
 For external agents, configure request and response mapping in **Settings**.
@@ -91,6 +147,8 @@ See [external HTTP agents](http-targets.md) for configuration and evidence limit
 
 **Observe** opens the question list.
 Select a question to inspect its submitted answer, reference, attempts, recorded activity, and judgments.
+Open **Activity** or **Request activity** to follow new events for the selected attempt, including later assessments of saved answers.
+If the selected score uses a different attempt, the assessment panel identifies both attempts and offers a button to open the graded one.
 Use **Summary** for run-level outcomes and performance.
 Execution failures and judge errors remain distinct from incorrect answers.
 
@@ -99,15 +157,21 @@ Accuracy is `correct / judged`, where judged means a completed correct-or-incorr
 Coverage shows how many eligible questions received those judgments.
 Excluded questions, unanswered questions, errors, and abstentions are reported separately.
 
-| Display                     | Meaning                                                        |
-| --------------------------- | -------------------------------------------------------------- |
-| Input tokens (uncached)     | Input the provider did not report as a cache read.             |
-| Output tokens (generated)   | Generated output, including reported reasoning tokens.         |
-| Cache tokens (reused input) | Input served from cache, shown separately from uncached input. |
+| Display      | Meaning                                                             |
+| ------------ | ------------------------------------------------------------------- |
+| Input tokens | Every prompt token sent on every model call, including cached text. |
+| New input    | Prompt text the provider neither wrote to nor read from its cache.  |
+| Cache write  | Prompt text the provider processed and stored in its cache.         |
+| Cache read   | Prompt text the provider served from its cache.                     |
+| Output       | Generated output, including reported reasoning tokens.              |
+| Total        | Input tokens plus output.                                           |
+| Model calls  | Model requests the target made, counted once per provider response. |
+| Tool errors  | Errors returned by connection tools, split by kind in **Tools**.    |
 
-The engine normalizes provider-specific counters before presenting these quantities.
-Uncached input plus reused input equals inclusive input when the provider reports both components.
-Missing cache data does not mean zero cache usage.
+New input, cache write, and cache read add up to input tokens when the provider reports all three.
+Codex shows cache writes when the CLI reports them, including an explicit zero.
+Older transcripts without a write count show Not reported.
+Missing data does not mean zero.
 Known subtotals remain visible with separate counts for pending and unreported requests.
 Failed requests contribute usage when the provider reports it.
 
@@ -136,7 +200,14 @@ LLM judges return an independent verdict and can abstain when the evidence is in
 Jev compares the submitted answer with the answer key and grading rules, with recorded confidence information.
 Every valid completed Jev response produces a correct or incorrect grade; low confidence adds a review warning without withholding the grade.
 Its request excludes tool calls, transcripts, and target-agent instructions.
-Configure judge accounts and instructions independently from the target agent; the LLM judge also supports explicit evidence requirements.
+Configure judge accounts and instructions independently from the target agent.
+In **Score saved answers**, the model list and the assessment use the same reviewed judge connection.
+If the gateway changes or an older configuration lacks its settings, review the connection before accepting the new settings.
+Check the model ID after switching gateways because the dialog keeps your entry.
+For both new runs and saved answers, the LLM judge keeps its model connection and ignores any tools and Tableau connections in its configuration.
+The LLM judge compares the submitted answer with the reference using the frozen public question and guidance.
+It receives no activity trace, so instructions that require tool calls or internal steps are unsupported.
+For external targets, declare answer evidence when writing custom instructions.
 These operations can incur provider usage.
 See [independent judges](judging.md) for profile configuration and saved evidence.
 
@@ -167,10 +238,17 @@ Existing scores keep their original question counts; score saved answers again t
 
 Controls on a research-owned run apply to the research session.
 Resume does not restore an operating-system process.
+If a saved connection is unavailable or its settings have changed before a managed request starts, the run halts with the question unfinished.
+Restore the original connection settings and supply valid credentials in **Settings**, then choose **Resume** to continue that question.
 After a restart, the engine reconciles interrupted work before admitting new requests.
 A cleanup failure remains visible and blocks unsafe admission.
+If cleanup is unresolved, restart the engine to retry recovery before resuming work.
+For an interrupted HTTP request, check whether the external agent already did the work before acknowledging a possible duplicate.
 
-Eligible transient failures receive at most three total attempts: the initial attempt and two delayed retries with increasing backoff and jitter.
+Eligible transient failures receive up to two delayed retries with increasing backoff and jitter, for a maximum of three attempts.
+If the provider specifies a delay, automatic retries wait at least that long or stop when the delay exceeds 30 seconds.
+Pause and Halt stop an idle retry wait immediately.
+Resume waits out any remaining delay, including after a restart.
 The runtime must establish that repetition is safe.
 For native Codex capacity rejection, complete terminal evidence can establish that no work started, even when tools are configured.
 Tool activity, uncertain execution, and external HTTP requests prevent automatic repetition.
@@ -178,32 +256,52 @@ Permanent authentication or configuration errors stop further admission instead 
 
 After active work settles, **Rerun failed questions** creates a linked run containing only failed question and repetition slots.
 It uses the original frozen configuration and retains the original attempts and scores.
-When prior actions could repeat, the app requires acknowledgment.
+The app checks the selected slots across linked retries and requires acknowledgment when prior actions could repeat.
+For an external agent, the app skips the warning only when every attempt was confirmed unsent.
+If the retry response is lost, repeat the same selection in the same tab to recover the linked run, even after reloading.
+If the list of failed slots changes while the dialog is open, reopen it to confirm the new selection.
 Incorrect answers do not trigger automatic execution retries.
 
 ## Run bounded research
 
 Enable **Research** while configuring a managed-agent run.
 Choose a researcher, write its instructions, and specify permitted changes and budgets.
+The researcher keeps its model connection and reads run evidence through a dedicated tool.
+Target tools and Tableau connections in a copied researcher configuration are ignored.
 Set the selection metric to deterministic, LLM, or Jev; enable the corresponding judge before launch when required.
 
 The baseline completes before the researcher starts.
 Each candidate launches an ordinary run with the same frozen evaluation basis.
+Research compares effective settings, so explicitly enabling the default Codex Code Mode or adding a wildcard alongside named Tableau tools does not create a distinct candidate.
 The researcher keeps one provider conversation and retrieves detailed evidence when needed.
 Explicit requests for expected answers are audited.
+Keep credentials out of the research search space.
+The harness rejects proposals that copy distinctive retrieved answers into a changed setting.
+This check includes accepted string aliases and complete JSON answers in formatted or nested examples.
+Review the proposed changes for paraphrases and short answers that can also occur in ordinary instructions.
 
 Candidate disposition and session control are independent.
 The researcher can keep an evaluated candidate and stop, or discard it and continue.
 Candidate selection uses a fixed eligible denominator and rejects lower judgment coverage.
 Unavailable judgments cannot improve a candidate by reducing the number of scored questions.
+Objective order and weights guide the researcher without changing these checks.
+Research summaries report total target input and output tokens across attempts and elapsed milliseconds from the first attempt to the end of the run.
+An unavailable measurement appears as null.
+The Research panel shows each request separately from the decision the engine accepted.
+For older turns without a saved outcome the panel shows only the request.
 
-**Allow early stop** controls voluntary stopping, and optional stop guidance describes your preferred stopping conditions.
+**Allow researcher to stop early** controls voluntary stopping, and optional stop guidance describes your preferred stopping conditions.
+Turning it off keeps the guidance in the Setup draft and leaves it out of the researcher's instructions.
 When disabled, lack of improvement alone does not end research.
 Hard budgets, cancellation, and concrete technical blockers can still stop it.
 The candidate budget excludes the baseline.
 
 Invocation, duration, researcher-turn, token, and cost budgets constrain further admissions.
+Enter a positive whole number for the token budget and a positive dollar amount for the cost budget, or leave either field blank to omit that limit.
+Incomplete entries stay in the draft until you correct or clear them before launch.
 Token and cost ceilings are checked between invocations, so an active request can consume additional usage before returning.
+Queued targets check the remaining budget again before provider startup.
+If a queued target is canceled before dispatch, its history remains visible and it consumes no target invocation, tokens or cost.
 Missing usage stops research when the engine cannot evaluate a configured spending ceiling.
 Pause does not reset the duration budget.
 Provider conversation continuity failure stops the session instead of opening another conversation.
@@ -214,12 +312,13 @@ Open **Results**, select runs, and choose **Compare**.
 Choose each run's saved score deliberately and inspect comparison warnings for different evaluation bases.
 Keep accuracy, coverage, and execution completion visible when choosing a configuration.
 
-Choose **Reuse** to copy a run's configuration into setup without launching work.
+Choose **Reuse** in Results or **Reuse configuration** in Observe to start a fresh copy of the saved settings without launching work.
 Research-run reuse also restores its research configuration.
 Choose **Save blueprint** to retain reusable launch settings, then **Use blueprint** for another setup.
 
 Choose **Export JSON** to obtain the frozen tested target configuration.
 Managed exports include resolved agent settings and credential placeholders.
+Distinct connections for the same provider receive separate placeholders, such as `${TABLEAU_PATVALUE}` and `${TABLEAU_PATVALUE_2}`.
 External exports describe endpoint configuration rather than the remote agent's internal implementation.
 Exports omit private expected answers and secrets.
 Configure credentials and any required provider or tool environment before using an exported configuration elsewhere.

@@ -37,6 +37,24 @@ describe("recorded answer presentation", () => {
     );
     expect(html).toContain("9007199254740993.125");
   });
+  it("shows contradictory fields in submitted wrappers", () => {
+    const numeric = { type: "numeric", value: 42, answer: 51 };
+    const empty = { type: "empty_table", rows: [{ id: "red" }] };
+    const html = renderToStaticMarkup(<Answer value={numeric} />);
+    expect(html).toContain("42");
+    expect(html).toContain("51");
+    expect(renderToStaticMarkup(<Answer value={empty} />)).toContain("red");
+  });
+  it("describes aliases only as reference metadata, never as accepted answers", () => {
+    const value = { type: "string", value: "New York", aliases: ["NYC"] };
+    const submitted = renderToStaticMarkup(<Answer value={value} />);
+    const expected = renderToStaticMarkup(<Answer value={value} reference />);
+    expect(submitted).toContain("NYC");
+    expect(submitted).not.toMatch(/(accepted|declared) aliases/i);
+    expect(expected).toContain("Declared aliases");
+    expect(expected).toContain("NYC");
+    expect(expected).not.toContain("Accepted aliases");
+  });
   it("renders typed tables with their real columns and null values", () => {
     const html = renderToStaticMarkup(
       <Answer

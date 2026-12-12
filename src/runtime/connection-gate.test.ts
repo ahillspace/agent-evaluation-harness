@@ -67,3 +67,23 @@ it("notifies a cancelled waiter once and does not notify an already cancelled re
   (await gate.acquire(["shared"], undefined, onWait))();
   expect(onWait.mock.calls).toEqual([[]]);
 });
+
+it("canonicalizes default ports without collapsing distinct paths or ports", () => {
+  const key = (server: string) => tableauSessionKey(server, "fixture");
+  expect(key("https://EXAMPLE.com:443/Site/")).toBe(
+    key("https://example.com/Site"),
+  );
+  expect(key("http://example.com:80")).toBe(key("http://example.com/"));
+  expect(key("https://example.com/Site")).not.toBe(
+    key("https://example.com/site"),
+  );
+  expect(key("https://example.com:8443")).not.toBe(key("https://example.com"));
+});
+
+it("refuses two clients sharing one session in a single invocation", async () => {
+  const gate = new ConnectionGate();
+  await expect(gate.acquire(["shared", "shared"])).rejects.toMatchObject({
+    code: "configuration_error",
+  });
+  (await gate.acquire(["shared", "distinct"]))();
+});

@@ -15,10 +15,11 @@ export interface JsonGuide {
 export function jsonInputError(
   value: string,
   validate?: (value: unknown) => void,
-  shape: "object" | "array" = "object",
+  shape: "object" | "array" | "any" = "object",
+  parse: (text: string) => unknown = JSON.parse,
 ): string | undefined {
   try {
-    const parsed: unknown = JSON.parse(value);
+    const parsed = parse(value);
     if (shape === "array" && !Array.isArray(parsed))
       return "Enter a JSON array enclosed in brackets: [].";
     if (
@@ -39,6 +40,7 @@ export function JsonEditor({
   onChange,
   guide,
   validate,
+  parse,
   rows = 6,
   shape = "object",
 }: {
@@ -47,12 +49,13 @@ export function JsonEditor({
   onChange: (value: string) => void;
   guide: JsonGuide;
   validate?: (value: unknown) => void;
+  parse?: (text: string) => unknown;
   rows?: number;
-  shape?: "object" | "array";
+  shape?: "object" | "array" | "any";
 }) {
   const id = useId();
   const [copyStatus, setCopyStatus] = useState("");
-  const error = jsonInputError(value, validate, shape);
+  const error = jsonInputError(value, validate, shape, parse);
   const example = JSON.stringify(guide.example, null, 2);
   return (
     <div className="json-editor stack">

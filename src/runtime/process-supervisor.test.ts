@@ -108,26 +108,34 @@ describe.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
       expect(supervisor.activeReservations).toBe(0);
     });
 
+    // Each 120-second deadline includes queue time. Allow another 10 seconds for cleanup.
     it("bounds concurrent process scopes before spawning", async () => {
       const { directory, supervisor } = await setup(1);
-      let maximum = 0;
-      await Promise.all(
-        Array.from({ length: 8 }, () =>
+      const reservations: number[] = [];
+      const results = await Promise.all(
+        Array.from({ length: 3 }, () =>
           supervisor.run({
             executable: process.execPath,
-            args: ["-e", 'console.log("started");setTimeout(()=>{},60)'],
+            args: [
+              "-e",
+              'process.stdin.once("data", () => process.exit(0)); console.log("ready")',
+            ],
             cwd: directory,
             processLimit: 3,
-            onLine: () => {
-              maximum = Math.max(maximum, supervisor.activeReservations);
+            keepStdinOpen: true,
+            onLine: (line, write) => {
+              expect(line).toBe("ready");
+              reservations.push(supervisor.activeReservations);
+              write("release\n");
             },
           }),
         ),
       );
-      expect(maximum).toBe(1);
+      expect(results.map((result) => result.exitCode)).toEqual([0, 0, 0]);
+      expect(results.some((result) => result.timedOut)).toBe(false);
+      expect(reservations).toEqual([1, 1, 1]);
       expect(supervisor.activeReservations).toBe(0);
-      // Eight serial scopes include startup and a 500 ms POSIX cleanup grace each.
-    }, 20000);
+    }, 130_000);
 
     it("stops descendants on cancellation and after the direct child exits", async () => {
       const { directory, supervisor } = await setup();

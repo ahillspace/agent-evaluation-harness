@@ -141,3 +141,30 @@ it("does not invent a cached-input subtotal when Codex omits that field", () => 
     normalizeHarnessUsage("codex", { input_tokens: 100, output_tokens: 20 }),
   ).toEqual({ inputTokens: 100, outputTokens: 20 });
 });
+
+it("accepts reordered OpenCode duplicates but rejects conflicting disjoint components", () => {
+  const usage = new HarnessUsage("opencode");
+  const tokens = {
+    input: 10,
+    output: 3,
+    reasoning: 1,
+    cache: { read: 1, write: 0 },
+  };
+  usage.add({ id: "step", tokens, cost: 0.2 });
+  usage.add({
+    id: "step",
+    tokens: { ...tokens, cache: { write: 0, read: 1 } },
+    cost: 0.2,
+  });
+  expect(usage.value()).toMatchObject({
+    inputTokens: 11,
+    outputTokens: 4,
+    costUsd: 0.2,
+  });
+  usage.add({
+    id: "step",
+    tokens: { ...tokens, output: 2, reasoning: 2 },
+    cost: 0.2,
+  });
+  expect(usage.value()).toBeUndefined();
+});

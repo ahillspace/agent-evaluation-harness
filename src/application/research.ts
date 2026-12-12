@@ -1,12 +1,16 @@
+import { publicMcpResult } from "../contracts/mcp-result.js";
 import { savedTarget, managedAgent } from "../contracts/targets.js";
 import { join } from "node:path";
 import {
+  runStatuses,
   type AgentConfig,
   type Control,
   type Json,
   type ResearchEvidenceRequest,
   type ResearchInput,
   type ResearchRecord,
+  type ResearchOutcome,
+  type ResearchTurn,
   type ResearchView,
   type RuntimePort,
 } from "../contracts.js";
@@ -20,9 +24,51 @@ import {
 import { Database } from "../storage/database.js";
 import { EvaluationService } from "./evaluations.js";
 import { RunService } from "./runs.js";
+import { stopAndDrain } from "./job-shutdown.js";
+import type { UsageProjection } from "./usage-projection.js";
 import { checkResearchBudget } from "./research-budget.js";
-import { validateResearchProposal } from "../domain/research-proposal.js";
+import {
+  durationBudgetReached,
+  remainingResearchMs,
+  researchDeadline,
+} from "../domain/research-budget.js";
+import { modelOnlyAgent } from "../contracts/model-settings.js";
+import {
+  researchAgentKey,
+  validateResearchProposal,
+} from "../domain/research-proposal.js";
 import { jevAnswerVerdict } from "../domain/jev-answer.js";
+import { classifyExecutionFailure } from "../domain/execution-retry.js";
+
+function retirePendingTurn(
+  session: ResearchRecord,
+  error?: unknown,
+): ResearchRecord {
+  if (!session.pendingTurn) return session;
+  // Older engines left a counted interruption pending on a settled session.
+  const counted = session.status === "halted" || session.status === "paused";
+  return {
+    ...session,
+    pendingTurn: undefined,
+    interruptedTurns:
+      counted && session.interruptedTurns
+        ? session.interruptedTurns - 1
+        : session.interruptedTurns,
+    interruptions: [
+      ...(session.interruptions ?? []),
+      {
+        ...session.pendingTurn,
+        runId: session.currentRunId,
+        beforeTurn: session.turns.length,
+        usage: classifyExecutionFailure(error).usage,
+        usageScope:
+          session.configuration.researcher.harness === "codex"
+            ? "conversation"
+            : "turn",
+      },
+    ],
+  };
+}
 
 export class ResearchService {
   private readonly jobs = new Map<string, Promise<void>>();
@@ -34,42 +80,50 @@ export class ResearchService {
     private readonly runs: RunService,
     private readonly evaluations: EvaluationService,
     private readonly directory: string,
+    private readonly usage: UsageProjection,
   ) {}
   recover(): void {
-    for (const session of this.db
-      .list("research")
-      .filter((s) => !isTerminal(s.status))) {
-      const continuityLost =
-        session.phase === "researching" && !session.conversationId;
+    const status = runStatuses.filter((value) => !isTerminal(value));
+    for (const session of this.db.list("research", { status })) {
+      const error =
+        !session.baselineRunId || !session.currentRunId
+          ? "The baseline was not saved before interruption. Start another session explicitly."
+          : session.phase === "researching" && !session.conversationId
+            ? "The researcher conversation ID was not durably acknowledged before interruption. Start another session explicitly."
+            : undefined;
+      const intent = session.intent === "run" ? "halt" : session.intent;
+      // The engine may have exited between the parent and child control writes.
+      // Run recovery has already reconciled outstanding work and resources.
+      if (intent === "cancel" && session.currentRunId) {
+        const child = this.db.require("run", session.currentRunId);
+        if (allowedActions(child.status).includes("cancel"))
+          this.runs.control(child.id, "cancel");
+      }
       this.db.update("research", {
-        ...session,
-        ...(session.pendingTurn
-          ? { interruptedTurns: (session.interruptedTurns ?? 0) + 1 }
-          : {}),
-        status: continuityLost
-          ? "failed"
-          : session.intent === "cancel"
+        ...retirePendingTurn(session),
+        intent,
+        status:
+          intent === "cancel"
             ? "cancelled"
-            : session.intent === "pause"
-              ? "paused"
-              : "halted",
-        intent:
-          session.intent === "cancel"
-            ? "cancel"
-            : session.intent === "pause"
-              ? "pause"
-              : "halt",
-        ...(continuityLost
-          ? {
-              error:
-                "The researcher conversation ID was not durably acknowledged before interruption. Start another session explicitly.",
-            }
-          : {}),
+            : error
+              ? "failed"
+              : intent === "pause"
+                ? "paused"
+                : "halted",
+        error:
+          intent === "cancel"
+            ? undefined
+            : (error ?? this.db.get("run", session.currentRunId)?.error),
         updatedAt: now(),
       });
     }
   }
   async launch(input: ResearchInput): Promise<ResearchView> {
+    if (input.baseline.idempotencyKey && !input.idempotencyKey)
+      throw new AppError(
+        "invalid_input",
+        "Move baseline.idempotencyKey to the top-level idempotencyKey to protect the entire research session.",
+      );
     if (
       (input.selectionMetric === "llm" && !input.baseline.judge.enabled) ||
       (input.selectionMetric === "jev" && !input.baseline.jevJudge)
@@ -88,7 +142,7 @@ export class ResearchService {
       : undefined;
     const hash = digest(input);
     if (key) {
-      const existing = this.db.idempotent(key, hash);
+      const existing = this.db.idempotent(key, hash, input);
       if (existing) return this.view(existing.id);
     }
     const bank = this.db.require("bankRevision", input.baseline.bankRevisionId);
@@ -100,61 +154,51 @@ export class ResearchService {
         "budget_exceeded",
         "The baseline exceeds the target invocation budget.",
       );
-    const researcher = await this.runtime.resolveAgent(input.researcher);
-    const configuration = { ...input, researcher };
+    const researcher = await this.runtime.resolveAgent(
+      modelOnlyAgent(input.researcher),
+    );
     const sessionId = id("research");
-    const initial: ResearchRecord = {
-      id: sessionId,
-      name: input.name,
-      createdAt: now(),
-      updatedAt: now(),
-      status: "queued",
-      intent: "run",
-      configuration,
-      baselineRunId: "",
-      currentRunId: "",
-      bestRunId: "",
-      runIds: [],
-      phase: "baseline",
-      turns: [],
-    };
-    const session = this.db.transaction(() => {
+    const baseline = await this.runs.prepareLaunch(
+      { ...input.baseline, name: `${input.name}: baseline` },
+      sessionId,
+    );
+    const savedId = this.db.transaction(() => {
       if (key) {
-        const existing = this.db.idempotent(key, hash);
-        if (existing) return this.db.require("research", existing.id);
+        const existing = this.db.idempotent(key, hash, input);
+        if (existing) return existing.id;
       }
-      this.db.insert("research", initial);
-      if (key) this.db.remember(key, hash, "research", sessionId);
-      return initial;
-    });
-    if (session.id !== sessionId) return this.view(session.id);
-    try {
-      const baseline = await this.runs.launch(
-        {
-          ...input.baseline,
-          name: `${input.name}: baseline`,
-          idempotencyKey: `research:${sessionId}:baseline`,
+      this.db.insert("research", {
+        id: sessionId,
+        name: input.name,
+        createdAt: baseline.createdAt,
+        updatedAt: baseline.updatedAt,
+        status: "queued",
+        intent: "run",
+        configuration: {
+          ...input,
+          researcher,
+          baseline: {
+            ...input.baseline,
+            target: savedTarget(baseline.manifest),
+            judge: baseline.manifest.judge,
+          },
         },
-        sessionId,
-      );
-      this.db.update("research", {
-        ...session,
-        baselineRunId: baseline.run.id,
-        currentRunId: baseline.run.id,
-        bestRunId: baseline.run.id,
-        runIds: [baseline.run.id],
+        baselineRunId: baseline.id,
+        currentRunId: baseline.id,
+        bestRunId: baseline.id,
+        runIds: [baseline.id],
+        phase: "baseline",
+        turns: [],
       });
+      this.runs.insertPrepared(baseline);
+      if (key) this.db.remember(key, hash, "research", sessionId);
+      return sessionId;
+    });
+    if (savedId === sessionId) {
+      this.runs.schedule(baseline.id);
       this.schedule(sessionId);
-    } catch (error) {
-      this.db.update("research", {
-        ...session,
-        status: "failed",
-        error: errorMessage(error),
-        updatedAt: now(),
-      });
-      throw error;
     }
-    return this.view(sessionId);
+    return this.view(savedId);
   }
   view(sessionId: string, cursor = 0): ResearchView {
     const session = this.db.researchSummary(sessionId);
@@ -164,7 +208,10 @@ export class ResearchService {
     });
     return {
       session,
-      allowedActions: allowedActions(session.status),
+      allowedActions: allowedActions(session.status).filter(
+        (action) =>
+          action !== "resume" || !this.runs.cleanupBlockedFor("managed"),
+      ),
       events,
       cursor: events.at(-1)?.sequence ?? cursor,
     };
@@ -172,7 +219,13 @@ export class ResearchService {
   control(sessionId: string, action: Control): ResearchView {
     const session = this.db.require("research", sessionId);
     const transition = controlTransition(session.status, action);
-    this.db.update("research", { ...session, ...transition, updatedAt: now() });
+    if (action === "resume") this.runs.requireTargetAdmission("managed");
+    this.db.update("research", {
+      ...session,
+      ...transition,
+      ...(action === "resume" ? { error: undefined } : {}),
+      updatedAt: now(),
+    });
     this.db.append({
       sessionId,
       type: "research.control.requested",
@@ -190,7 +243,11 @@ export class ResearchService {
     else if (!this.jobs.has(sessionId)) this.settle(sessionId);
     return this.view(sessionId);
   }
-  evidence(sessionId: string, request: ResearchEvidenceRequest): Json {
+  evidence(
+    sessionId: string,
+    request: ResearchEvidenceRequest,
+    turn?: number,
+  ): Json {
     const session = this.db.require("research", sessionId);
     if (!session.runIds.includes(request.runId))
       throw new AppError(
@@ -198,14 +255,19 @@ export class ResearchService {
         "Research evidence is limited to this session.",
       );
     const view = this.runs.view(request.runId);
-    const results = request.resultId
-      ? view.results.filter((r) => r.id === request.resultId)
-      : view.results;
-    if (request.resultId && !results.length)
+    const results =
+      request.resultId !== undefined
+        ? view.results.filter((r) => r.id === request.resultId)
+        : view.results;
+    if (request.resultId !== undefined && !results.length)
       throw new AppError(
         "not_found",
         "The requested result does not belong to this run.",
       );
+    const actor = turn === undefined ? "Operator" : `Researcher turn ${turn}`;
+    const scope = request.resultId
+      ? `result ${request.resultId}`
+      : "all results";
     this.db.append({
       sessionId,
       runId: request.runId,
@@ -213,16 +275,33 @@ export class ResearchService {
         ? "research.gold.retrieved"
         : "research.evidence.retrieved",
       message: request.includeGold
-        ? "Researcher explicitly retrieved expected answers."
-        : "Researcher retrieved saved run evidence.",
+        ? `${actor} retrieved expected answers for ${scope} in ${request.runId}.`
+        : `${actor} retrieved saved run evidence for ${scope}.`,
       data: {
+        source: turn === undefined ? "operator" : "researcher",
+        turn: turn ?? null,
         resultId: request.resultId ?? null,
         includeGold: request.includeGold ?? false,
       },
     });
+    const agent = managedAgent(savedTarget(view.run.manifest));
+    // Bedrock records the MCP result in both its transcript and the event log.
+    // Project at read time so older sealed evidence gets the same protection.
+    const project = (events: Json[]) =>
+      agent.harness === "bedrock"
+        ? events.map((event) =>
+            event &&
+            typeof event === "object" &&
+            !Array.isArray(event) &&
+            event.type === "tool.completed" &&
+            event.data !== undefined
+              ? { ...event, data: publicMcpResult(event.data) }
+              : event,
+          )
+        : events;
     return {
       runId: view.run.id,
-      agent: managedAgent(savedTarget(view.run.manifest)) as unknown as Json,
+      agent: agent as unknown as Json,
       results: results.map((result) => {
         const question = view.run.manifest.questions.find(
           (q) => q.id === result.questionId,
@@ -245,23 +324,37 @@ export class ResearchService {
             })),
           attempts: this.db
             .list("attempt", { runId: request.runId, resultId: result.id })
-            .map((a) => ({
-              id: a.id,
-              status: a.status,
-              output: (a.output as unknown as Json) ?? null,
-              error: a.error ?? null,
-              events: this.db
-                .events({ runId: request.runId })
+            .map((attempt) => {
+              const pageSize = 200;
+              const page = this.db.events(
+                { runId: request.runId, attemptId: attempt.id },
+                request.eventCursor,
+                { limit: pageSize + 1 },
+              );
+              const events = page
+                .slice(0, pageSize)
                 .filter(
-                  (e) =>
-                    e.attemptId === a.id &&
-                    (request.includeGold ||
-                      !(
-                        e.type.startsWith("evaluation.") ||
-                        e.type.startsWith("judge.")
-                      )),
-                ) as unknown as Json,
-            })),
+                  (event) =>
+                    request.includeGold ||
+                    !(
+                      event.type.startsWith("evaluation.") ||
+                      event.type.startsWith("judge.")
+                    ),
+                );
+              const output = attempt.output;
+              return {
+                id: attempt.id,
+                status: attempt.status,
+                output: Array.isArray(output?.transcript)
+                  ? { ...output, transcript: project(output.transcript) }
+                  : (output ?? null),
+                error: attempt.error ?? null,
+                events: project(events as unknown as Json[]),
+                ...(page.length > pageSize
+                  ? { nextEventCursor: page[pageSize - 1]!.sequence }
+                  : {}),
+              };
+            }),
           ...(request.includeGold ? { expected: question.expected } : {}),
         };
       }),
@@ -271,22 +364,22 @@ export class ResearchService {
     if (this.jobs.has(sessionId) || this.closing) return;
     const job = this.drive(sessionId)
       .catch((error: unknown) => {
-        let current = this.db.require("research", sessionId);
-        if (current.pendingTurn)
-          current = this.db.update("research", {
-            ...current,
-            interruptedTurns: (current.interruptedTurns ?? 0) + 1,
-          });
+        const current = retirePendingTurn(
+          this.db.require("research", sessionId),
+          error,
+        );
         const code =
           error && typeof error === "object" && "code" in error
             ? String(error.code)
             : "";
         if (
           current.intent !== "run" &&
-          (current.conversationId || current.intent === "cancel") &&
-          code === "interrupted"
+          code !== "cleanup_failed" &&
+          (current.intent === "cancel" ||
+            current.pendingProposal ||
+            (current.conversationId && code === "interrupted"))
         )
-          this.settle(sessionId);
+          this.settle(sessionId, current);
         else
           this.db.update("research", {
             ...current,
@@ -320,17 +413,51 @@ export class ResearchService {
       message: reason,
     });
   }
-  private budgetReason(session: ResearchRecord): string | undefined {
-    return checkResearchBudget(this.db, session);
+  private budgetReason(
+    session: ResearchRecord,
+    receivedTurn?: ResearchTurn,
+  ): string | undefined {
+    const limits = session.configuration;
+    if (
+      (receivedTurn || session.pendingProposal) &&
+      session.runIds.length - 1 >= limits.maxCandidates
+    )
+      return "Candidate budget reached.";
+    const spent = checkResearchBudget(
+      this.db,
+      this.usage,
+      session,
+      0,
+      undefined,
+      receivedTurn,
+    );
+    if (spent) return spent;
+    if (session.pendingProposal) {
+      const { manifest } = this.db.require("run", session.baselineRunId);
+      const estimated = manifest.questions.length * manifest.repetitions;
+      const used = this.db.researchTargetCount(session.runIds);
+      if (used + estimated > limits.maxTargetInvocations)
+        return "The next candidate exceeds the remaining target invocation budget.";
+    } else if (
+      (session.researcherInvocations ?? session.turns.length) >=
+      limits.maxResearcherTurns
+    )
+      return "Researcher turn budget reached.";
   }
   private validateProposal(
     session: ResearchRecord,
     proposal: AgentConfig,
   ): AgentConfig {
-    const baseline = managedAgent(
-      savedTarget(this.db.require("run", session.baselineRunId).manifest),
+    const { manifest } = this.db.require("run", session.baselineRunId);
+    const disclosed = this.db.researchGoldQuestions(session.id);
+    return validateResearchProposal(
+      session.configuration,
+      managedAgent(savedTarget(manifest)),
+      proposal,
+      manifest.questions
+        .filter((question) => disclosed.has(null) || disclosed.has(question.id))
+        .map((question) => question.expected),
     );
-    return validateResearchProposal(session.configuration, baseline, proposal);
   }
   private metrics(session: ResearchRecord, runId: string) {
     const baseline = this.db.require("run", session.baselineRunId);
@@ -372,7 +499,9 @@ export class ResearchService {
               ? false
               : undefined;
       } else if (metric === "llm")
-        verdict = assessment?.judge?.verdict ?? undefined;
+        verdict = assessment?.judgeError
+          ? undefined
+          : (assessment?.judge?.verdict ?? undefined);
       else {
         const saved = jev.find(
           (item) =>
@@ -384,8 +513,29 @@ export class ResearchService {
       if (verdict !== undefined) judged++;
       if (verdict) correct++;
     }
+    const run = this.db.require("run", runId);
+    // Only inclusive totals are needed here, without replaying provider events.
+    const attempts = this.usage.attempts(run, { recoverEvents: false });
+    const start = attempts.reduce(
+      (first, item) => Math.min(first, Date.parse(item.startedAt)),
+      Infinity,
+    );
+    const end = Date.parse(run.updatedAt);
+    const tokens = attempts.reduce<number | null>(
+      (total, { usage, notDispatched }) => {
+        if (notDispatched) return total;
+        return total === null ||
+          usage?.inputTokens === undefined ||
+          usage.outputTokens === undefined
+          ? null
+          : total + usage.inputTokens + usage.outputTokens;
+      },
+      0,
+    );
     return {
       runId,
+      tokens,
+      durationMs: Number.isFinite(start) && end >= start ? end - start : null,
       metric,
       correct,
       judged,
@@ -421,26 +571,31 @@ export class ResearchService {
           session,
           current.error.slice("Research budget:".length).trim(),
         );
+      if (current.status === "halted") {
+        this.settle(sessionId, {
+          ...session,
+          intent: "halt",
+          error: current.error,
+        });
+        return;
+      }
       if (current.status !== "completed")
         throw new AppError(
           "evaluation_incomplete",
           `Research requires a completed run; the current run is ${current.status}.`,
         );
+      const decision = session.turns.at(-1)?.outcome;
+      if (decision?.control === "stop")
+        return this.stop(
+          session,
+          decision.reason ??
+            "The researcher finished without another candidate.",
+        );
       const budget = this.budgetReason(session);
       if (budget) return this.stop(session, budget);
       if (session.pendingProposal) {
-        if (session.runIds.length - 1 >= session.configuration.maxCandidates)
-          return this.stop(session, "Candidate budget reached.");
         const baseline = this.db.require("run", session.baselineRunId);
-        const estimated =
-          baseline.manifest.questions.length * baseline.manifest.repetitions;
-        const used = this.db.list("attempt", { runId: session.runIds }).length;
-        if (used + estimated > session.configuration.maxTargetInvocations)
-          return this.stop(
-            session,
-            "The next candidate exceeds the remaining target invocation budget.",
-          );
-        const child = await this.runs.launch(
+        const child = await this.runs.prepareLaunch(
           {
             ...session.configuration.baseline,
             bankRevisionId: baseline.manifest.bank.id,
@@ -451,50 +606,84 @@ export class ResearchService {
             repetitions: baseline.manifest.repetitions,
             name: `${session.name}: candidate ${session.runIds.length}`,
             target: { kind: "managed", agent: session.pendingProposal },
-            idempotencyKey: `research:${session.id}:candidate:${session.runIds.length}`,
           },
           session.id,
           baseline.manifest.jevJudge,
         );
-        this.db.update("research", {
-          ...session,
-          phase: "evaluating",
-          pendingProposal: undefined,
-          currentRunId: child.run.id,
-          runIds: [...session.runIds, child.run.id],
-          updatedAt: now(),
+        // Preparation may yield to a control or consume the remaining duration.
+        session = this.db.require("research", sessionId);
+        if (session.intent !== "run") return this.settle(sessionId);
+        const expired = this.budgetReason(session);
+        if (expired) return this.stop(session, expired);
+        const candidate = researchAgentKey(
+          managedAgent(savedTarget(child.manifest)),
+        );
+        const repeated = session.runIds.some(
+          (runId) =>
+            researchAgentKey(
+              managedAgent(savedTarget(this.db.require("run", runId).manifest)),
+            ) === candidate,
+        );
+        this.db.transaction(() => {
+          if (repeated) {
+            this.db.append({
+              sessionId,
+              type: "research.continuation.required",
+              message:
+                "The proposed configuration has already been evaluated. Requesting a distinct candidate in the same conversation.",
+            });
+          } else this.runs.insertPrepared(child);
+          this.db.update("research", {
+            ...session,
+            phase: "evaluating",
+            pendingProposal: undefined,
+            ...(repeated
+              ? {}
+              : {
+                  currentRunId: child.id,
+                  runIds: [...session.runIds, child.id],
+                }),
+            updatedAt: now(),
+          });
         });
+        if (!repeated) this.runs.schedule(child.id);
         continue;
       }
-      if (
-        (session.researcherInvocations ?? session.turns.length) >=
-        session.configuration.maxResearcherTurns
-      )
-        return this.stop(session, "Researcher turn budget reached.");
-      const initial = !session.conversationId;
-      if (!initial && !session.turns.length)
+      let initial = !session.conversationId;
+      if (session.conversationId && !session.turns.length) {
+        if (this.runtime.researcherNeedsInitialPrompt) {
+          initial = await this.runtime.researcherNeedsInitialPrompt(
+            sessionId,
+            session.configuration.researcher.harness,
+            session.conversationId,
+          );
+          session = this.db.require("research", sessionId);
+          if (session.intent !== "run") return this.settle(sessionId);
+        }
         this.db.append({
           sessionId,
           type: "research.recovery",
           message:
             "Resuming the acknowledged provider conversation after interruption.",
         });
+      }
       const summary = this.metrics(session, current.id);
+      const { allowResearcherStop = true, stopGuidance = "" } =
+        session.configuration;
       const message = initial
         ? JSON.stringify({
             instructions:
-              "Optimize the agent configuration. Retrieve run evidence through the provided read interface. Request gold answers only explicitly when necessary. Return disposition keep or discard for the evaluated configuration independently of control continue or stop. Include a complete new proposal when continuing. Accuracy uses completed correctness judgments. Selection uses eligibleOutcome with the fixed eligible baseline denominator; missing executions and unavailable judgments do not shrink it. A candidate cannot replace the best run with worse eligibleOutcome or reduced coverage. Do not change evaluation rules or exceed mutation limits.",
+              "Optimize the agent configuration. Retrieve run evidence through the provided read interface. Request gold answers only explicitly when necessary. Never copy retrieved private answers into a proposed configuration. Objective weights and order guide your choices. Compare target input plus output tokens and elapsed run durationMs when reported. Null means unavailable. Return disposition keep or discard for the evaluated configuration independently of control continue or stop. Include a complete new proposal when continuing. Accuracy uses completed correctness judgments. Selection uses eligibleOutcome with the fixed eligible baseline denominator; missing executions and unavailable judgments do not shrink it. A candidate cannot replace the best run with worse eligibleOutcome or reduced coverage. Do not change evaluation rules or exceed mutation limits.",
             objective: session.configuration.objective,
             objectiveMetrics: session.configuration.objectiveMetrics,
             objectiveMode: session.configuration.objectiveMode,
             guidance: session.configuration.guidance,
             stopping: {
-              allowed: session.configuration.allowResearcherStop,
-              guidance: session.configuration.stopGuidance ?? "",
-              rule:
-                session.configuration.allowResearcherStop === false
-                  ? "Do not stop solely because improvement seems unlikely. Propose a distinct candidate until a hard budget is reached. A technical blocker permits control stop with stopCategory blocked and a concrete reason."
-                  : "Use control stop to finish, and still give the evaluated candidate a disposition.",
+              allowed: allowResearcherStop,
+              guidance: allowResearcherStop ? stopGuidance : "",
+              rule: allowResearcherStop
+                ? "Use control stop to finish, and still give the evaluated candidate a disposition."
+                : "Do not stop solely because improvement seems unlikely. Propose a distinct candidate until a hard budget is reached. A technical blocker permits control stop with stopCategory blocked and a concrete reason.",
             },
             startingAgent: managedAgent(savedTarget(current.manifest)),
             allowedChanges: session.configuration.allowedChanges,
@@ -516,16 +705,19 @@ export class ResearchService {
               0,
               session.configuration.maxCandidates - (session.runIds.length - 1),
             ),
-            allowResearcherStop: session.configuration.allowResearcherStop,
+            allowResearcherStop,
             decisionNeeded:
               "Return disposition keep or discard, independently of control continue or stop. To continue, propose a distinct unevaluated configuration. If early stopping is disabled, stop only for a concrete technical blocker or an exhausted hard budget.",
           });
+      if (remainingResearchMs(session) <= 0)
+        return this.stop(session, durationBudgetReached);
+      const turnNumber =
+        (session.researcherInvocations ?? session.turns.length) + 1;
       this.db.update("research", {
         ...session,
         phase: "researching",
         pendingTurn: { input: message, startedAt: now() },
-        researcherInvocations:
-          (session.researcherInvocations ?? session.turns.length) + 1,
+        researcherInvocations: turnNumber,
         updatedAt: now(),
       });
       const controller = new AbortController();
@@ -534,8 +726,8 @@ export class ResearchService {
         sessionId,
         type: "research.turn.started",
         message: initial
-          ? "Researcher conversation started after baseline evaluation."
-          : "Resuming the same researcher conversation.",
+          ? "Preparing the researcher conversation after baseline evaluation."
+          : "Preparing to resume the same researcher conversation.",
       });
       this.db.append({
         sessionId,
@@ -546,7 +738,11 @@ export class ResearchService {
           conversationId: session.conversationId ?? null,
         },
       });
-      const output = await this.runtime.researcher({
+      const remaining = remainingResearchMs(session);
+      // The checkpoint itself can consume the time left. Finish from the
+      // pre-checkpoint session so an unsent turn has no pending input or charge.
+      if (remaining <= 0) return this.stop(session, durationBudgetReached);
+      const request = this.runtime.researcher({
         sessionId,
         ...(session.conversationId
           ? { conversationId: session.conversationId }
@@ -557,16 +753,13 @@ export class ResearchService {
           this.directory,
           "artifacts",
           sessionId,
-          `turn-${session.turns.length + 1}`,
+          `turn-${turnNumber}`,
         ),
         timeoutMs: Math.min(
           session.configuration.baseline.limits.timeoutMs,
-          Math.max(
-            100,
-            session.configuration.maxDurationMs -
-              (Date.now() - Date.parse(session.createdAt)),
-          ),
+          remaining,
         ),
+        deadlineAt: researchDeadline(session),
         signal: controller.signal,
         onEvent: (event) => {
           if (
@@ -594,9 +787,25 @@ export class ResearchService {
           }
           this.db.append({ sessionId, ...event });
         },
-        readEvidence: async (request) => this.evidence(sessionId, request),
+        readEvidence: async (request) =>
+          this.evidence(sessionId, request, turnNumber),
+      });
+      const output = await request.catch((error: unknown) => {
+        if (
+          error instanceof Error &&
+          "code" in error &&
+          error.code === "research_deadline_before_admission"
+        )
+          return undefined;
+        throw error;
       });
       const latest = this.db.require("research", sessionId);
+      if (!output) {
+        // Runtime setup yielded to controls, but the turn was never submitted.
+        if (latest.intent !== "run")
+          return this.settle(sessionId, { ...session, intent: latest.intent });
+        return this.stop(session, durationBudgetReached);
+      }
       if (
         !output.conversationId ||
         (latest.conversationId &&
@@ -606,9 +815,19 @@ export class ResearchService {
           "continuity_lost",
           "The provider did not preserve the exact research conversation ID.",
         );
-      const proposed = output.proposal
-        ? this.validateProposal(latest, output.proposal)
-        : undefined;
+      let proposed: AgentConfig | undefined;
+      let rejection: string | undefined;
+      try {
+        if (!output.control && !output.decision && !output.proposal)
+          throw new AppError(
+            "invalid_decision",
+            "The researcher did not return a control decision or proposal.",
+          );
+        if (output.proposal)
+          proposed = this.validateProposal(latest, output.proposal);
+      } catch (error) {
+        rejection = errorMessage(error);
+      }
       const disposition =
         output.disposition ??
         (output.decision === "keep" || output.decision === "discard"
@@ -618,74 +837,128 @@ export class ResearchService {
         output.control ??
         (output.decision === "stop" || !proposed ? "stop" : "continue");
       const best = this.metrics(latest, latest.bestRunId);
-      const keepEligible =
+      const acceptedKeep =
+        latest.intent !== "cancel" &&
+        !rejection &&
+        disposition === "keep" &&
         summary.eligibleOutcome !== null &&
         (best.eligibleOutcome === null ||
           summary.eligibleOutcome >= best.eligibleOutcome) &&
         summary.coverage >= best.coverage;
-      const repeated =
-        proposed &&
-        latest.runIds.some(
-          (runId) =>
-            digest(proposed) ===
-            digest(
-              managedAgent(savedTarget(this.db.require("run", runId).manifest)),
-            ),
-        );
+      const voluntaryStop =
+        control === "stop" &&
+        (latest.configuration.allowResearcherStop !== false ||
+          (output.stopCategory === "blocked" &&
+            Boolean(output.reason?.trim())));
+      const retainedRunId = acceptedKeep ? current.id : latest.bestRunId;
+      const pendingProposal = control === "continue" ? proposed : undefined;
+      const reason =
+        latest.intent === "cancel"
+          ? "Cancelled."
+          : (rejection ??
+            (voluntaryStop
+              ? output.reason?.trim() ||
+                "The researcher finished without another candidate."
+              : this.budgetReason({ ...latest, pendingProposal }, output)));
+      const outcome: ResearchOutcome = {
+        runId: current.id,
+        acceptedKeep,
+        retainedRunId,
+        control: reason ? "stop" : "continue",
+        reason,
+        rejection,
+      };
+      const cleanupError =
+        output.cleanup === "unavailable"
+          ? "Researcher cleanup failed. Restart the engine to recover."
+          : undefined;
+      // A drained decision remains final across Pause or a cleanup halt.
       session = {
         ...latest,
+        intent:
+          cleanupError && latest.intent === "run" ? "halt" : latest.intent,
         conversationId: output.conversationId,
         phase: "evaluating",
         pendingTurn: undefined,
-        turns: [...latest.turns, { input: message, output, createdAt: now() }],
-        ...(disposition === "keep" && keepEligible
-          ? { bestRunId: current.id }
+        turns: [
+          ...latest.turns,
+          {
+            invocation: turnNumber,
+            input: message,
+            output,
+            outcome,
+            createdAt: now(),
+          },
+        ],
+        bestRunId: retainedRunId,
+        pendingProposal: reason ? undefined : pendingProposal,
+        ...(rejection && latest.intent !== "cancel"
+          ? { error: rejection, status: "failed" as const }
           : {}),
-        pendingProposal: repeated || control === "stop" ? undefined : proposed,
+        ...(cleanupError ? { error: cleanupError } : {}),
         updatedAt: now(),
       };
-      this.db.update("research", session);
-      this.db.append({
-        sessionId,
-        type: "research.decision",
-        message: output.reason ?? output.message,
-        data: {
-          decision: output.decision ?? null,
-          disposition: disposition ?? null,
-          control,
-          acceptedKeep: disposition === "keep" && keepEligible,
-          selection: summary,
-          runId: current.id,
-          hasProposal: Boolean(proposed),
-        },
+      this.db.transaction(() => {
+        this.db.update("research", session);
+        this.db.append({
+          sessionId,
+          type: rejection ? "research.error" : "research.decision",
+          message: rejection ?? output.reason ?? output.message,
+          data: {
+            decision: output.decision ?? null,
+            disposition: disposition ?? null,
+            control,
+            acceptedKeep,
+            retainedRunId,
+            effectiveControl: outcome.control,
+            selection: summary,
+            runId: current.id,
+            hasProposal: Boolean(proposed),
+          },
+        });
+        if (cleanupError)
+          this.db.append({
+            sessionId,
+            type: "research.cleanup.unavailable",
+            message: cleanupError,
+          });
       });
       if (session.intent !== "run") return this.settle(sessionId);
-      if (
-        control === "stop" &&
-        (session.configuration.allowResearcherStop !== false ||
-          (output.stopCategory === "blocked" && Boolean(output.reason?.trim())))
-      )
-        return this.stop(
-          session,
-          output.reason ?? "The researcher finished without another candidate.",
-        );
-      if (session.runIds.length - 1 >= session.configuration.maxCandidates)
-        return this.stop(session, "Candidate budget reached.");
-      if (!session.pendingProposal) {
+      if (rejection) return;
+      if (reason) return this.stop(session, reason);
+      if (!session.pendingProposal)
         this.db.append({
           sessionId,
           type: "research.continuation.required",
-          message: repeated
-            ? "The proposed configuration has already been evaluated. Requesting a distinct candidate in the same conversation."
-            : "Early stopping is disabled or no candidate was provided. Requesting the next candidate in the same conversation.",
+          message:
+            "Early stopping is disabled or no candidate was provided. Requesting the next candidate in the same conversation.",
         });
-      }
     }
     this.settle(sessionId);
   }
-  private settle(sessionId: string): void {
-    const session = this.db.require("research", sessionId);
+  private settle(
+    sessionId: string,
+    session = this.db.require("research", sessionId),
+  ): void {
     if (isTerminal(session.status)) return;
+    if (session.intent === "cancel" && session.currentRunId) {
+      if (
+        session.turns.at(-1)?.output.cleanup === "unavailable" &&
+        this.runtime.localCleanupBlocked
+      )
+        return;
+      const child = this.db.require("run", session.currentRunId);
+      // Startup reconciles the child's resources before recovering its parent.
+      if (child.cleanupPending || child.status === "cancelling") {
+        if (child.error && child.error !== session.error)
+          this.db.update("research", {
+            ...session,
+            error: child.error,
+            updatedAt: now(),
+          });
+        return;
+      }
+    }
     const status =
       session.intent === "cancel"
         ? "cancelled"
@@ -704,10 +977,10 @@ export class ResearchService {
   }
   async close(): Promise<void> {
     this.closing = true;
-    for (const sessionId of this.jobs.keys()) {
+    await stopAndDrain(this.jobs, (sessionId) => {
       const session = this.db.require("research", sessionId);
-      if (!isTerminal(session.status)) this.control(sessionId, "halt");
-    }
-    await this.waitForIdle();
+      if (allowedActions(session.status).includes("halt"))
+        this.control(sessionId, "halt");
+    });
   }
 }

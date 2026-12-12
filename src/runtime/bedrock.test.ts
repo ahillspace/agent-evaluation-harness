@@ -110,6 +110,13 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
         answer && !hasResult
           ? [
               {
+                reasoningContent: {
+                  reasoningText: { text: "Thinking", signature: "signed" },
+                },
+              },
+              { reasoningContent: { redactedContent: "AQID" } },
+              { text: "Submitting" },
+              {
                 toolUse: {
                   toolUseId: "answer1",
                   name: answer.toolSpec.name,
@@ -143,7 +150,7 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
         harness: "bedrock",
         model: "model:1",
         systemPrompt: "Evaluate public question",
-        settings: { maxTurns: 3 },
+        settings: { maxTurns: 1 },
         tools: [],
         connections: [
           {
@@ -177,6 +184,15 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
         JSON.parse(await readFile(path.join(directory, "answer.json"), "utf8")),
       ).toEqual({ answer: [{ value: 42 }] });
       expect(target.usage).toEqual({ inputTokens: 24, outputTokens: 6 });
+      expect(requests[1]?.body.messages[1]?.content.slice(0, 3)).toEqual([
+        {
+          reasoningContent: {
+            reasoningText: { text: "Thinking", signature: "signed" },
+          },
+        },
+        { reasoningContent: { redactedContent: "AQID" } },
+        { text: "Submitting" },
+      ]);
       expect(events.some((event) => event.type === "tool.completed")).toBe(
         true,
       );
@@ -196,6 +212,19 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
         role: "researcher",
         prompt: "First research turn",
       });
+      const interrupted = new AbortController();
+      await expect(
+        invokeBedrock({
+          ...input,
+          role: "researcher",
+          prompt: "Second research turn",
+          conversationId: first.conversationId,
+          signal: interrupted.signal,
+          onEvent(event) {
+            if (event.type === "conversation.created") interrupted.abort();
+          },
+        }),
+      ).rejects.toThrow();
       const second = await invokeBedrock({
         ...input,
         role: "researcher",

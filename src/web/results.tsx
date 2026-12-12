@@ -1,6 +1,13 @@
+import { useSetupCopyLink } from "./setup-source.js";
 import { savedTarget, targetLabel } from "../contracts/targets.js";
+import { suggestedName } from "./drafts.js";
 import { useState } from "react";
-import type { RunComparison, WorkspaceView } from "../contracts.js";
+import {
+  runStatuses,
+  type RunComparison,
+  type RunSummary,
+  type WorkspaceView,
+} from "../contracts.js";
 import { command, useResource } from "./api.js";
 import { JudgeSavedAnswers } from "./judge-saved.js";
 import { RunOutcomes } from "./run-outcomes.js";
@@ -22,6 +29,13 @@ import {
   date,
 } from "./ui.js";
 
+function displayedPassId(run: RunSummary) {
+  return (
+    selectedAssessment(run.assessmentPasses ?? [], run.selectedAssessmentPassId)
+      ?.id ?? null
+  );
+}
+
 export function Results({
   workspace,
   refresh,
@@ -29,13 +43,20 @@ export function Results({
   workspace: WorkspaceView;
   refresh: () => void;
 }) {
+  const copyLink = useSetupCopyLink();
   const [offset, setOffset] = useState(0);
   const [judgingRunId, setJudgingRunId] = useState<string | null>(null);
-  const [scoreSelections, setScoreSelections] = useState<
-    Record<string, string>
-  >({});
-  const page = useResource("runs.list", { limit: 100, offset }, 5000);
-  const [selected, setSelected] = useState<string[]>([]),
+  const [scoreRevision, setScoreRevision] = useState(0);
+  const page = useResource("runs.list", { limit: 100, offset }, 5000, true, {
+    refreshOn: String(scoreRevision),
+  });
+  const refreshScores = () => {
+    // Keep rows mounted for keyboard focus, but only compare confirmed scores.
+    setScoreRevision((revision) => revision + 1);
+    refresh();
+  };
+  const [selectionSaves, setSelectionSaves] = useState(0);
+  const [checked, setChecked] = useState<Record<string, string | null>>({}),
     [query, setQuery] = useState(""),
     [status, setStatus] = useState("");
   const [error, setError] = useState<unknown>(null),
@@ -43,10 +64,30 @@ export function Results({
     [exported, setExported] = useState<{ id: string; value: unknown } | null>(
       null,
     ),
-    [saving, setSaving] = useState<string | null>(null),
-    [name, setName] = useState(""),
+    [saving, setSaving] = useState<{ id: string; name: string } | null>(null),
     [pending, setPending] = useState(false);
-  const runs = (page.data?.runs ?? workspace.runs).filter(
+  const initialRuns =
+    offset === 0 && scoreRevision === 0 ? workspace.runs : undefined;
+  const currentRuns = page.error ? undefined : (page.data?.runs ?? initialRuns);
+  const scoresReady = !!page.data && !page.stale && !page.error;
+  // Remember off-page choices, but always compare the scores currently shown.
+  const selected = Object.keys(checked);
+  const expectedPassIds = { ...checked };
+  for (const run of currentRuns ?? []) {
+    if (Object.hasOwn(checked, run.id))
+      expectedPassIds[run.id] = displayedPassId(run);
+  }
+  const changePage = (nextOffset: number) => {
+    setChecked(expectedPassIds);
+    setOffset(nextOffset);
+  };
+  const comparisonIsCurrent =
+    scoresReady &&
+    comparison?.rows.length === selected.length &&
+    comparison.rows.every(
+      (row) => row.assessmentPass?.id === expectedPassIds[row.runId],
+    );
+  const runs = (currentRuns ?? []).filter(
     (run) =>
       `${run.name} ${run.bankName} ${run.target ? targetLabel(run.target) : run.model}`
         .toLowerCase()
@@ -59,16 +100,13 @@ export function Results({
         title="Results"
         description="Review evidence, compare runs, and reuse configurations."
       />
-      <ErrorNotice error={error ?? page.error} />
+      <ErrorNotice error={error} />
       {judgingRunId && (
         <JudgeSavedAnswers
           runId={judgingRunId}
           workspace={workspace}
           onClose={() => setJudgingRunId(null)}
-          onSaved={() => {
-            refresh();
-            page.refresh();
-          }}
+          onSaved={refreshScores}
         />
       )}
       {workspace.runs.length ? (
@@ -86,28 +124,30 @@ export function Results({
               onChange={(event) => setStatus(event.target.value)}
             >
               <option value="">All statuses</option>
-              {[
-                "queued",
-                "running",
-                "paused",
-                "halted",
-                "completed",
-                "failed",
-                "cancelled",
-              ].map((value) => (
+              {runStatuses.map((value) => (
                 <option key={value}>{value}</option>
               ))}
             </select>
             <button
               className="button secondary"
-              disabled={selected.length < 2 || pending}
+              disabled={
+                !scoresReady ||
+                selected.length < 2 ||
+                pending ||
+                selectionSaves > 0
+              }
               onClick={() => {
                 setPending(true);
+                setError(null);
                 void command("runs.compare", {
                   runIds: selected,
+                  expectedPassIds,
                 })
                   .then(setComparison)
-                  .catch(setError)
+                  .catch((cause) => {
+                    setError(cause);
+                    refreshScores();
+                  })
                   .finally(() => setPending(false));
               }}
             >
@@ -131,21 +171,22 @@ export function Results({
                   <th>Actions</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody aria-busy={!scoresReady && !page.error}>
                 {runs.map((run) => (
                   <tr key={run.id}>
                     <td>
                       <input
                         type="checkbox"
                         aria-label={`Select ${run.name} for comparison`}
-                        checked={selected.includes(run.id)}
-                        onChange={(event) =>
-                          setSelected((ids) =>
-                            event.target.checked
-                              ? [...ids, run.id]
-                              : ids.filter((id) => id !== run.id),
-                          )
-                        }
+                        checked={Object.hasOwn(checked, run.id)}
+                        disabled={pending}
+                        onChange={(event) => {
+                          const next = { ...expectedPassIds };
+                          if (event.target.checked)
+                            next[run.id] = displayedPassId(run);
+                          else delete next[run.id];
+                          setChecked(next);
+                        }}
                       />
                     </td>
                     <td>
@@ -179,32 +220,27 @@ export function Results({
                       <AssessmentSelector
                         runId={run.id}
                         passes={run.assessmentPasses ?? []}
-                        selectedId={
-                          scoreSelections[run.id] ??
-                          run.selectedAssessmentPassId
-                        }
+                        selectedId={run.selectedAssessmentPassId}
                         label={`Saved score for ${run.name}`}
-                        onSaved={(id) => {
-                          setScoreSelections((current) => ({
-                            ...current,
-                            [run.id]: id,
-                          }));
-                          page.refresh();
-                          refresh();
-                        }}
+                        disabled={pending || !scoresReady}
+                        onSavingChange={(active) =>
+                          setSelectionSaves(
+                            (count) => count + (active ? 1 : -1),
+                          )
+                        }
+                        onSaved={refreshScores}
                       />
                       <AssessmentScore
                         pass={selectedAssessment(
                           run.assessmentPasses ?? [],
-                          scoreSelections[run.id] ??
-                            run.selectedAssessmentPassId,
+                          run.selectedAssessmentPassId,
                         )}
                       />
                     </td>
                     <td>
                       <div className="row-actions">
                         <a
-                          href={`#/run?source=${run.id}`}
+                          href={copyLink("source", run.id)}
                           title="Reuse frozen configuration"
                         >
                           Reuse
@@ -225,12 +261,7 @@ export function Results({
                             >
                               Score saved answers
                             </button>
-                            <button
-                              onClick={() => {
-                                setSaving(run.id);
-                                setName(`${run.name} configuration`);
-                              }}
-                            >
+                            <button onClick={() => setSaving(run)}>
                               Save blueprint
                             </button>
                             <button
@@ -255,8 +286,23 @@ export function Results({
               </tbody>
             </table>
           </div>
-          {!runs.length && (
-            <p className="panel-body subtle">No runs match these filters.</p>
+          {!currentRuns ? (
+            <div className="panel-body">
+              {page.error ? (
+                <>
+                  <ErrorNotice error={page.error} />
+                  <button className="button secondary" onClick={page.refresh}>
+                    Retry
+                  </button>
+                </>
+              ) : (
+                <p role="status">Loading saved runs...</p>
+              )}
+            </div>
+          ) : (
+            !runs.length && (
+              <p className="panel-body subtle">No runs match these filters.</p>
+            )
           )}
           <div className="pagination">
             <span>
@@ -268,14 +314,14 @@ export function Results({
               <button
                 className="button secondary"
                 disabled={offset === 0}
-                onClick={() => setOffset(Math.max(0, offset - 100))}
+                onClick={() => changePage(Math.max(0, offset - 100))}
               >
                 Previous
               </button>
               <button
                 className="button secondary"
                 disabled={page.data?.nextOffset == null}
-                onClick={() => setOffset(page.data?.nextOffset ?? offset)}
+                onClick={() => changePage(page.data?.nextOffset ?? offset)}
               >
                 Next
               </button>
@@ -316,7 +362,7 @@ export function Results({
                 <div className="actions">
                   <a
                     className="button secondary"
-                    href={`#/run?blueprint=${blueprint.id}`}
+                    href={copyLink("blueprint", blueprint.id)}
                   >
                     Use blueprint
                   </a>
@@ -344,7 +390,14 @@ export function Results({
             Comparison uses saved evidence. Different question sets or
             evaluation bases require careful interpretation.
           </p>
-          <Comparison value={comparison} />
+          {comparisonIsCurrent ? (
+            <Comparison value={comparison} />
+          ) : (
+            <p role="alert">
+              The saved scores changed or could not be refreshed. Check the
+              selected scores and compare again.
+            </p>
+          )}
         </Modal>
       )}
       {exported && (
@@ -367,33 +420,64 @@ export function Results({
         </Modal>
       )}
       {saving && (
-        <Modal title="Save reusable blueprint" onClose={() => setSaving(null)}>
-          <Field label="Blueprint name">
-            <input
-              aria-label="Blueprint name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </Field>
-          <button
-            className="button primary"
-            disabled={pending || !name.trim()}
-            onClick={() => {
-              setPending(true);
-              void command("blueprints.save", { name, runId: saving })
-                .then(() => {
-                  setSaving(null);
-                  refresh();
-                })
-                .catch(setError)
-                .finally(() => setPending(false));
-            }}
-          >
-            {pending ? "Saving..." : "Save blueprint"}
-          </button>
-        </Modal>
+        <SaveBlueprint
+          run={saving}
+          onClose={() => setSaving(null)}
+          onSaved={refresh}
+        />
       )}
     </>
+  );
+}
+
+function SaveBlueprint({
+  run,
+  onClose,
+  onSaved,
+}: {
+  run: { id: string; name: string };
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState(() =>
+    suggestedName(run.name, "configuration"),
+  );
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  return (
+    <Modal
+      title="Save reusable blueprint"
+      onClose={() => {
+        if (!pending) onClose();
+      }}
+    >
+      <ErrorNotice error={error} />
+      <Field label="Blueprint name">
+        <input
+          aria-label="Blueprint name"
+          value={name}
+          disabled={pending}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </Field>
+      <button
+        className="button primary"
+        disabled={pending || !name.trim()}
+        onClick={() => {
+          setPending(true);
+          setError(null);
+          void command("blueprints.save", { name, runId: run.id })
+            .then(() => {
+              onClose();
+              onSaved();
+            })
+            .catch(setError)
+            .finally(() => setPending(false));
+        }}
+      >
+        {pending ? "Saving..." : "Save blueprint"}
+      </button>
+    </Modal>
   );
 }
 
@@ -461,12 +545,14 @@ function Comparison({ value }: { value: RunComparison }) {
               questionDigest,
               evaluatorRevisionId,
               scoreSetId,
+              assessmentPass,
             }) => ({
               runId,
               bankRevisionId,
               questionDigest,
               evaluatorRevisionId,
               scoreSetId,
+              assessmentPassId: assessmentPass?.id,
             }),
           )}
         />

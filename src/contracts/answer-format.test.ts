@@ -158,3 +158,45 @@ it("advertises and validates up to 10000 collection items without changing value
     );
   }
 });
+
+it("advertises the same datetime precision, separator and offset limits at every position", () => {
+  const cell = { type: "datetime", name: "when", nullable: false } as const;
+  const scalar = answerFormatSchema.parse({
+    type: "scalar",
+    valueType: cell.type,
+    nullable: false,
+  });
+  const list = answerFormatSchema.parse({
+    type: "list",
+    itemType: cell.type,
+    nullable: false,
+  });
+  const table = answerFormatSchema.parse({ type: "table", columns: [cell] });
+  const schema = answerFormatJsonSchema(scalar) as { pattern: string };
+  expect(schema).toMatchObject({
+    format: "date-time",
+    pattern: expect.any(String),
+  });
+  expect(answerFormatJsonSchema(list)).toMatchObject({ items: schema });
+  expect(answerFormatJsonSchema(table)).toMatchObject({
+    items: { properties: { when: schema } },
+  });
+  const pattern = new RegExp(schema.pattern);
+  for (const [stamp, ok] of [
+    ["2026-01-01T10:00:00-00:00", false],
+    ["2026-01-01T10:00:00.1234567890Z", false],
+    ["2026-01-01 10:00:00Z", false],
+    ["2026-01-01T10:00:00.123456789+00:00", true],
+    ["2026-01-01t10:00:00-00:30", true],
+  ] as const) {
+    expect(pattern.test(stamp)).toBe(ok);
+    for (const validation of [
+      validateSubmittedAnswer(scalar, stamp),
+      validateSubmittedAnswer(list, [stamp]),
+      validateSubmittedAnswer(table, [{ when: stamp }]),
+    ]) {
+      expect(validation.ok).toBe(ok);
+      if (!ok) expect(validation.error).toMatch(/offset.*9 fractional/i);
+    }
+  }
+});

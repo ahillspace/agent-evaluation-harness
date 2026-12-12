@@ -13,6 +13,7 @@ export interface PassJudgment {
   resultId: string;
   attemptId?: string;
   status: JudgmentStatus;
+  reason?: "unsupported_evidence" | "pending_original";
   explanation: string;
   usage?: {
     inputTokens?: number;
@@ -21,6 +22,11 @@ export interface PassJudgment {
     costUsd?: number;
   };
   jevAssessmentId?: string;
+  attempts?: Json;
+  contextWindow?: "standard" | "long";
+  requestId?: string;
+  usageReports?: UsageReport[];
+  flaggedReferenceQuestionId?: string;
   request?: Json;
   response?: Json;
   evidenceHash?: string;
@@ -56,6 +62,7 @@ export interface AssessmentPass {
   parentPassId?: string;
   basis: {
     bankRevisionId: string;
+    bankRevisionNumber?: number;
     evaluatorRevisionId: string;
     eligibleResultIds: string[];
     excludedResultIds: string[];
@@ -94,14 +101,12 @@ export interface UsageReport {
   pending?: boolean;
 }
 export interface UsageReporting {
-  uncachedInputTokens?: { reported: number; missing: number; pending: number };
   inputTokens: { reported: number; missing: number; pending: number };
   outputTokens: { reported: number; missing: number; pending: number };
   cachedInputTokens: { reported: number; missing: number; pending: number };
   costUsd: { reported: number; missing: number; pending: number };
 }
 export interface UsageTotals {
-  uncachedInputTokens?: number | null;
   inputTokens: number | null;
   outputTokens: number | null;
   cachedInputTokens?: number | null;
@@ -147,11 +152,13 @@ export interface BankFinding {
   createdAt: string;
   runId?: string;
   resultId?: string;
+  attemptId?: string;
   passId?: string;
   resolution?: {
     note: string;
     reviewer: string;
     createdAt: string;
     bankRevisionId?: string;
+    evaluatorRevisionId?: string;
   };
 }

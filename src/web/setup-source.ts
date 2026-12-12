@@ -1,6 +1,14 @@
+import { useState } from "react";
 import type { Blueprint, ResearchInput, RunRecord } from "../contracts.js";
 import { restoreSetup, type SetupDraft } from "./drafts.js";
 import { restoreResearchSetup } from "./setup-draft.js";
+
+/** Retain the copy identity on reload and renew it on each visit to the source. */
+export function useSetupCopyLink() {
+  const [copyId] = useState(() => crypto.randomUUID());
+  return (kind: "source" | "blueprint", id: string) =>
+    `#/run?${kind}=${encodeURIComponent(id)}&copy=${copyId}`;
+}
 
 /** Restore public run settings through the same path for runs and their saved blueprints. */
 export async function hydrateSetupSource(

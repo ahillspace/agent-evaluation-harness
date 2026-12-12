@@ -1,0 +1,147 @@
+import { expect, it } from "vitest";
+import { evaluatorSettingsSchema, type Json } from "../contracts.js";
+import { deriveAnswerFormat } from "../contracts/answer-format.js";
+import { grade } from "./scoring.js";
+
+const settings = (policy: unknown = {}) =>
+  evaluatorSettingsSchema.parse(policy);
+
+it("rejects lossy JSON decoding without losing exact quoted decimals", async () => {
+  const expected = { type: "numeric", value: 19.95 };
+  const format = deriveAnswerFormat(expected);
+  const exact = settings({ absoluteTolerance: 0 });
+  const decimal = "19.950000000000001";
+  expect(
+    (await grade(expected, decimal, { ...exact, mode: "json" }, format)).status,
+  ).toBe("incorrect");
+  expect(
+    (await grade(expected, '[{"total":19.950000000000001}]', exact, format))
+      .status,
+  ).toBe("incorrect");
+  expect(
+    (await grade({ ...expected, value: decimal }, decimal, exact, format))
+      .status,
+  ).toBe("correct");
+  expect(
+    (await grade(expected, '[{"total":1995e-2}]', exact, format)).status,
+  ).toBe("correct");
+  expect(
+    (await grade([null], "[1e400]", settings({ arrayOrderMatters: false })))
+      .status,
+  ).toBe("incorrect");
+});
+
+it("keeps ambiguous JSON as literal text instead of selecting the last duplicate", async () => {
+  const row = '{"count":2,"\\u0063ount":1}';
+  const cell = "[" + row + "]";
+  const typed = { type: "string", value: "other", aliases: [cell] };
+  const table = {
+    type: "table",
+    columns: [{ name: "count", type: "integer" }],
+    rows: [{ count: 1 }],
+  };
+  const status = async (expected: Json, answer: string) =>
+    (await grade(expected, answer, settings(), deriveAnswerFormat(expected)))
+      .status;
+  expect(await status({ count: 1 }, row)).toBe("incorrect");
+  expect(await status({ type: "numeric", value: 1 }, cell)).toBe("incorrect");
+  expect(await status(table, cell)).toBe("incorrect");
+  expect(await status(typed, cell)).toBe("correct");
+  expect(
+    await status([{ count: 2 }, { count: 1 }], '[{"count":2},{"count":1}]'),
+  ).toBe("correct");
+});
+
+it("grades literal text even when optional JSON decoding exceeds the parser stack", async () => {
+  const literal = "[".repeat(4096) + '{"a":1}' + "]".repeat(4096);
+  const reference = { type: "string", value: "ordinary" };
+  const format = deriveAnswerFormat(reference);
+  const matching = { ...reference, aliases: [literal] };
+  const policy = settings();
+  expect([
+    (await grade(matching, literal, policy, format)).status,
+    (await grade(reference, literal, policy, format)).status,
+    (await grade([1], literal, policy)).status,
+  ]).toEqual(["correct", "incorrect", "incorrect"]);
+});
+
+it("keeps null distinct from text after public format validation", async () => {
+  const reference = { type: "string", value: "null" };
+  const format = deriveAnswerFormat(reference);
+  const strict = settings({ mode: "text", representationPolicy: "strict" });
+  expect((await grade("NULL", null, settings(), format)).status).toBe(
+    "incorrect",
+  );
+  expect((await grade(reference, null, strict, format)).status).toBe(
+    "incorrect",
+  );
+  expect((await grade(null, "Null", strict)).status).toBe("incorrect");
+  expect((await grade(null, null, strict)).status).toBe("correct");
+  expect((await grade("42", 42, strict)).status).toBe("correct");
+});
+
+it("resolves unordered numeric lists by value even when one item is wrong", async () => {
+  const format = { type: "list", itemType: "integer", nullable: true } as const;
+  const policy = settings({ arrayOrderMatters: false });
+  const ids = [null, 0, ...Array.from({ length: 1420 }, (_, i) => i)];
+  const wrong = ids.with(-1, 3333);
+  for (const expected of [ids, ids.toReversed()])
+    expect((await grade(expected, wrong, policy, format)).status).toBe(
+      "incorrect",
+    );
+  expect((await grade(ids, ids.toReversed(), policy, format)).status).toBe(
+    "correct",
+  );
+  // Overlapping relative tolerances may require crossing sorted pairs.
+  expect(
+    (await grade([1, 2], [-2, 0], { ...policy, relativeTolerance: 2 }, format))
+      .status,
+  ).toBe("correct");
+});
+
+it("prefers matching literal text or aliases over one-cell decoding", async () => {
+  const value = '[{"city":"NY"}]';
+  const alias = '[{"sales":150}]';
+  const typed = { type: "string", value, aliases: [alias] };
+  const format = deriveAnswerFormat(typed);
+  const status = async (expected: Json, answer: string, policy = settings()) =>
+    (await grade(expected, answer, policy, format)).status;
+  expect(await status(typed, alias)).toBe("correct");
+  expect(await status(typed, value.toLowerCase())).toBe("correct");
+  expect(await status(value, value.toLowerCase())).toBe("correct");
+  expect(
+    await status(typed, value.toLowerCase(), settings({ mode: "text" })),
+  ).toBe("correct");
+  expect(
+    await status(typed, value.toLowerCase(), settings({ caseSensitive: true })),
+  ).toBe("incorrect");
+  expect(
+    await status(typed, value.toLowerCase(), settings({ mode: "exact" })),
+  ).toBe("incorrect");
+  expect(await status({ type: "string", value: "NY" }, value)).toBe("correct");
+});
+
+const custom = (expression: string) =>
+  grade(
+    1,
+    1,
+    settings({
+      mode: "custom",
+      code: "return {verdict:true,details:" + expression + "};",
+    }),
+  );
+it.each(["Date.now()", "Date()", "new Date()", "Math.random()"])(
+  "reports %s as unavailable in deterministic custom code",
+  async (expression) => {
+    expect(await custom(expression)).toMatchObject({
+      status: "error",
+      explanation: expect.stringMatching(/deterministic/i),
+    });
+  },
+);
+
+it("allows custom evaluators to handle provided dates", async () => {
+  expect(
+    await custom("new Date(Date.parse('2024-01-01T00:00:00Z')).toISOString()"),
+  ).toMatchObject({ status: "correct", details: "2024-01-01T00:00:00.000Z" });
+});

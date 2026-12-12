@@ -1,5 +1,7 @@
 import { z } from "zod";
-import type { Json } from "../contracts.js";
+import type { Json, RuntimePort } from "../contracts.js";
+import { modelIdSchema } from "../contracts/harnesses.js";
+import { containsCredential } from "./credential-check.js";
 
 export const MODEL_PROVIDERS = [
   "openai",
@@ -7,12 +9,13 @@ export const MODEL_PROVIDERS = [
   "openrouter",
   "amazon-bedrock",
 ] as const;
-const endpoint = z
+export const endpoint = z
   .string()
   .url()
   .refine((value) => {
-    const url = new URL(value);
+    const url = URL.parse(value);
     return (
+      !!url &&
       (url.protocol === "https:" ||
         (url.protocol === "http:" &&
           ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))) &&
@@ -28,11 +31,12 @@ const httpSettings = z
     authMode: z.enum(["api-key", "bearer"]).default("api-key"),
   })
   .strict();
+export const bedrockRegionPattern = /^[a-z]{2}(?:-[a-z]+)+-\d+$/;
 const bedrockSettings = z
   .object({
     baseUrl: endpoint.optional(),
     authMode: z.literal("bearer").default("bearer"),
-    region: z.string().regex(/^[a-z]{2}(?:-[a-z]+)+-\d+$/),
+    region: z.string().regex(bedrockRegionPattern),
   })
   .strict();
 export function modelProviderSettings(
@@ -120,5 +124,117 @@ export function providerProbe(
         ? { "anthropic-version": "2023-06-01" }
         : {}),
     },
+  };
+}
+
+const catalogId = modelIdSchema.regex(/^\S+$/);
+const catalogPage = z.object({
+  error: z.null().optional(),
+  data: z.array(
+    z.object({
+      id: catalogId,
+      name: z.string().nullish(),
+      display_name: z.string().nullish(),
+    }),
+  ),
+});
+const anthropicPage = catalogPage.extend({
+  has_more: z.boolean().optional(),
+  last_id: catalogId.nullish(),
+});
+
+export async function testModelConnection(
+  provider: string,
+  settings: Record<string, Json>,
+  key: string,
+): ReturnType<RuntimePort["testConnection"]> {
+  const probe = providerProbe(provider, settings, key);
+  if (!probe)
+    return {
+      ok: true,
+      message:
+        "Bedrock configuration is valid. The runtime endpoint does not offer model discovery; enter a model ID. Credentials are verified only when a run invokes that model.",
+      resources: {
+        models: [],
+        modelDiscovery: "unavailable",
+        credentialsVerified: false,
+      },
+    };
+  const signal = AbortSignal.timeout(20_000);
+  const models: { id: string; name: string; provider: string }[] = [];
+  const cursors = new Set<string>();
+  const url = new URL(probe.url);
+  let remaining = 4 * 1024 * 1024;
+  const invalid = {
+    ok: false,
+    message: "The provider returned an invalid or incomplete model catalog.",
+  };
+  // Keep all pages on the configured gateway, under one deadline and byte limit.
+  for (;;) {
+    const response = await fetch(url.href, {
+      redirect: "error",
+      headers: probe.headers,
+      signal,
+    }).catch(() => undefined);
+    if (!response)
+      return {
+        ok: false,
+        message:
+          "Could not reach the provider. Check the endpoint and credential format.",
+      };
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return {
+        ok: false,
+        message: `The provider rejected the request (HTTP ${response.status}).`,
+      };
+    }
+    if (!response.body) return invalid;
+    const chunks: Uint8Array[] = [];
+    let data: unknown;
+    try {
+      const reader = response.body.getReader();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        remaining -= value.byteLength;
+        if (remaining < 0) {
+          await reader.cancel();
+          return { ok: false, message: "The model catalog exceeds 4 MiB." };
+        }
+        chunks.push(value);
+      }
+      data = JSON.parse(
+        new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)),
+      );
+    } catch {
+      // Transport and parser diagnostics can contain credentials.
+      return invalid;
+    }
+    const parsed = (
+      provider === "anthropic" ? anthropicPage : catalogPage
+    ).safeParse(data);
+    if (!parsed.success) return invalid;
+    const page: z.infer<typeof anthropicPage> = parsed.data;
+    for (const { id, name, display_name } of page.data) {
+      if (containsCredential([id, name, display_name], [key])) return invalid;
+      models.push({ id, name: name ?? display_name ?? id, provider });
+    }
+    if (!page.has_more) break;
+    const cursor = page.last_id;
+    if (
+      !cursor ||
+      cursor !== page.data.at(-1)?.id ||
+      cursors.has(cursor) ||
+      cursors.size >= 20
+    )
+      return invalid;
+    cursors.add(cursor);
+    url.searchParams.set("after_id", cursor);
+  }
+  return {
+    ok: true,
+    message: "The provider accepted the credentials.",
+    resources: { models },
   };
 }

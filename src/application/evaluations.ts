@@ -1,53 +1,68 @@
+import {
+  authoredTask,
+  comparisonQuestions,
+  gradingQuestion,
+} from "./grading-questions.js";
 import type {
   Assessment,
+  AssessmentPass,
   BankRevision,
   AttemptRecord,
   EvaluationPreview,
   EvaluatorRevision,
   HumanReview,
   ResultRecord,
-  RunComparison,
   RunRecord,
   ScoreSet,
   ScoreSetSummary,
+  TargetOutput,
 } from "../contracts.js";
 import { AppError } from "../domain/errors.js";
 import { digest, id, now } from "../domain/identity.js";
 import { grade } from "../evaluation/scoring.js";
 import { Database } from "../storage/database.js";
-import { calibrateSettings } from "./calibration.js";
-import { savedTarget } from "../contracts/targets.js";
 import {
-  evaluatorEvidenceRequirement,
-  evidenceSupports,
-} from "../domain/evidence-requirements.js";
+  calibrateSettings,
+  validateCustomGraders,
+  validateQuestionPolicies,
+} from "./calibration.js";
+import { readEvaluatorDraft } from "./catalog.js";
+import { savedTarget } from "../contracts/targets.js";
+import { tableOrdering } from "../contracts/evaluation-guidance.js";
+import {
+  evaluatorEvidenceIssue,
+  judgeExcluded,
+} from "./evidence-requirements.js";
 
-function scoredAssessments(assessments: Assessment[]): Assessment[] {
-  return assessments.filter((a) =>
-    ["correct", "incorrect"].includes(a.deterministic.status),
-  );
+export const originalScoreSetPrefix = "original_";
+export function originalScoreSetId(runId: string): string {
+  return originalScoreSetPrefix + runId;
 }
-export function gradedCount(assessments: Assessment[]): number {
-  return scoredAssessments(assessments).length;
+
+export function supportedEvaluatorSettings(
+  run: RunRecord,
+  evaluator: EvaluatorRevision,
+  questionId: string,
+  scope: TargetOutput["evidenceScope"],
+) {
+  const effective = {
+    ...evaluator.settings,
+    ...evaluator.settings.questionOverrides[questionId],
+  };
+  const observation =
+    scope ??
+    (savedTarget(run.manifest).kind === "external"
+      ? "answer-only"
+      : "internal-activity");
+  return evaluatorEvidenceIssue(effective, observation) ? undefined : effective;
 }
-export function unscorableCount(assessments: Assessment[]): number {
-  return assessments.filter(
-    (item) => item.deterministic.status === "unscorable",
-  ).length;
-}
-export function accuracy(assessments: Assessment[]): number | null {
-  const valid = scoredAssessments(assessments);
-  return valid.length
-    ? valid.filter((a) => a.deterministic.status === "correct").length /
-        valid.length
-    : null;
-}
+
 export class EvaluationService {
   constructor(private readonly db: Database) {}
-  summaries(runId: string): ScoreSetSummary[] {
+  summaries(run: RunRecord): ScoreSetSummary[] {
+    const runId = run.id;
     const saved = this.db.scoreSetSummaries(runId);
     if (!saved.some((scores) => scores.kind === "original")) {
-      const run = this.db.require("run", runId);
       const {
         settings: _settings,
         calibration,
@@ -66,7 +81,7 @@ export class EvaluationService {
           : {}),
       };
       saved.unshift({
-        id: `original_${runId}`,
+        id: originalScoreSetId(runId),
         runId,
         evaluator,
         createdAt: run.createdAt,
@@ -78,24 +93,22 @@ export class EvaluationService {
     return saved;
   }
   async recover(): Promise<void> {
-    for (const result of this.db.list("result", { status: "completed" })) {
-      if (
-        !result.completedAttemptId ||
-        this.db
-          .list("assessment", { resultId: result.id })
-          .some(
-            (assessment) => assessment.attemptId === result.completedAttemptId,
-          )
-      )
-        continue;
+    for (const result of this.db.completedResultsMissingAssessments()) {
       const run = this.db.require("run", result.runId);
       const attempt = this.db.require("attempt", result.completedAttemptId);
       const assessment = await this.assess(run, result, attempt);
-      if (run.manifest.judge.enabled)
-        assessment.judgeRequest = this.db.judgeRequest(attempt.id);
-      if (run.manifest.judge.enabled)
-        assessment.judgeError =
-          "The engine stopped before the judge assessment was saved. Deterministic grading was recovered without another model call.";
+      if (run.manifest.judge.enabled) {
+        const request = this.db.judgeRequest(attempt.id);
+        if (request !== undefined) assessment.judgeRequest = request;
+        if (
+          request !== undefined ||
+          !judgeExcluded(run.manifest.evaluator.settings, result.questionId)
+        ) {
+          if (request === undefined) assessment.judgeSkipped = true;
+          assessment.judgeError =
+            "The engine stopped before the judge assessment was saved. Deterministic grading was recovered without another model call.";
+        }
+      }
       this.db.insert(
         "assessment",
         { ...assessment, id: id("assessment"), runId: run.id },
@@ -109,10 +122,10 @@ export class EvaluationService {
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
-    for (const run of this.db.list("run", {
-      status: ["completed", "cancelled"],
-    }))
-      this.sealOriginal(run.id);
+    for (const runId of this.db.runsMissingOriginalScores(
+      originalScoreSetPrefix,
+    ))
+      this.sealOriginal(runId);
   }
   async assess(
     run: RunRecord,
@@ -121,40 +134,32 @@ export class EvaluationService {
     evaluator = run.manifest.evaluator,
     referenceBank?: BankRevision,
   ): Promise<Assessment> {
-    const question = (referenceBank?.questions ?? run.manifest.questions).find(
-      (q) => q.id === result.questionId,
-    );
-    if (!question || !attempt.output || attempt.status !== "completed")
+    const question = gradingQuestion(run, result.questionId, referenceBank);
+    if (!attempt.output || attempt.status !== "completed")
       throw new AppError(
         "evidence_unavailable",
         "The result has no completed, sealed answer.",
       );
-    if (attempt.evidenceHash !== digest(attempt.output))
+    if (!this.db.verifyAttemptEvidence(attempt))
       throw new AppError(
         "evidence_integrity",
         "The saved answer does not match its sealed evidence hash.",
       );
-    const effective = {
-      ...evaluator.settings,
-      ...evaluator.settings.questionOverrides[question.id],
-    };
-    const observation =
-      attempt.output.evidenceScope ??
-      (savedTarget(run.manifest).kind === "external"
-        ? "answer-only"
-        : "internal-activity");
+    const effective = supportedEvaluatorSettings(
+      run,
+      evaluator,
+      question.id,
+      attempt.output.evidenceScope,
+    );
     return {
       resultId: result.id,
       attemptId: attempt.id,
-      deterministic: evidenceSupports(
-        observation,
-        evaluatorEvidenceRequirement(effective),
-      )
+      deterministic: effective
         ? await grade(
             question.expected,
             attempt.output.answer,
             effective,
-            observation === "answer-only" ? question.answerFormat : undefined,
+            question.answerFormat,
           )
         : {
             status: "unavailable",
@@ -163,14 +168,14 @@ export class EvaluationService {
           },
     };
   }
-  original(runId: string): ScoreSet {
-    const saved = this.db
-      .list("scoreSet", { runId })
-      .find((s) => s.kind === "original");
+  original(input: string | RunRecord): ScoreSet {
+    const runId = typeof input === "string" ? input : input.id;
+    const saved = this.db.get("scoreSet", originalScoreSetId(runId));
     if (saved) return saved;
-    const run = this.db.require("run", runId);
+    const run =
+      typeof input === "string" ? this.db.require("run", input) : input;
     return {
-      id: `original_${runId}`,
+      id: originalScoreSetId(runId),
       runId,
       evaluator: run.manifest.evaluator,
       createdAt: run.createdAt,
@@ -217,14 +222,98 @@ export class EvaluationService {
     });
     return scoreSet;
   }
+  async validateSavedPolicies(
+    run: RunRecord,
+    evaluator: EvaluatorRevision,
+    referenceBank: BankRevision | undefined,
+    source: AssessmentPass["source"],
+    results: ResultRecord[],
+  ): Promise<void> {
+    const questions = comparisonQuestions(run, results, referenceBank).map(
+      ({ reference }) => reference,
+    );
+    if (referenceBank) {
+      const authored = new Map(
+        run.manifest.bank.questions.map((q) => [q.id, q]),
+      );
+      for (const reference of questions) {
+        const original = authored.get(reference.id);
+        const launchSettings = {
+          ...run.manifest.evaluator.settings,
+          ...run.manifest.evaluator.settings.questionOverrides[reference.id],
+        };
+        if (
+          !original ||
+          digest(authoredTask(reference)) !== digest(authoredTask(original)) ||
+          digest(tableOrdering(launchSettings, reference.expected)) !==
+            digest(tableOrdering(launchSettings, original.expected))
+        )
+          throw new AppError(
+            "incompatible_basis",
+            `Question ${reference.id} changed. Corrected references must preserve the original question, context, tags, answer format and grading guidance.`,
+          );
+      }
+    }
+    if (source !== "deterministic" && source !== "jev") return;
+    const answered = new Set(
+      results
+        .filter((result) => result.completedAttemptId)
+        .map((r) => r.questionId),
+    );
+
+    const { settings } = evaluator;
+    const selected = questions.filter(
+      (q) =>
+        answered.has(q.id) &&
+        (source !== "jev" || !judgeExcluded(settings, q.id)),
+    );
+    validateQuestionPolicies(selected, settings);
+    if (
+      source !== "deterministic" ||
+      !selected.some(
+        (q) =>
+          (settings.questionOverrides[q.id]?.mode ?? settings.mode) ===
+          "custom",
+      )
+    )
+      return;
+    // An unsupported answer stays unavailable. Only compile code that could run.
+    const scopes = this.db.attemptEvidenceScopes(run.id);
+    const supported = new Set<string>();
+    for (const { questionId, completedAttemptId } of results) {
+      if (
+        completedAttemptId &&
+        !supported.has(questionId) &&
+        supportedEvaluatorSettings(
+          run,
+          evaluator,
+          questionId,
+          scopes.get(completedAttemptId)?.scope,
+        )
+      )
+        supported.add(questionId);
+    }
+    await validateCustomGraders(
+      selected.filter((q) => supported.has(q.id)),
+      settings,
+    );
+  }
   private async assessSaved(
     run: RunRecord,
     evaluator: EvaluatorRevision,
     referenceBank?: BankRevision,
   ): Promise<Assessment[]> {
-    const results = this.db
-      .list("result", { runId: run.id, status: "completed" })
-      .filter((r) => r.completedAttemptId);
+    const slots = this.db.list("result", { runId: run.id });
+    await this.validateSavedPolicies(
+      run,
+      evaluator,
+      referenceBank,
+      "deterministic",
+      slots,
+    );
+    const results = slots.filter(
+      (r) => r.status === "completed" && r.completedAttemptId,
+    );
     if (!results.length)
       throw new AppError(
         "evidence_unavailable",
@@ -245,7 +334,7 @@ export class EvaluationService {
     }
     return assessments;
   }
-  private referenceBasis(
+  referenceBasis(
     run: RunRecord,
     bankRevisionId?: string,
   ): BankRevision | undefined {
@@ -256,42 +345,40 @@ export class EvaluationService {
         "incompatible_basis",
         "The reference revision belongs to a different question bank.",
       );
-    for (const original of run.manifest.questions) {
-      const reference = bank.questions.find(
-        (question) => question.id === original.id,
-      );
-      if (
-        !reference ||
-        reference.text !== original.text ||
-        reference.context !== original.context
-      )
-        throw new AppError(
-          "incompatible_basis",
-          `Question ${original.id} is missing or its text or context changed. Corrected references must describe the original task.`,
-        );
-    }
     return bank;
   }
-  async calibrate(draftId: string, bankRevisionId?: string) {
-    const draft = this.db.require("evaluatorDraft", draftId);
-    const bank = this.db.require("bank", draft.bankId);
+  private calibrationReference(bankId: string, bankRevisionId?: string) {
+    const bank = this.db.require("bank", bankId);
     const reference = this.db.require(
       "bankRevision",
       bankRevisionId ?? bank.latestRevisionId,
     );
-    if (reference.bankId !== draft.bankId)
+    if (reference.bankId !== bankId)
       throw new AppError(
         "incompatible_basis",
         "The calibration reference belongs to a different question bank.",
       );
-    return calibrateSettings(reference, draft.settings);
+    return reference;
+  }
+  async calibrate(
+    draftId: string,
+    bankRevisionId?: string,
+    expectedVersion?: number,
+  ) {
+    const draft = readEvaluatorDraft(this.db, draftId, expectedVersion);
+    return calibrateSettings(
+      this.calibrationReference(draft.bankId, bankRevisionId),
+      draft.settings,
+    );
   }
   async preview(
     draftId: string,
     runIds: string[],
     bankRevisionId?: string,
+    expectedVersion?: number,
   ): Promise<EvaluationPreview> {
-    const draft = this.db.require("evaluatorDraft", draftId);
+    const draft = readEvaluatorDraft(this.db, draftId, expectedVersion);
+    const reference = this.calibrationReference(draft.bankId, bankRevisionId);
     const evaluator: EvaluatorRevision = {
       ...draft,
       number: 0,
@@ -341,21 +428,16 @@ export class EvaluationService {
           .filter((change) => digest(change.before) !== digest(change.after)),
       });
     }
-    const calibration = await this.calibrate(draftId, bankRevisionId);
-    const referenceBank = bankRevisionId
-      ? this.db.require("bankRevision", bankRevisionId)
-      : undefined;
-    const summary = referenceBank
-      ? (({ questions: _questions, ...metadata }) => metadata)(referenceBank)
-      : undefined;
+    const calibration = await calibrateSettings(reference, draft.settings);
+    const { questions: _questions, ...summary } = reference;
     return {
       draft,
       runs,
       calibration,
-      ...(summary ? { referenceBank: summary } : {}),
+      ...(bankRevisionId ? { referenceBank: summary } : {}),
     };
   }
-  publish(runId: string, scoreSetId: string): ScoreSet {
+  async publish(runId: string, scoreSetId: string): Promise<ScoreSet> {
     const scores = this.db.require("scoreSet", scoreSetId);
     if (scores.runId !== runId)
       throw new AppError(
@@ -363,109 +445,70 @@ export class EvaluationService {
         "This score set belongs to a different run.",
       );
     if (scores.published) return scores;
+    // A preview can predate validation changes and later answers in the same run.
+    const captured = new Map(
+      scores.assessments.map((a) => [a.resultId, a.attemptId]),
+    );
+    const results = this.db
+      .list("result", { runId })
+      .filter(
+        (r) =>
+          r.completedAttemptId && captured.get(r.id) === r.completedAttemptId,
+      );
+    if (results.length !== scores.assessments.length)
+      throw new AppError(
+        "evidence_unavailable",
+        "The saved score no longer matches its captured attempts.",
+      );
+    await this.validateSavedPolicies(
+      this.db.require("run", runId),
+      scores.evaluator,
+      scores.referenceBank,
+      "deterministic",
+      results,
+    );
     return this.db.update("scoreSet", { ...scores, published: true });
   }
   review(input: Omit<HumanReview, "id" | "createdAt">): HumanReview {
     this.db.require("run", input.runId);
     const result = this.db.require("result", input.resultId);
-    if (result.runId !== input.runId || !result.completedAttemptId)
+    if (
+      result.runId !== input.runId ||
+      result.status !== "completed" ||
+      !result.completedAttemptId
+    )
       throw new AppError(
         "evidence_unavailable",
         "Review requires a completed result from this run.",
       );
-    if (
-      input.scoreSetId &&
-      ![
-        this.original(input.runId),
-        ...this.db.list("scoreSet", { runId: input.runId }),
-      ].some((s) => s.id === input.scoreSetId)
-    )
-      throw new AppError(
-        "invalid_input",
-        "The score set does not belong to this run.",
+    if (input.scoreSetId) {
+      let included = this.db.scoreIncludesAttempt(
+        input.runId,
+        input.scoreSetId,
+        result.id,
+        result.completedAttemptId,
       );
+      // Before the original score is sealed, its assessments are saved individually.
+      if (
+        included === undefined &&
+        input.scoreSetId === originalScoreSetId(input.runId)
+      )
+        included = this.db.hasAssessment(result.id, result.completedAttemptId);
+      if (included === undefined)
+        throw new AppError(
+          "invalid_input",
+          "The score set does not belong to this run.",
+        );
+      if (!included)
+        throw new AppError(
+          "evidence_unavailable",
+          "This score does not include the completed answer for this result.",
+        );
+    }
     return this.db.insert(
       "review",
       { ...input, id: id("review"), createdAt: now() },
       true,
     );
-  }
-  compare(runIds: string[], evaluatorRevisionId?: string): RunComparison {
-    const warnings: string[] = [];
-    const rows = runIds.map((runId) => {
-      const run = this.db.require("run", runId);
-      const target = savedTarget(run.manifest);
-      const scores = evaluatorRevisionId
-        ? this.db
-            .list("scoreSet", { runId })
-            .filter(
-              (s) => s.evaluator.id === evaluatorRevisionId && s.published,
-            )
-            .at(-1)
-        : this.original(runId);
-      const results = this.db.list("result", { runId });
-      if (
-        scores &&
-        scores.assessments.filter((assessment) =>
-          ["correct", "incorrect"].includes(assessment.deterministic.status),
-        ).length !== results.length
-      )
-        warnings.push(
-          "Some runs have missing answers or unavailable deterministic assessments.",
-        );
-      return {
-        runId,
-        name: run.name,
-        target,
-        status: run.status,
-        model: target.kind === "managed" ? target.agent.model : null,
-        harness: target.kind === "managed" ? target.agent.harness : null,
-        bankRevisionId: run.manifest.bank.id,
-        questionDigest: digest({
-          slots: results
-            .map((result) => `${result.questionId}:${result.repetition}`)
-            .sort(),
-          targetQuestions: run.manifest.questions.map(
-            ({ expected: _expected, ...question }) => question,
-          ),
-          references: run.manifest.questions.map((question) => {
-            const reference = scores?.referenceBank?.questions.find(
-              (item) => item.id === question.id,
-            );
-            return {
-              id: question.id,
-              expected: reference ? reference.expected : question.expected,
-            };
-          }),
-        }),
-        evaluatorRevisionId: scores?.evaluator.id ?? null,
-        scoreSetId: scores?.id ?? null,
-        accuracy: scores ? accuracy(scores.assessments) : null,
-        graded: scores ? gradedCount(scores.assessments) : 0,
-        unscorable: scores ? unscorableCount(scores.assessments) : 0,
-        completed: results.filter((r) => r.status === "completed").length,
-        failed: results.filter((r) => r.status === "failed").length,
-        total: results.length,
-        repetitions: run.manifest.repetitions,
-      };
-    });
-    if (new Set(rows.map((r) => r.questionDigest)).size > 1)
-      warnings.push(
-        "Question sets, public answer formats, or expected answers differ.",
-      );
-    if (
-      new Set(rows.map((r) => r.evaluatorRevisionId)).size > 1 ||
-      rows.some((r) => r.evaluatorRevisionId === null)
-    )
-      warnings.push(
-        "Evaluator revisions differ or the selected revision has not been scored.",
-      );
-    if (rows.some((r) => r.status !== "completed"))
-      warnings.push("Some runs are incomplete.");
-    return {
-      comparable: warnings.length === 0,
-      warnings: [...new Set(warnings)],
-      rows,
-    };
   }
 }

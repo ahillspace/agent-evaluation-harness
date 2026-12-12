@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tableau Question Authoring"
+  short_description: "Write and verify one fair Tableau benchmark question"
+  default_prompt: "Use $tableau-question-authoring to author and independently validate one Tableau benchmark question."

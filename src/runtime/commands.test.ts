@@ -9,6 +9,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import {
   resolveCommand,
   resolveExecutable,
@@ -70,5 +71,37 @@ it.skipIf(process.platform === "win32")(
     expect(() => resolveExecutable("folder", { PATH: directory })).toThrow(
       "unavailable",
     );
+  },
+);
+
+it("resolves explicit relative commands from the engine directory and never searches PATH for paths", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "aeh-explicit-"));
+  directories.push(directory);
+  const name = path.join("missing", "provider.exe");
+  const shadow = path.join(directory, name);
+  await mkdir(path.dirname(shadow));
+  await writeFile(shadow, "fixture", { mode: 0o700 });
+  const env = { PATH: directory };
+  expect(() => resolveExecutable(name, env)).toThrow(/unavailable/);
+  const relative = path.relative(process.cwd(), shadow);
+  expect(resolveExecutable(relative, env)).toBe(shadow);
+  if (process.platform !== "win32") {
+    const absolute = "/missing/provider.exe";
+    expect(() => resolveCommand(absolute, [], env)).toThrow(/unavailable/);
+  }
+});
+
+it.skipIf(process.platform !== "win32")(
+  "never substitutes a PATH executable for a missing Windows drive-relative command",
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "aeh-drive-"));
+    directories.push(directory);
+    const name = `${randomUUID()}.exe`;
+    const shadow = path.join(directory, name);
+    await writeFile(shadow, "fixture");
+    const env = { PATH: directory };
+    const drive = path.parse(directory).root.slice(0, 2);
+    expect(resolveExecutable(name, env)).toBe(shadow);
+    expect(() => resolveExecutable(drive + name, env)).toThrow(/unavailable/);
   },
 );

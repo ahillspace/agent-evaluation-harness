@@ -16,37 +16,76 @@ import { AppError, errorMessage } from "../domain/errors.js";
 import { digest, id, now } from "../domain/identity.js";
 import { Database } from "../storage/database.js";
 import { savedTarget } from "../contracts/targets.js";
+import { jevTokenTotals, noJevUsage } from "../contracts/jev-usage.js";
+import { judgeExcluded } from "./evidence-requirements.js";
+import { UsageProjection } from "./usage-projection.js";
+import { checkResearchBudget } from "./research-budget.js";
+import { gradingQuestion } from "./grading-questions.js";
 
 export class JevService {
   constructor(
     private readonly db: Database,
     private readonly runtime: RuntimePort,
+    private readonly usage = new UsageProjection(
+      db,
+      runtime.normalizeRecordedUsage?.bind(runtime),
+    ),
   ) {}
   async recover(): Promise<void> {
-    for (const assessment of this.db.list("jevAssessment", {
-      status: "pending",
-    }))
+    for (;;) {
+      const [assessment] = this.db.list("jevAssessment", {
+        status: "pending",
+        limit: 1,
+      });
+      if (!assessment) break;
+      // Older writers saved the request before sending it, without an
+      // admission flag. Keep any evidence of provider work as a possible call.
+      const skipped =
+        assessment.admitted === false ||
+        (assessment.admitted === undefined &&
+          assessment.request === undefined &&
+          assessment.attempts === undefined &&
+          assessment.response === undefined &&
+          assessment.httpStatus === undefined &&
+          assessment.requestId === undefined &&
+          assessment.contextWindow === undefined &&
+          assessment.usage === undefined &&
+          assessment.usageReports === undefined);
+      // Only an explicit wait checkpoint proves that the next request did
+      // not start. Older pending retries may already have been dispatched.
+      const waiting = assessment.retryWaiting === true;
       this.db.update("jevAssessment", {
         ...assessment,
+        ...(skipped ? { admitted: false, usage: noJevUsage } : {}),
+        retryWaiting: undefined,
+        ...(waiting && assessment.usageReports
+          ? jevTokenTotals(assessment.usageReports)
+          : {
+              usageReports: assessment.usageReports?.map((report) =>
+                report.pending ? {} : report,
+              ),
+            }),
         status: "error",
         finishedAt: now(),
         reviewRequired: true,
         error: {
           code: "interrupted",
-          message:
-            "The engine stopped before the classification response was saved. Usage is unknown; the request was not retried.",
+          message: skipped
+            ? "Jev was interrupted before admission."
+            : waiting
+              ? "Jev was interrupted while waiting to retry. No further request was sent."
+              : "The engine stopped before the classification response was saved. Usage is unknown; the request was not retried.",
         },
       });
-    for (const attempt of this.db.list("attempt", { status: "completed" })) {
+    }
+    for (const attempt of this.db.missingOriginalJevAssessments()) {
       const run = this.db.require("run", attempt.runId);
       if (
         !run.manifest.jevJudge ||
-        this.db
-          .list("jevAssessment", { resultId: attempt.resultId })
-          .some(
-            (record) =>
-              record.attemptId === attempt.id && record.kind === "original",
-          )
+        judgeExcluded(
+          run.manifest.evaluator.settings,
+          this.db.require("result", attempt.resultId).questionId,
+        )
       )
         continue;
       await this.evaluate(
@@ -71,6 +110,20 @@ export class JevService {
     activate: boolean;
   }): JevProfileRevision {
     this.db.require("bank", input.bankId);
+    // Saved runs may refer to questions from an earlier revision of this bank.
+    const unknown = new Set(Object.keys(input.settings.questionOverrides));
+    if (unknown.size) {
+      for (const revision of this.db.list("bankRevision", {
+        bankId: input.bankId,
+      })) {
+        for (const question of revision.questions) unknown.delete(question.id);
+      }
+      if (unknown.size)
+        throw new AppError(
+          "invalid_input",
+          `Unknown question IDs in Jev overrides: ${[...unknown].join(", ")}.`,
+        );
+    }
     return this.db.transaction(() => {
       const revisions = this.db.list("jevProfile", { bankId: input.bankId });
       const profile = this.db.insert("jevProfile", {
@@ -147,25 +200,26 @@ export class JevService {
         "evidence_unavailable",
         "Jev requires a completed attempt from this Run.",
       );
-    if (digest(attempt.output) !== attempt.evidenceHash)
+    if (!this.db.verifyAttemptEvidence(attempt))
       throw new AppError(
         "evidence_integrity",
         "The sealed attempt evidence hash does not match.",
       );
     const result = this.db.require("result", attempt.resultId);
-    const question = (
-      basis?.referenceBank?.questions ?? run.manifest.questions
-    ).find((item) => item.id === result.questionId);
-    if (!question)
-      throw new AppError(
-        "evidence_unavailable",
-        "The frozen question is unavailable.",
-      );
+    const question = gradingQuestion(
+      run,
+      result.questionId,
+      basis?.referenceBank,
+    );
     const { expected, ...publicQuestion } = question;
-    const { questionOverrides, ...base } = (
-      basis?.evaluator ?? run.manifest.evaluator
-    ).settings;
+    const settings = (basis?.evaluator ?? run.manifest.evaluator).settings;
+    const { questionOverrides, ...base } = settings;
     const effective = { ...base, ...questionOverrides[question.id] };
+    if (judgeExcluded(settings, question.id))
+      throw new AppError(
+        "invalid_input",
+        `Question ${question.id} is excluded from Jev grading. ${effective.referenceNote ?? "The answer key needs review."}`,
+      );
     const {
       code: _code,
       calibrationExamples: _calibrationExamples,
@@ -188,13 +242,14 @@ export class JevService {
   }
   async preview(
     input: CommandInput<"jev.preview">,
+    signal: AbortSignal,
   ): Promise<JevAssessmentRecord> {
     const hash = digest(input);
     const key = input.idempotencyKey
       ? `jev:${input.idempotencyKey}`
       : undefined;
     if (key) {
-      const existing = this.db.idempotent(key, hash);
+      const existing = this.db.idempotent(key, hash, input);
       if (existing) return this.db.require("jevAssessment", existing.id);
     }
     const run = this.db.require("run", input.runId);
@@ -215,7 +270,7 @@ export class JevService {
       configuration,
       "rejudge",
       false,
-      new AbortController().signal,
+      signal,
       undefined,
       key ? { key, hash } : undefined,
     );
@@ -240,6 +295,7 @@ export class JevService {
     admissionError?: { code: string; message: string },
     idempotency?: { key: string; hash: string },
     basis?: { evaluator: EvaluatorRevision; referenceBank?: BankRevision },
+    onCreated?: (assessmentId: string) => void,
   ): Promise<JevAssessmentRecord> {
     const evidence = this.evidence(runId, attemptId, basis);
     const override =
@@ -285,6 +341,7 @@ export class JevService {
         createdAt: now(),
         kind,
         status: "pending",
+        admitted: false,
         published,
         configuration,
         configurationHash: digest(configuration),
@@ -296,6 +353,7 @@ export class JevService {
         evidence,
         criteria,
       });
+      onCreated?.(record.id);
       if (idempotency)
         this.db.remember(
           idempotency.key,
@@ -327,9 +385,10 @@ export class JevService {
           "unavailable",
           "No classification judge is configured.",
         );
-      const parent = run.researchSessionId
-        ? this.db.require("research", run.researchSessionId)
-        : undefined;
+      const parent =
+        kind === "original" && run.researchSessionId
+          ? this.db.researchBudget(run.researchSessionId)
+          : undefined;
       const timeoutMs = parent
         ? Math.max(
             1,
@@ -342,6 +401,17 @@ export class JevService {
           )
         : run.manifest.limits.timeoutMs;
       const target = savedTarget(run.manifest);
+      const checkBudget = () => {
+        if (!parent) return;
+        const reason = checkResearchBudget(
+          this.db,
+          this.usage,
+          parent,
+          0,
+          run.id,
+        );
+        if (reason) throw new AppError("budget_exhausted", reason);
+      };
       const result = await this.runtime.classifier.evaluate({
         configuration,
         criteria,
@@ -355,9 +425,28 @@ export class JevService {
         timeoutMs,
         signal,
         onRequest: (request) => {
+          checkBudget();
           record = this.db.update("jevAssessment", {
             ...record,
             request: jsonSchema.parse(request),
+            admitted: true,
+            contextWindow: "standard",
+          });
+        },
+        onRetry: (progress) => {
+          record = this.db.update("jevAssessment", {
+            ...record,
+            ...progress,
+            retryWaiting: true,
+          });
+        },
+        beforeRetry: (contextWindow) => {
+          checkBudget();
+          record = this.db.update("jevAssessment", {
+            ...record,
+            contextWindow,
+            retryWaiting: undefined,
+            usageReports: [...(record.usageReports ?? []), { pending: true }],
           });
         },
       });
@@ -367,6 +456,9 @@ export class JevService {
       record = this.db.update("jevAssessment", {
         ...record,
         ...result,
+        admitted: true,
+        retryWaiting: undefined,
+        usageReports: result.usageReports,
         status: "completed",
         finishedAt: now(),
         reviewRequired,
@@ -376,7 +468,10 @@ export class JevService {
         typeof error === "object" && error !== null
           ? (error as Record<string, unknown>)
           : {};
-      const provenance: Partial<JevAssessmentRecord> = {};
+      const provenance: Partial<JevAssessmentRecord> = {
+        retryWaiting: undefined,
+        usageReports: undefined,
+      };
       for (const field of ["request", "response", "attempts"] as const)
         if (detail[field] !== undefined) {
           const parsed = jsonSchema.safeParse(detail[field]);
@@ -395,8 +490,12 @@ export class JevService {
         provenance.usage = detail.usage as JevAssessmentRecord["usage"];
       if (detail.pricing)
         provenance.pricing = detail.pricing as JevAssessmentRecord["pricing"];
-      if (!record.request && !provenance.request)
-        provenance.usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+      if (Array.isArray(detail.usageReports))
+        provenance.usageReports =
+          detail.usageReports as JevAssessmentRecord["usageReports"];
+      if (provenance.usage || provenance.usageReports?.length)
+        provenance.admitted = true;
+      else if (!record.admitted) provenance.usage = noJevUsage;
       record = this.db.update("jevAssessment", {
         ...record,
         ...provenance,

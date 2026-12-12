@@ -1,6 +1,11 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import type { RunView } from "../contracts.js";
 import { command, navigate } from "./api.js";
+import {
+  clearRequestKey,
+  requestDigest,
+  reserveRequestKey,
+} from "./pending-requests.js";
 import { ErrorNotice, Modal } from "./ui.js";
 
 export const failureLabels: Record<string, string> = {
@@ -16,16 +21,80 @@ export const failureLabels: Record<string, string> = {
   unknown: "Cause not established",
 };
 
-export function RetryFailures({ view }: { view: RunView }) {
+export async function retryFailed(
+  workspaceId: string,
+  input: {
+    runId: string;
+    selectionDigest: string;
+    acknowledgeDuplicateWork: boolean;
+  },
+) {
+  const storageKey = `aeh.retry-failed.v1:${encodeURIComponent(workspaceId)}:${input.runId}`;
+  const idempotencyKey = reserveRequestKey(
+    storageKey,
+    await requestDigest(input),
+  );
+  const result = await command("runs.retry-failed", {
+    ...input,
+    idempotencyKey,
+  });
+  try {
+    clearRequestKey(storageKey, idempotencyKey);
+  } catch {
+    throw new Error(
+      `Retry run ${result.run.id} was saved, but its retry key could not be cleared. Check Results before retrying.`,
+    );
+  }
+  return result;
+}
+
+export function RetryFailures({
+  view,
+  workspaceId,
+}: {
+  view: RunView;
+  workspaceId?: string;
+}) {
+  const eligibility = view.retryEligibility;
+  if (
+    !eligibility ||
+    !view.results.some((result) => result.status === "failed")
+  )
+    return null;
+  // A live update that changes the selection requires a new confirmation and key.
+  return (
+    <RetrySelection
+      key={JSON.stringify([
+        workspaceId,
+        view.run.id,
+        eligibility.selectionDigest,
+      ])}
+      runId={view.run.id}
+      workspaceId={workspaceId}
+      eligibility={eligibility}
+    />
+  );
+}
+
+function RetrySelection({
+  runId,
+  workspaceId,
+  eligibility,
+}: {
+  runId: string;
+  workspaceId?: string;
+  eligibility: NonNullable<RunView["retryEligibility"]>;
+}) {
   const [open, setOpen] = useState(false);
   const [acknowledge, setAcknowledge] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>();
-  const key = useRef<string | undefined>(undefined);
-  const failed = view.results.filter((result) => result.status === "failed");
-  if (!failed.length) return null;
-  const settled = view.retryEligibility?.available ?? false;
-  const uncertain = view.retryEligibility?.requiresAcknowledgment ?? true;
+  const {
+    resultIds,
+    selectionDigest,
+    requiresAcknowledgment: uncertain,
+  } = eligibility;
+  const settled = eligibility.available && !!workspaceId && !!selectionDigest;
   return (
     <>
       <button
@@ -34,11 +103,11 @@ export function RetryFailures({ view }: { view: RunView }) {
         title={
           settled
             ? "Retry execution failures without repeating completed answers"
-            : (view.retryEligibility?.reason ?? "Retry is not available")
+            : (eligibility.reason ?? "Retry is not available")
         }
         onClick={() => setOpen(true)}
       >
-        Rerun failed questions ({failed.length})
+        Rerun failed questions ({resultIds.length})
       </button>
       {open && (
         <Modal
@@ -49,9 +118,9 @@ export function RetryFailures({ view }: { view: RunView }) {
         >
           <div className="stack">
             <p>
-              Retry {failed.length} unanswered questions using the same frozen
-              questions, agent settings, and evaluation rules. Completed answers
-              are excluded.
+              Retry {resultIds.length} unanswered questions using the same
+              frozen questions, agent settings, and evaluation rules. Completed
+              answers are excluded.
             </p>
             <p className="subtle">
               This creates a linked run. Original attempts, scores, and research
@@ -70,17 +139,18 @@ export function RetryFailures({ view }: { view: RunView }) {
                 </span>
               </label>
             )}
+            {!settled && <p className="notice">{eligibility.reason}</p>}
             <ErrorNotice error={error} />
             <button
               className="button primary"
-              disabled={pending || (uncertain && !acknowledge)}
+              disabled={!settled || pending || (uncertain && !acknowledge)}
               onClick={() => {
-                key.current ??= crypto.randomUUID();
+                if (!workspaceId || !selectionDigest) return;
                 setPending(true);
                 setError(undefined);
-                void command("runs.retry-failed", {
-                  runId: view.run.id,
-                  idempotencyKey: key.current,
+                void retryFailed(workspaceId, {
+                  runId,
+                  selectionDigest,
                   acknowledgeDuplicateWork: acknowledge,
                 })
                   .then((result) => navigate(`/observe/${result.run.id}`))

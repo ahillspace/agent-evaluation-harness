@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdir, readdir, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { publishLease } from "./initial-lease.js";
 import type {
   ProcessDriver,
   ProcessLaunch,
@@ -39,11 +40,12 @@ export class PosixProcessDriver implements ProcessDriver {
     return { recovered };
   }
   async prepare(id: string) {
-    await writeFile(
-      this.filename(id),
-      JSON.stringify({ version: 1, kind: "posix", id, state: "prepared" }),
-      { flag: "wx", mode: 0o600 },
-    );
+    await publishLease(this.filename(id), {
+      version: 1,
+      kind: "posix",
+      id,
+      state: "prepared",
+    });
   }
   async launch(input: ProcessLaunch): Promise<ProcessScope> {
     const entry = processEntry("posix-watchdog");

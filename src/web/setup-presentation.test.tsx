@@ -4,19 +4,27 @@ import { expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { EvaluationSettings } from "./evaluation-settings.js";
 import { AgentSettings } from "./agent-settings.js";
-import { initialSetup } from "./drafts.js";
+import {
+  createLaunch,
+  initialSetup,
+  restoreSetup,
+  type SetupDraft,
+} from "./drafts.js";
+import { judgeSchema, launchSchema } from "../contracts.js";
 
-it("keeps evidence requirements with the enabled judge and advanced limits collapsed", () => {
-  const html = renderToStaticMarkup(
+function renderEvaluation(draft: SetupDraft) {
+  return renderToStaticMarkup(
     <EvaluationSettings
-      draft={{ ...initialSetup(), judge: true }}
+      draft={draft}
       set={() => {}}
       setDraft={() => {}}
       evaluatorRevisions={[]}
       connections={[]}
-      refreshBank={() => {}}
     />,
   );
+}
+it("keeps evidence requirements with the enabled judge and advanced limits collapsed", () => {
+  const html = renderEvaluation({ ...initialSetup(), judge: true });
   expect(html.indexOf("Repetitions")).toBeLessThan(
     html.indexOf("Judge evidence requirements"),
   );
@@ -26,12 +34,69 @@ it("keeps evidence requirements with the enabled judge and advanced limits colla
   expect(html).toContain("Advanced execution limits</summary>");
   expect(html).not.toContain("<details open");
 });
-it("explains agent turn limits beside advanced model settings", () => {
-  const html = renderToStaticMarkup(
-    <AgentSettings draft={initialSetup()} set={() => {}} connections={[]} />,
+it.each([
+  [undefined, undefined, "No declaration (answer only)", undefined],
+  [
+    undefined,
+    undefined,
+    "No declaration (answer only)",
+    judgeSchema.parse({}).instructions,
+  ],
+  [
+    undefined,
+    undefined,
+    "No declaration (unspecified)",
+    "Check lookup activity.",
+  ],
+  ["Custom", undefined, "No declaration (unspecified)", undefined],
+  ["Custom", "answer", "Answer evidence only", undefined],
+  [undefined, "unspecified", "Unspecified", undefined],
+] as const)(
+  "shows the effective judge requirement after reusing judge configuration %#",
+  (instructions, evidenceRequirement, label, systemPrompt) => {
+    const agent = { harness: "codex", model: "fixture", systemPrompt };
+    const launch = launchSchema.parse({
+      bankRevisionId: "bank",
+      agent,
+      judge: { enabled: true, agent, instructions, evidenceRequirement },
+    });
+    const draft = restoreSetup({
+      id: "b",
+      name: "Saved",
+      createdAt: "2026-01-01",
+      target: launch.target,
+      judge: launch.judge,
+      limits: launch.limits,
+      repetitions: launch.repetitions,
+    });
+    expect(renderEvaluation(draft)).toContain(
+      `<option value="${evidenceRequirement ?? ""}" selected="">${label}</option>`,
+    );
+    expect(
+      createLaunch({ ...draft, bankRevisionId: launch.bankRevisionId }).judge
+        .evidenceRequirement,
+    ).toBe(evidenceRequirement);
+  },
+);
+it("explains each harness's turn limits beside advanced model settings", () => {
+  const render = (harness: "codex" | "claude") =>
+    renderToStaticMarkup(
+      <AgentSettings
+        draft={{ ...initialSetup(), harness }}
+        set={() => {}}
+        connections={[]}
+      />,
+    );
+  const codex = render("codex");
+  expect(codex).toContain(
+    "Limits reported tool calls and MCP helper operations",
   );
-  expect(html).toContain("Maximum agent steps within one question");
-  expect(html).toContain("not the number of questions");
+  expect(codex).toContain(
+    "Standalone JavaScript in Code Mode falls outside this limit",
+  );
+  const claude = render("claude");
+  expect(claude).toContain("Maximum agent steps within one question");
+  expect(claude).toContain("not the number of questions");
 });
 
 it("offers a Codex Code Mode control and leaves invalid advanced drafts intact", () => {
@@ -69,7 +134,6 @@ it("links connection management to Settings while preserving setup drafts", () =
       value={initialSetup().jevSelection}
       onChange={() => {}}
       connections={[]}
-      onPublished={() => {}}
     />,
   );
   expect(tools).toContain('href="#/settings/connections"');

@@ -1,10 +1,20 @@
 import { createServer, type IncomingMessage } from "node:http";
-import { readFile } from "node:fs/promises";
-import { resolve, extname, dirname, sep } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import {
+  resolve,
+  extname,
+  dirname,
+  sep,
+  relative,
+  isAbsolute,
+  basename,
+} from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
-import { commandSchemas } from "./contracts.js";
+import { ignoreOverride, zodToJsonSchema } from "zod-to-json-schema";
+import { commandSchemas, evaluatorColumnKey, jsonSchema } from "./contracts.js";
+import { JsonNumberError, parseExactJson } from "./contracts/json-numbers.js";
+import { decodeUtf8, MAX_COMMAND_BYTES } from "./contracts/command-input.js";
 import {
   createApplication,
   type Application,
@@ -20,25 +30,116 @@ const mime: Record<string, string> = {
   ".png": "image/png",
   ".ico": "image/x-icon",
 };
+const evaluatorColumnName = evaluatorColumnKey.innerType();
+const discovery = {
+  name: "Agent Evaluation Harness",
+  version: 1,
+  operations: Object.entries(commandSchemas).map(([name, schema]) => ({
+    name,
+    inputSchema: zodToJsonSchema(schema, {
+      $refStrategy: "none",
+      postProcess: (result, def) => {
+        if (!result) return result;
+        // An outer optional skips its inner default when an override is omitted.
+        if (
+          "typeName" in def &&
+          def.typeName === z.ZodFirstPartyTypeKind.ZodOptional &&
+          "default" in result
+        ) {
+          const { default: _unused, ...schema } = result;
+          return schema;
+        }
+        // The converter omits propertyNames for transformed record keys.
+        if ("keyType" in def && def.keyType === evaluatorColumnKey)
+          return {
+            ...result,
+            propertyNames: {
+              minLength: evaluatorColumnName.minLength!,
+              maxLength: evaluatorColumnName.maxLength!,
+            },
+          };
+        return result;
+      },
+      // JSON already restricts the contents of nested arrays and objects.
+      override: (def) =>
+        def === jsonSchema._def
+          ? {
+              anyOf: [
+                { type: "null" },
+                { type: "boolean" },
+                { type: "number" },
+                { type: "string" },
+                { type: "array", items: {} },
+                { type: "object", additionalProperties: {} },
+              ],
+            }
+          : ignoreOverride,
+    }),
+  })),
+};
+
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    throw new AppError("invalid_input", "Invalid URL encoding.");
+  }
+}
+
+async function webFile(path: string): Promise<Buffer | undefined> {
+  try {
+    return await readFile(path);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    )
+      return undefined;
+    throw new AppError(
+      "internal_error",
+      "Unable to read the requested web file.",
+    );
+  }
+}
+
 async function body(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += Buffer.byteLength(chunk as Buffer);
-    if (size > 8_000_000)
+    if (size > MAX_COMMAND_BYTES)
       throw new AppError("body_limit", "Request exceeds the 8 MB limit.");
     chunks.push(Buffer.from(chunk as Buffer));
   }
   try {
-    return JSON.parse(
-      Buffer.concat(chunks)
-        .toString("utf8")
-        .replace(/^\uFEFF/, "") || "{}",
-    ) as unknown;
-  } catch {
-    throw new AppError("invalid_input", "Request body must be valid JSON.");
+    return parseExactJson(decodeUtf8(Buffer.concat(chunks)) || "{}");
+  } catch (error) {
+    throw new AppError(
+      "invalid_input",
+      error instanceof JsonNumberError
+        ? error.message
+        : "Request body must be valid UTF-8 JSON.",
+    );
   }
 }
+// Resolve aliases even when the workspace or the first build does not exist yet.
+async function physicalPath(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (error) {
+    const parent = dirname(path);
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === path)
+      throw error;
+    return resolve(await physicalPath(parent), basename(path));
+  }
+}
+
+function containsDirectory(root: string, path: string) {
+  const child = relative(root, path);
+  return child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
+}
+
 export async function startServer(
   options: {
     application?: Application;
@@ -56,17 +157,29 @@ export async function startServer(
   const dataDirectory = resolve(
     options.dataDirectory ?? process.env.AEH_DATA_DIRECTORY ?? ".aeh",
   );
+  const webDirectory = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "web-dist",
+  );
+  if (
+    !options.application &&
+    (containsDirectory(webDirectory, dataDirectory) ||
+      containsDirectory(
+        await physicalPath(webDirectory),
+        await physicalPath(dataDirectory),
+      ))
+  )
+    throw new AppError(
+      "invalid_input",
+      "Move the workspace outside web-dist and set AEH_DATA_DIRECTORY to the new location before starting the engine.",
+    );
   const application =
     options.application ??
     (await createApplication({
       dataDirectory,
       runtime: await createRuntime({ stateDirectory: dataDirectory }),
     }));
-  const webDirectory = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "..",
-    "web-dist",
-  );
   const server = createServer((request, response) => {
     void (async () => {
       response.setHeader("X-Content-Type-Options", "nosniff");
@@ -106,8 +219,10 @@ export async function startServer(
         return;
       }
       const url = new URL(request.url ?? "/", `http://${hostHeader}`);
+      const path = decodePath(url.pathname);
+      const events = /^\/api\/runs\/([^/]+)\/events$/.exec(path);
       let result: unknown;
-      if (request.method === "GET" && url.pathname === "/api/build") {
+      if (request.method === "GET" && path === "/api/build") {
         const build = await readFile(
           resolve(webDirectory, "build.json"),
           "utf8",
@@ -118,59 +233,44 @@ export async function startServer(
         response.end(JSON.stringify({ ...build, processId: process.pid }));
         return;
       }
-      if (request.method === "GET" && url.pathname === "/api/discovery")
-        result = {
-          name: "Agent Evaluation Harness",
-          version: 1,
-          operations: Object.entries(commandSchemas).map(([name, schema]) => ({
-            name,
-            inputSchema: zodToJsonSchema(schema, { $refStrategy: "none" }),
-          })),
-        };
-      else if (request.method === "GET" && url.pathname === "/api/state")
+      if (request.method === "GET" && path === "/api/discovery")
+        result = discovery;
+      else if (request.method === "GET" && path === "/api/state")
         result = await application.execute("workspace.get", {});
-      else if (
-        request.method === "POST" &&
-        url.pathname.startsWith("/api/commands/")
-      )
+      else if (request.method === "POST" && path.startsWith("/api/commands/"))
         result = await application.execute(
-          decodeURIComponent(url.pathname.slice("/api/commands/".length)),
+          path.slice("/api/commands/".length),
           await body(request),
         );
-      else if (
-        request.method === "GET" &&
-        url.pathname.startsWith("/api/runs/") &&
-        url.pathname.endsWith("/events")
-      )
+      else if (request.method === "GET" && events)
         result = await application.execute("runs.events", {
-          runId: url.pathname.split("/")[3],
+          runId: events[1]!,
           cursor: Number(url.searchParams.get("cursor") ?? 0),
         });
-      else if (url.pathname.startsWith("/api/"))
+      else if (path.startsWith("/api/"))
         throw new AppError("not_found", "API endpoint not found.");
       else if (request.method === "GET") {
         const requested = resolve(
           webDirectory,
-          `.${decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname)}`,
+          `.${path === "/" ? "/index.html" : path}`,
         );
         if (
           requested !== webDirectory &&
           !requested.startsWith(webDirectory + sep)
         )
           throw new AppError("forbidden", "Invalid file path.");
-        let bytes: Buffer;
-        try {
-          bytes = await readFile(requested);
-        } catch {
-          try {
-            bytes = await readFile(resolve(webDirectory, "index.html"));
-          } catch {
-            response.writeHead(503, { "Content-Type": "text/plain" });
-            response.end(
-              "Build the web app with npm run build, or open the Vite development server.",
-            );
-            return;
-          }
+        let bytes = await webFile(requested);
+        if (!bytes && path !== "/" && path !== "/index.html") {
+          if (extname(requested) || path.startsWith("/assets/"))
+            throw new AppError("not_found", "Web asset not found.");
+          bytes = await webFile(resolve(webDirectory, "index.html"));
+        }
+        if (!bytes) {
+          response.writeHead(503, { "Content-Type": "text/plain" });
+          response.end(
+            "Build the web app with npm run build, or open the Vite development server.",
+          );
+          return;
         }
         response.writeHead(200, {
           "Content-Type":
@@ -210,6 +310,7 @@ export async function startServer(
       if (!response.headersSent)
         response.writeHead(status, {
           "Content-Type": "application/json; charset=utf-8",
+          ...(code === "body_limit" ? { Connection: "close" } : {}),
         });
       response.end(
         JSON.stringify({
@@ -241,18 +342,19 @@ export async function startServer(
   const address = server.address();
   if (!address || typeof address === "string")
     throw new Error("Server has no TCP address.");
-  let closed = false;
+  let shutdown: Promise<void> | undefined;
+  async function close() {
+    await new Promise<void>((resolveClose, reject) => {
+      server.close((error) => (error ? reject(error) : resolveClose()));
+      server.closeAllConnections();
+    });
+    await application.close();
+  }
   return {
     server,
-    url: `http://${host}:${address.port}`,
-    async close() {
-      if (closed) return;
-      closed = true;
-      server.closeAllConnections();
-      await new Promise<void>((resolveClose, reject) =>
-        server.close((error) => (error ? reject(error) : resolveClose())),
-      );
-      await application.close();
+    url: `http://${host === "::1" ? "[::1]" : host}:${address.port}`,
+    close() {
+      return (shutdown ??= close());
     },
   };
 }

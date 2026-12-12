@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { serializeCommand } from "../contracts/command-input.js";
 import type {
   CommandInput,
   CommandName,
@@ -13,13 +14,14 @@ export async function command<K extends CommandName>(
   const response = await fetch(`/api/commands/${operation}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
+    body: serializeCommand(input),
     signal,
   });
   const body = await response.json();
   if (!response.ok)
-    throw new Error(
-      body.error?.message ?? `Request failed (${response.status}).`,
+    throw Object.assign(
+      new Error(body.error?.message ?? `Request failed (${response.status}).`),
+      { code: body.error?.code },
     );
   return body as CommandResultMap[K];
 }
@@ -29,10 +31,23 @@ export function useResource<K extends CommandName>(
   input: CommandInput<K>,
   interval?: number,
   enabled = true,
+  revision?: string | { refreshOn: string | undefined; resetOn?: number },
 ) {
-  const key = JSON.stringify(input);
-  const [data, setData] = useState<CommandResultMap[K] | null>(null);
-  const [loadedKey, setLoadedKey] = useState("");
+  const key = serializeCommand(input);
+  const reset = typeof revision === "object" ? revision.resetOn : undefined;
+  const inputKey = `${operation}:${key}${reset === undefined ? "" : `:${reset}`}`;
+  const versionKey =
+    typeof revision === "object" ? revision.refreshOn : revision;
+  const resourceKey =
+    versionKey === undefined ? inputKey : `${inputKey}:${versionKey}`;
+  // A refresh keeps the same input's data mounted. A revision replaces it.
+  const dataKey = typeof revision === "object" ? inputKey : resourceKey;
+  const [loaded, setLoaded] = useState<{
+    data: CommandResultMap[K];
+    dataKey: string;
+    resourceKey: string;
+    version: number;
+  } | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [failedKey, setFailedKey] = useState("");
   const [version, setVersion] = useState(0);
@@ -49,14 +64,13 @@ export function useResource<K extends CommandName>(
           controller.signal,
         );
         if (!controller.signal.aborted) {
-          setData(result);
-          setLoadedKey(`${operation}:${key}`);
+          setLoaded({ data: result, dataKey, resourceKey, version });
           setError(null);
         }
       } catch (cause) {
         if (!controller.signal.aborted) {
           setError(cause instanceof Error ? cause : new Error(String(cause)));
-          setFailedKey(`${operation}:${key}`);
+          setFailedKey(resourceKey);
         }
       }
       if (!controller.signal.aborted && interval)
@@ -69,10 +83,14 @@ export function useResource<K extends CommandName>(
       controller.abort();
       clearTimeout(timer);
     };
-  }, [operation, key, version, interval, enabled]);
+  }, [operation, key, resourceKey, dataKey, version, interval, enabled]);
+  const visible = enabled && loaded?.dataKey === dataKey;
   return {
-    data: enabled && loadedKey === `${operation}:${key}` ? data : null,
-    error: enabled && failedKey === `${operation}:${key}` ? error : null,
+    data: visible ? loaded.data : null,
+    stale:
+      visible &&
+      (loaded.resourceKey !== resourceKey || loaded.version !== version),
+    error: enabled && failedKey === resourceKey ? error : null,
     refresh,
   };
 }

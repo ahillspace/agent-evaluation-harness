@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { BankRevision, WorkspaceView } from "../contracts.js";
-import { useResource } from "./api.js";
+import { navigate } from "./api.js";
+import { useBankDetail } from "./bank-detail.js";
 import { BankEditor } from "./bank-editor.js";
 import { AnswerFormatSummary } from "./answer-format.js";
 import { BankEvaluator } from "./bank-evaluator.js";
@@ -22,18 +23,22 @@ import {
 export function Banks({
   workspace,
   refresh,
+  selectedBankId,
 }: {
   workspace: WorkspaceView;
   refresh: () => void;
+  selectedBankId?: string;
 }) {
-  const [selected, setSelected] = useState<string>("");
+  const selectBank = (id: string) =>
+    navigate(`/banks?bank=${encodeURIComponent(id)}`);
   const bank =
-    workspace.banks.find((item) => item.id === selected) ?? workspace.banks[0];
-  const detail = useResource(
-    "banks.get",
-    { bankId: bank?.id ?? "" },
-    undefined,
-    !!bank,
+    workspace.banks.find((item) => item.id === selectedBankId) ??
+    workspace.banks[0];
+  const [evaluatorVisit, setEvaluatorVisit] = useState(0);
+  const detail = useBankDetail(
+    bank?.id,
+    JSON.stringify([bank?.latestRevisionId, bank?.activeEvaluatorRevisionId]),
+    evaluatorVisit,
   );
   const revision = detail.data?.revisions.find(
     (item) => item.id === bank?.latestRevisionId,
@@ -60,7 +65,7 @@ export function Banks({
       <SectionIntro
         title="Question banks"
         description="Create the questions your agent should answer and define how answers are checked."
-        details="The agent receives each question, its public format, and applicable comparison requirements. Expected answers stay private. Published revisions keep earlier runs reproducible."
+        details="Managed agents receive the question and applicable comparison rules. HTTP targets receive the fields in their request mapping. Expected answers stay private. Published revisions keep earlier runs reproducible."
       />
       <ErrorNotice error={detail.error} />
       {!bank ? (
@@ -89,7 +94,7 @@ export function Banks({
                 key={item.id}
                 className={`collection-item ${item.id === bank.id ? "selected" : ""}`}
                 aria-pressed={item.id === bank.id}
-                onClick={() => setSelected(item.id)}
+                onClick={() => selectBank(item.id)}
               >
                 <Icon name="bank" />
                 <span>
@@ -106,10 +111,18 @@ export function Banks({
             <div className="panel-heading">
               <div>
                 <h2>{bank.name}</h2>
-                <p>
-                  Revision {revision?.number} · Published{" "}
-                  {date(revision?.createdAt)}
-                </p>
+                {revision ? (
+                  <p>
+                    Revision {revision.number} · Published{" "}
+                    {date(revision.createdAt)}
+                  </p>
+                ) : detail.error ? (
+                  <button className="text-button" onClick={detail.refresh}>
+                    Retry loading bank
+                  </button>
+                ) : (
+                  <p role="status">Loading latest revision...</p>
+                )}
               </div>
               <div className="actions">
                 {revision && (
@@ -132,7 +145,12 @@ export function Banks({
             <Tabs
               label="Bank sections"
               value={tab}
-              onChange={setTab}
+              onChange={(next) => {
+                // Saving a draft does not advance either published revision.
+                if (next === "evaluator" && tab !== next)
+                  setEvaluatorVisit((visit) => visit + 1);
+                setTab(next);
+              }}
               items={[
                 "questions",
                 "findings",
@@ -147,9 +165,9 @@ export function Banks({
               {tab === "questions" && (
                 <div className="question-table">
                   <div className="table-caption">
-                    Expected values stay private to the evaluator. The target
-                    receives the question, public context, and recorded answer
-                    format.
+                    Managed agents receive the question and any public context,
+                    guidance and answer format. HTTP targets receive the fields
+                    in their request mapping. Expected answers stay private.
                   </div>
                   <table>
                     <thead>
@@ -165,6 +183,18 @@ export function Banks({
                           <td>
                             <span className="mono subtle">{question.id}</span>
                             <p>{question.text}</p>
+                            {question.context && (
+                              <p>
+                                <strong>Public context</strong>{" "}
+                                {question.context}
+                              </p>
+                            )}
+                            {question.evaluationGuidance && (
+                              <p>
+                                <strong>Authored guidance</strong>{" "}
+                                {question.evaluationGuidance}
+                              </p>
+                            )}
                             <AnswerFormatSummary
                               format={question.answerFormat}
                             />
@@ -206,13 +236,9 @@ export function Banks({
               {tab === "evaluator" && detail.data?.bank.id === bank.id && (
                 <BankEvaluator
                   key={bank.id}
-                  workspace={{
-                    ...workspace,
-                    evaluatorRevisions: detail.data?.evaluatorRevisions ?? [],
-                    evaluatorDrafts: detail.data?.evaluatorDrafts ?? [],
-                    revisions: detail.data.revisions,
-                  }}
-                  bankId={bank.id}
+                  workspace={{ ...workspace, ...detail.data }}
+                  loadError={detail.error}
+                  refreshing={detail.stale}
                   refresh={refreshBank}
                 />
               )}
@@ -230,7 +256,7 @@ export function Banks({
                   bankId={bank.id}
                   profiles={detail.data.jevProfiles}
                   activeId={detail.data.bank.activeJevProfileRevisionId}
-                  onSaved={refreshBank}
+                  onSaved={refresh}
                 />
               )}
               {tab === "history" && (
@@ -262,11 +288,19 @@ export function Banks({
       {editing && (
         <BankEditor
           source={editing}
+          evaluator={detail.data?.evaluatorRevisions.find(
+            (item) =>
+              item.id === bank?.activeEvaluatorRevisionId &&
+              editing !== "new" &&
+              item.bankId === editing.bankId,
+          )}
           onClose={() => setEditing(null)}
-          onSaved={(value) => {
-            setSelected(value.bankId);
-            setEditing(null);
-            refreshBank();
+          onSaved={(value, stillOpen) => {
+            if (stillOpen) {
+              selectBank(value.bankId);
+              setEditing(null);
+            }
+            refresh();
           }}
         />
       )}

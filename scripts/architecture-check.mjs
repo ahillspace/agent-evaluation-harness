@@ -84,6 +84,112 @@ function runtimeBoundary(file, dependency) {
     return "Only runtime composition can select platform services.";
 }
 
+function platformChecker(parsed, report) {
+  const reject = (node) =>
+    report(
+      node,
+      "Operating system selection belongs in platform composition or executable resolution.",
+    );
+  // Bind only this file. The rule needs lexical scope, not dependency resolution.
+  const options = { noResolve: true, noLib: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (file) =>
+    file === parsed.fileName ? parsed : undefined;
+  const checker = ts
+    .createProgram([parsed.fileName], options, host)
+    .getTypeChecker();
+  const bindings = new Map();
+  const bind = (name, properties) =>
+    bindings.set(checker.getSymbolAtLocation(name), properties);
+  function restricted(specifier) {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) return;
+    switch (specifier.text.replace(/^node:/, "")) {
+      case "os":
+        return ["platform", "type"];
+      case "process":
+        return ["platform"];
+    }
+  }
+  // Resolve module aliases before inspecting uses, including uses above an import.
+  for (const node of parsed.statements) {
+    if (!ts.isImportDeclaration(node)) continue;
+    const properties = restricted(node.moduleSpecifier);
+    if (!properties) continue;
+    const clause = node.importClause;
+    if (clause?.name) bind(clause.name, properties);
+    const named = clause?.namedBindings;
+    if (!named) continue;
+    if (ts.isNamespaceImport(named)) bind(named.name, properties);
+    else
+      for (const item of named.elements) {
+        const name = (item.propertyName ?? item.name).text;
+        if (name === "default") bind(item.name, properties);
+        else if (properties.includes(name)) reject(item);
+      }
+  }
+  function propertyName(node) {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (
+      ts.isElementAccessExpression(node) &&
+      ts.isStringLiteralLike(node.argumentExpression)
+    )
+      return node.argumentExpression.text;
+  }
+  function bindingName(item) {
+    const name = item.propertyName ?? item.name;
+    if (!ts.isComputedPropertyName(name)) return name.text;
+    if (ts.isStringLiteralLike(name.expression)) return name.expression.text;
+  }
+  function restrictions(object, seen = new Set()) {
+    while (ts.isParenthesizedExpression(object)) object = object.expression;
+    if (propertyName(object) === "default")
+      return restrictions(object.expression, seen);
+    if (ts.isIdentifier(object)) {
+      const symbol = checker.getSymbolAtLocation(object);
+      if (!symbol) return object.text === "process" ? ["platform"] : undefined;
+      if (seen.has(symbol)) return;
+      seen.add(symbol);
+      let declaration = symbol.valueDeclaration;
+      if (!declaration) return bindings.get(symbol);
+      // A destructured default names the same object as namespace.default.
+      if (
+        ts.isBindingElement(declaration) &&
+        bindingName(declaration) === "default"
+      )
+        declaration = declaration.parent.parent;
+      if (ts.isVariableDeclaration(declaration) && declaration.initializer)
+        return restrictions(declaration.initializer, seen);
+      return bindings.get(symbol);
+    }
+    if (
+      ts.isAwaitExpression(object) &&
+      ts.isCallExpression(object.expression) &&
+      object.expression.expression.kind === ts.SyntaxKind.ImportKeyword
+    )
+      return restricted(object.expression.arguments[0]);
+  }
+  function checkPattern(pattern, properties) {
+    if (!properties) return;
+    for (const item of pattern.elements) {
+      const key = bindingName(item);
+      if (key === "default" && ts.isObjectBindingPattern(item.name))
+        checkPattern(item.name, properties);
+      else if (properties.includes(key)) reject(item);
+    }
+  }
+  return (node) => {
+    const key = propertyName(node);
+    if (key === "platform" || key === "type") {
+      if (restrictions(node.expression)?.includes(key)) reject(node);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      ts.isObjectBindingPattern(node.name)
+    )
+      checkPattern(node.name, restrictions(node.initializer));
+  };
+}
+
 /** Check source ownership using syntax nodes, including re-exports and dynamic imports. */
 export function inspectSource(file, source) {
   file = file.replaceAll("\\", "/");
@@ -165,37 +271,20 @@ export function inspectSource(file, source) {
       );
     }
   };
+  const checkPlatform =
+    owner === "runtime" &&
+    !["src/runtime/platform.ts", "src/runtime/commands.ts"].includes(file)
+      ? platformChecker(parsed, report)
+      : undefined;
   const visit = (node) => {
-    if (
-      owner === "runtime" &&
-      !["src/runtime/platform.ts", "src/runtime/commands.ts"].includes(file)
-    ) {
-      const platformProperty =
-        ts.isPropertyAccessExpression(node) &&
-        node.expression.getText(parsed) === "process" &&
-        node.name.text === "platform";
-      const platformElement =
-        ts.isElementAccessExpression(node) &&
-        node.expression.getText(parsed) === "process" &&
-        ts.isStringLiteralLike(node.argumentExpression) &&
-        node.argumentExpression.text === "platform";
-      const osImport =
-        ts.isImportDeclaration(node) &&
-        ts.isStringLiteralLike(node.moduleSpecifier) &&
-        ["node:os", "os"].includes(node.moduleSpecifier.text) &&
-        node.importClause?.namedBindings &&
-        ts.isNamedImports(node.importClause.namedBindings) &&
-        node.importClause.namedBindings.elements.some((item) =>
-          ["platform", "type"].includes((item.propertyName ?? item.name).text),
-        );
-      if (platformProperty || platformElement || osImport)
-        report(
-          node,
-          "Operating system selection belongs in platform composition or executable resolution.",
-        );
-    }
+    checkPlatform?.(node);
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier) inspectImport(node, node.moduleSpecifier);
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument)
+    ) {
+      inspectImport(node, node.argument.literal);
     } else if (
       ts.isImportEqualsDeclaration(node) &&
       ts.isExternalModuleReference(node.moduleReference)

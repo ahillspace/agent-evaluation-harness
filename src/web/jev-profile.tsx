@@ -1,11 +1,12 @@
 import { JsonEditor } from "./json-editor.js";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   jevProfileSettingsSchema,
   type JevProfileRevision,
   type JevProfileSettings,
 } from "../contracts.js";
 import { command } from "./api.js";
+import { notifyJevProfileChange } from "./bank-detail.js";
 import { ErrorNotice, Field, Status, date, SectionIntro } from "./ui.js";
 import { answerOnlyJevSettings } from "../contracts/answer-only-judge.js";
 
@@ -13,29 +14,46 @@ export function JevProfileEditor({
   bankId,
   profiles,
   activeId,
+  draftId = activeId,
   onSaved,
+  onSelect,
 }: {
   bankId: string;
   profiles: JevProfileRevision[];
   activeId?: string;
-  onSaved: (profile: JevProfileRevision) => void;
+  draftId?: string;
+  onSaved?: (profile: JevProfileRevision) => void;
+  onSelect?: (profile: JevProfileRevision) => void;
 }) {
-  const active =
-    profiles.find((profile) => profile.id === activeId) ?? profiles[0];
-  const [name, setName] = useState(active?.name ?? "Jev judging criteria");
+  const source =
+    profiles.find((profile) => profile.id === draftId) ?? profiles[0];
+  const [name, setName] = useState(source?.name ?? "Jev judging criteria");
   const [settings, setSettings] = useState<JevProfileSettings>(
-    () => active?.settings ?? answerOnlyJevSettings(),
+    () => source?.settings ?? answerOnlyJevSettings(),
   );
   const [overrides, setOverrides] = useState(
     JSON.stringify(settings.questionOverrides ?? {}, null, 2),
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // Refresh the catalog even after dismissal. Only this editor can apply its result.
+  const select = useRef(onSelect);
+  useLayoutEffect(() => {
+    select.current = onSelect;
+    return () => {
+      select.current = undefined;
+    };
+  }, [onSelect]);
+  const saved = (profile: JevProfileRevision) => {
+    notifyJevProfileChange(bankId);
+    onSaved?.(profile);
+    select.current?.(profile);
+  };
   const publish = async () => {
     setPending(true);
     setError(null);
     try {
-      onSaved(
+      saved(
         await command("jev.profiles.publish", {
           bankId,
           name,
@@ -53,7 +71,7 @@ export function JevProfileEditor({
       setPending(false);
     }
   };
-  return (
+  const fields = (
     <div className="panel-body stack">
       <div>
         <h3>Versioned Jev instructions and criteria</h3>
@@ -179,7 +197,8 @@ export function JevProfileEditor({
               },
               {
                 key: "instructions",
-                description: "Additional instructions for this question.",
+                description:
+                  "Replace the shared instructions for this question.",
                 values: "string",
               },
               {
@@ -224,7 +243,18 @@ export function JevProfileEditor({
                     bankId,
                     profileRevisionId: profile.id,
                   })
-                    .then(() => onSaved(profile))
+                    .then(() => {
+                      setName(profile.name);
+                      setSettings(profile.settings);
+                      setOverrides(
+                        JSON.stringify(
+                          profile.settings.questionOverrides,
+                          null,
+                          2,
+                        ),
+                      );
+                      saved(profile);
+                    })
                     .catch(setError)
                     .finally(() => setPending(false));
                 }}
@@ -236,5 +266,10 @@ export function JevProfileEditor({
         ))}
       </details>
     </div>
+  );
+  return (
+    <fieldset className="judge-fieldset" disabled={pending}>
+      {fields}
+    </fieldset>
   );
 }

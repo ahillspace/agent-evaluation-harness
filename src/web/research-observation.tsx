@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Control } from "../contracts.js";
+import type { Control, ResearchSummary } from "../contracts.js";
 import { command, navigate } from "./api.js";
 import { useObservation } from "./observation-stream.js";
 import { EventList } from "./observation-events.js";
@@ -12,6 +12,48 @@ import {
   Modal,
   SectionIntro,
 } from "./ui.js";
+
+function TurnDecision({
+  turn,
+  runIds,
+}: {
+  turn: ResearchSummary["turns"][number];
+  runIds: string[];
+}) {
+  const { output, outcome } = turn;
+  const disposition =
+    output.disposition ??
+    (output.decision !== "stop" ? output.decision : undefined);
+  const control =
+    output.control ?? (output.decision === "stop" ? "stop" : undefined);
+  const request = [disposition, control].filter(Boolean).join(" and ");
+  const index = outcome ? runIds.indexOf(outcome.runId) : -1;
+  const subject =
+    index === 0 ? "Baseline" : index > 0 ? `Candidate ${index}` : "Run";
+  return (
+    <>
+      {request && <p className="subtle">Researcher requested {request}.</p>}
+      {outcome &&
+        (outcome.rejection ? (
+          <p>Decision rejected. {outcome.rejection}</p>
+        ) : (
+          <p>
+            {subject}{" "}
+            {outcome.retainedRunId === outcome.runId || outcome.acceptedKeep
+              ? "retained"
+              : outcome.retainedRunId
+                ? "not retained"
+                : "reviewed"}
+            {" · "}
+            {outcome.control === "stop" ? "Stop" : "Continue"}
+            {outcome.reason &&
+              outcome.reason !== output.reason &&
+              ` · ${outcome.reason}`}
+          </p>
+        ))}
+    </>
+  );
+}
 
 export function ResearchPanel({
   sessionId,
@@ -33,8 +75,10 @@ export function ResearchPanel({
           <div className="eyebrow">Research session</div>
           <h2>{session.name}</h2>
           <p>
-            {session.runIds.length} runs · {session.turns.length} researcher
-            turns · <Status value={session.status} />
+            Runs {session.runIds.length} · Decisions {session.turns.length}
+            {session.researcherInvocations !== undefined &&
+              ` · Researcher invocations ${session.researcherInvocations}`}{" "}
+            · <Status value={session.status} />
           </p>
         </div>
         <ControlButtons
@@ -94,33 +138,20 @@ export function ResearchPanel({
         )}
         <section className="stack">
           <h3>Decisions</h3>
-          {!session.turns.length && (
+          {!session.turns.length && session.phase === "baseline" && (
             <p className="subtle">
               The researcher begins after the baseline evaluation completes.
             </p>
           )}
           {session.turns.map((turn, index) => (
             <div key={index} className="research-turn">
-              <h3>Turn {index + 1}</h3>
+              <h3>
+                {turn.invocation === undefined
+                  ? `Decision ${index + 1}`
+                  : `Turn ${turn.invocation}`}
+              </h3>
               <p>{turn.output.message}</p>
-              <p className="subtle">
-                {turn.output.disposition === "keep"
-                  ? "Candidate kept"
-                  : turn.output.disposition === "discard"
-                    ? "Candidate discarded"
-                    : turn.output.decision === "keep"
-                      ? "Candidate kept"
-                      : turn.output.decision === "discard"
-                        ? "Candidate discarded"
-                        : "Evidence reviewed"}
-                {turn.output.control === "stop" ||
-                turn.output.decision === "stop"
-                  ? " · Research stopped"
-                  : " · Research continued"}
-                {turn.output.stopCategory === "blocked"
-                  ? " because technical problems prevent a useful comparison"
-                  : ""}
-              </p>
+              <TurnDecision turn={turn} runIds={session.runIds} />
               {turn.output.reason && <p>{turn.output.reason}</p>}
               <button
                 className="text-button"

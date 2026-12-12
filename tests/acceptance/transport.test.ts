@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   AgentConfig,
   BankRevision,
@@ -14,6 +14,8 @@ import type {
 } from "../../src/contracts.js";
 import { createApplication } from "../../src/application/application.js";
 import { startServer } from "../../src/server.js";
+import { runCli } from "../../src/cli.js";
+import { commandSchemas } from "../../src/contracts.js";
 
 const executeFile = promisify(execFile);
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -251,4 +253,240 @@ describe("agent and browser application parity", () => {
     });
     expect(foreign.status).toBe(403);
   });
+});
+
+it("discovers every operation repeatedly without recursive conversion warnings", async () => {
+  const { server } = await fixture();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const discover = () => runCli(["discover", "--url", server.url]);
+    const data = (await discover()) as {
+      operations: { name: string; inputSchema: unknown }[];
+    };
+    expect(await discover()).toEqual(data);
+    expect(data.operations.map((entry) => entry.name)).toEqual(
+      Object.keys(commandSchemas),
+    );
+    expect(
+      data.operations.find((entry) => entry.name === "banks.create")
+        ?.inputSchema,
+    ).toMatchObject({
+      properties: {
+        questions: {
+          items: { required: expect.arrayContaining(["expected"]) },
+        },
+      },
+    });
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it("checks the target list input against its published schema", async () => {
+  const { request } = await fixture();
+  expect((await request("targets.list", {})).body).toEqual([]);
+  expect(
+    (await request("targets.list", { filter: "ignored" })).response.status,
+  ).toBe(400);
+});
+
+it("rejects invalid UTF-8 and overflowing reference values before publication", async () => {
+  const { server, dataDirectory, application } = await fixture();
+  const path = join(dataDirectory, "invalid.json");
+  const invalid = Buffer.concat([
+    Buffer.from(
+      '{"name":"bank","questions":[{"id":"q","text":"q","expected":"',
+    ),
+    Buffer.from([0xe9]),
+    Buffer.from('"}]}'),
+  ]);
+  await writeFile(path, invalid);
+  const result = await fetch(server.url + "/api/commands/banks.create", {
+    method: "POST",
+    body: invalid,
+  });
+  expect.soft(result.status).toBe(400);
+  await expect
+    .soft(runCli(["banks.create", "--url", server.url, "--file", path]))
+    .rejects.toThrow(/UTF-8/);
+  await expect
+    .soft(
+      runCli([
+        "banks.create",
+        "--url",
+        server.url,
+        "--json",
+        '{"name":"bank","questions":[{"id":"q","text":"q","expected":[1e999]}]}',
+      ]),
+    )
+    .rejects.toThrow(/finite/);
+  expect((await application.execute("workspace.get", {})).banks).toEqual([]);
+});
+
+it("retires oversized uploads and accepts the next command", async () => {
+  const { server } = await fixture();
+  const post = (size: number) =>
+    fetch(server.url + "/api/commands/workspace.get", {
+      method: "POST",
+      body: "{}".padEnd(size),
+    });
+  const boundary = await post(8_000_000);
+  expect(await boundary.json()).toHaveProperty("banks");
+  const over = await post(9_000_000);
+  expect(over.status).toBe(400);
+  expect(await over.json()).toHaveProperty("error.code", "body_limit");
+  expect(over.headers.get("connection")).toBe("close");
+  expect(await (await post(2)).json()).toHaveProperty("banks");
+});
+
+it("distinguishes bad encoding, unknown routes and missing assets", async () => {
+  const { server, request } = await fixture();
+  const bank = (
+    await request("banks.create", {
+      name: "bank",
+      questions: [{ id: "q", text: "q", expected: 42 }],
+    })
+  ).body as BankRevision;
+  const { run } = (
+    await request("runs.launch", { bankRevisionId: bank.id, agent })
+  ).body as RunView;
+  const events = server.url + "/api/runs/" + run.id;
+  expect((await fetch(events + "/events")).status).toBe(200);
+  expect.soft((await fetch(events + "/other/events")).status).toBe(404);
+  expect.soft((await request("%ZZ", {})).response.status).toBe(400);
+  expect.soft((await fetch(server.url + "/%ZZ")).status).toBe(400);
+  expect
+    .soft((await fetch(server.url + "/assets/missing-bundle.js")).status)
+    .toBe(404);
+});
+
+it("advertises a usable IPv6 loopback URL where supported", async ({
+  skip,
+}) => {
+  const { application } = await fixture();
+  const ipv6 = await startServer({ application, host: "::1", port: 0 }).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRNOTAVAIL" || error.code === "EAFNOSUPPORT")
+        return undefined;
+      throw error;
+    },
+  );
+  if (!ipv6) return skip();
+  cleanups.push(() => ipv6.close());
+  expect(await runCli(["workspace.get", "--url", ipv6.url])).toHaveProperty(
+    "banks",
+  );
+});
+
+it("all server close calls share cleanup failures", async () => {
+  const { application } = await fixture();
+  const failure = new Error("fixture cleanup failed");
+  const server = await startServer({
+    port: 0,
+    application: {
+      ...application,
+      close: async () => {
+        throw failure;
+      },
+    },
+  });
+  const both = await Promise.allSettled([server.close(), server.close()]);
+  expect(both).toEqual(Array(2).fill({ status: "rejected", reason: failure }));
+  await expect(server.close()).rejects.toBe(failure);
+});
+
+it("publishes defaults only for settings the engine fills when omitted", async () => {
+  const { server } = await fixture();
+  const { operations } = (await runCli(["discover", "--url", server.url])) as {
+    operations: { name: string; inputSchema: unknown }[];
+  };
+  const schema = (name: string) =>
+    operations.find((entry) => entry.name === name)!.inputSchema;
+  const overrides =
+    "properties.questionOverrides.additionalProperties.properties";
+  for (const [name, key] of [
+    ["banks.create", "evaluator"],
+    ["evaluators.draft", "settings"],
+  ] as const) {
+    const path = "properties." + key;
+    const settings = schema(name);
+    expect(settings).toHaveProperty(
+      path + ".properties.absoluteTolerance.default",
+      0.000001,
+    );
+    const override = path + "." + overrides;
+    expect(settings).toHaveProperty(override + ".absoluteTolerance", {
+      type: "number",
+      minimum: 0,
+    });
+    expect(settings).not.toHaveProperty(override + ".mode.default");
+    expect(settings).toHaveProperty(
+      override + ".collation.properties.locale.default",
+      "en-US",
+    );
+  }
+  const profile = schema("jev.profiles.publish");
+  const answer =
+    "properties.settings." + overrides + ".checks.properties.answer.properties";
+  expect(profile).toHaveProperty(answer + ".instructions.type", "string");
+  expect(profile).not.toHaveProperty(answer + ".instructions.default");
+  expect(profile).not.toHaveProperty(
+    answer + ".criteria.properties.acceptable.default",
+  );
+  expect(schema("runs.list")).toHaveProperty(
+    "properties.offset.maximum",
+    Number.MAX_SAFE_INTEGER,
+  );
+});
+
+it("rejects unsafe list offsets before querying SQLite", async () => {
+  const { request } = await fixture();
+  expect(
+    (await request("runs.list", { offset: Number.MAX_SAFE_INTEGER })).body,
+  ).toEqual({ runs: [], total: 0, nextOffset: null });
+  for (const offset of [Number.MAX_SAFE_INTEGER + 1, 1e19]) {
+    const { response, body } = await request("runs.list", { offset });
+    expect(response.status).toBe(400);
+    expect(body).toHaveProperty("error.code", "invalid_input");
+  }
+});
+
+it("rejects overflowing research weights before saving work or claiming the launch key", async () => {
+  const { application, server, request, executions } = await fixture();
+  const bank = await application.execute("banks.create", {
+    name: "Weights",
+    questions: [{ id: "q", text: "Q", expected: 42 }],
+  });
+  const launch = {
+    baseline: { bankRevisionId: bank.id, agent },
+    researcher: agent,
+    objective: "Improve",
+    objectiveMode: "weighted",
+    objectiveMetrics: [
+      { metric: "accuracy", direction: "maximize", weight: 0.5 },
+    ],
+    idempotencyKey: "weights",
+  };
+  const raw = JSON.stringify(launch).replace('"weight":0.5', '"weight":1e400');
+  const response = await fetch(server.url + "/api/commands/research.launch", {
+    method: "POST",
+    body: raw,
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toHaveProperty("error.code", "invalid_input");
+  await expect(
+    application.execute("research.launch", JSON.parse(raw)),
+  ).rejects.toMatchObject({
+    issues: [{ path: ["objectiveMetrics", 0, "weight"] }],
+  });
+  expect(await application.execute("workspace.get", {})).toMatchObject({
+    runs: [],
+    researchSessions: [],
+  });
+  expect(executions()).toBe(0);
+  const corrected = await request("research.launch", launch);
+  expect(corrected.response.status).toBe(200);
+  await application.waitForIdle();
+  expect(executions()).toBe(1);
 });

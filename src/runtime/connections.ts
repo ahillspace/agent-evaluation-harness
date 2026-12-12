@@ -1,14 +1,26 @@
 import {
   MODEL_PROVIDERS,
+  bedrockRegionPattern,
+  endpoint,
   modelProviderSettings,
   providerEnvironment,
 } from "./model-providers.js";
-import { randomUUID } from "node:crypto";
+import { validateHeaderValue } from "node:http";
+import { isDeepStrictEqual } from "node:util";
+import { containsCredential } from "./credential-check.js";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { canonical } from "../contracts/canonical.js";
+import {
+  namedTableauTools,
+  tableauProcessSettings,
+} from "../contracts/tableau-settings.js";
 import type {
   ConnectionBinding,
+  ConnectionExpectation,
   ConnectionInput,
   ConnectionRecord,
+  CredentialCleanup,
   Json,
   RuntimeCatalog,
 } from "../contracts.js";
@@ -19,31 +31,16 @@ import {
 } from "./connection-storage.js";
 import { SecretStoreError, type SecretStore } from "./secrets/store.js";
 
-const endpoint = z
-  .string()
-  .url()
-  .refine((value) => {
-    const url = new URL(value);
-    return (
-      ["https:", "http:"].includes(url.protocol) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash
-    );
-  }, "Use a server URL without credentials, a query, or a fragment.");
-const tableauSettings = z
-  .object({
-    server: endpoint,
-    site: z.string().max(500).default(""),
-    patName: z.string().min(1).max(500),
-    mcpCommand: z.string().min(1).max(2000).default("npx"),
-    mcpArgs: z
-      .array(z.string().max(2000))
-      .max(100)
-      .default(["-y", "@tableau/mcp-server@4.13.3"]),
-  })
-  .strict();
+const tableauSettings = tableauProcessSettings.extend({
+  server: endpoint,
+  site: z.string().max(500).default(""),
+  patName: z.string().min(1).max(500),
+});
+/** Stable public server name used by both execution and historical activity readers. */
+export function connectionBridgeName(index: number): string {
+  return `tableau${index || ""}`;
+}
+
 export interface McpBinding {
   name: string;
   command: string;
@@ -52,9 +49,82 @@ export interface McpBinding {
   tools: string[];
 }
 
+const nonempty = z.string().refine((value) => value.trim().length > 0);
+const tableauCredential = z.object({ patValue: nonempty }).strict();
+const apiCredential = z.object({ apiKey: nonempty }).strict();
+
+// The opaque reference changes on rotation. No credential reads or changes to
+// legacy records are needed to identify the version a client reviewed.
+function revision(record: StoredConnection): string {
+  return createHash("sha256").update(canonical(record)).digest("hex");
+}
+
+function requireRevision(expected?: string, current?: string) {
+  if (expected !== undefined && current !== expected)
+    throw Object.assign(
+      new Error(
+        "This connection changed or was deleted. Reopen it in Settings to review the current version before trying again.",
+      ),
+      { code: "invalid_state" },
+    );
+}
+
+function validatedCredentials(
+  provider: string,
+  value: unknown,
+): Record<string, string> {
+  const parsed = (
+    provider === "tableau" ? tableauCredential : apiCredential
+  ).safeParse(value);
+  if (!parsed.success)
+    throw new SecretStoreError(
+      "invalid",
+      "Enter the required nonempty connection credential.",
+    );
+  if ("apiKey" in parsed.data) {
+    try {
+      validateHeaderValue("Authorization", parsed.data.apiKey);
+    } catch {
+      throw new SecretStoreError(
+        "invalid",
+        "Enter a valid single-line API credential.",
+      );
+    }
+  }
+  return parsed.data;
+}
+
+function tableauBinding(
+  settings: Record<string, Json>,
+  patValue: string,
+  tools: string[],
+  index: number,
+): McpBinding {
+  const parsed = tableauSettings.parse(settings);
+  const command = resolveCommand(parsed.mcpCommand, parsed.mcpArgs);
+  return {
+    name: connectionBridgeName(index),
+    command: command.executable,
+    args: command.args,
+    tools,
+    env: {
+      TRANSPORT: "stdio",
+      AUTH: "pat",
+      SERVER: parsed.server,
+      SITE_NAME: parsed.site,
+      PAT_NAME: parsed.patName,
+      PAT_VALUE: patValue,
+      ENABLE_MCP_SITE_SETTINGS: "false",
+      PRODUCT_TELEMETRY_ENABLED: "false",
+      DISABLE_LOG_MASKING: "false",
+      ...(tools.length ? { INCLUDE_TOOLS: tools.join(",") } : {}),
+    },
+  };
+}
+
 export class ConnectionService {
   private readonly storage: ConnectionStorage;
-  private mutation: Promise<unknown> = Promise.resolve();
+  private queue: Promise<void> = Promise.resolve();
   constructor(
     directory: string,
     private readonly secrets: SecretStore,
@@ -95,6 +165,7 @@ export class ConnectionService {
         credentialFields: ["apiKey"],
         settingsSchema: {
           type: "object",
+          ...(id === "amazon-bedrock" ? { required: ["region"] } : {}),
           properties: {
             baseUrl: { type: "string", title: "API endpoint (optional)" },
             authMode: {
@@ -103,7 +174,13 @@ export class ConnectionService {
                 id === "amazon-bedrock" ? ["bearer"] : ["api-key", "bearer"],
             },
             ...(id === "amazon-bedrock"
-              ? { region: { type: "string", title: "AWS region" } }
+              ? {
+                  region: {
+                    type: "string",
+                    title: "AWS region",
+                    pattern: bedrockRegionPattern.source,
+                  },
+                }
               : {}),
           },
           additionalProperties: false,
@@ -125,12 +202,45 @@ export class ConnectionService {
   private async records(): Promise<StoredConnection[]> {
     return (await this.storage.read()).records;
   }
+  private async configured(id: string) {
+    const record = (await this.records()).find((item) => item.id === id);
+    if (!record) throw new Error("Connection does not exist.");
+    const connection = await this.public(record);
+    if (!record.secretReference || !connection.hasCredentials)
+      throw new Error(`Connection ${record.name} requires credentials.`);
+    connection.settings = this.settings(record.provider, record.settings);
+    return { connection, reference: record.secretReference };
+  }
+  private async readCredential(
+    provider: string,
+    reference: string,
+  ): Promise<Record<string, string>> {
+    const stored = await this.secrets.read(reference);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stored);
+    } catch {
+      throw new SecretStoreError(
+        "invalid",
+        "The saved credential is invalid. Enter it again.",
+      );
+    }
+    return validatedCredentials(provider, parsed);
+  }
   private async public(record: StoredConnection): Promise<ConnectionRecord> {
+    // Empty settings mean "use current settings" at freeze. Make the reviewed
+    // default explicit for legacy HTTP model connections without rewriting them.
+    const settings =
+      !Object.keys(record.settings).length &&
+      ["openai", "anthropic", "openrouter"].includes(record.provider)
+        ? modelProviderSettings(record.provider, record.settings)
+        : record.settings;
     return {
       id: record.id,
+      revision: revision(record),
       name: record.name,
       provider: record.provider,
-      settings: record.settings,
+      settings,
       credentialFields: record.credentialFields,
       hasCredentials: Boolean(
         record.secretReference &&
@@ -144,8 +254,12 @@ export class ConnectionService {
     );
   }
   private serialize<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.mutation.then(operation, operation);
-    this.mutation = next.catch(() => undefined);
+    const next = this.queue.then(operation);
+    // Keep only completion in the queue, never the last credential snapshot.
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
+    );
     return next;
   }
   settings(
@@ -153,30 +267,19 @@ export class ConnectionService {
     value: Record<string, Json>,
   ): Record<string, Json> {
     if (provider === "typesafe") return z.object({}).strict().parse(value);
-    if (provider === "tableau") {
-      const settings = tableauSettings.parse(value);
-      if (
-        settings.mcpArgs.some((arg) =>
-          /(?:api[-_]?key|password|pat[-_]?value|authorization|secret|token)[=:]/i.test(
-            arg,
-          ),
-        )
-      )
-        throw new Error("MCP arguments cannot contain credentials.");
-      return settings;
-    }
+    if (provider === "tableau") return tableauSettings.parse(value);
     if (MODEL_PROVIDERS.some((id) => id === provider))
       return modelProviderSettings(provider, value);
     throw new Error(`Unknown connection provider: ${provider}.`);
   }
-  save(input: ConnectionInput): Promise<ConnectionRecord> {
+  save(input: ConnectionInput): Promise<ConnectionRecord & CredentialCleanup> {
     return this.serialize(async () => {
       const file = await this.storage.read();
-      await this.storage.cleanup(file, this.secrets);
       const records = file.records;
       const existing = input.id
         ? records.find((record) => record.id === input.id)
         : undefined;
+      requireRevision(input.expectedRevision, existing && revision(existing));
       if (input.id && !existing) throw new Error("Connection does not exist.");
       if (existing && existing.provider !== input.provider)
         throw new Error("A connection provider cannot change.");
@@ -184,54 +287,48 @@ export class ConnectionService {
       const credentialFields =
         input.provider === "tableau" ? ["patValue"] : ["apiKey"];
       let secretReference = existing?.secretReference;
-      const replacing = Boolean(
-        input.credentials && Object.keys(input.credentials).length,
-      );
-      if (secretReference && (await this.secrets.owns(secretReference))) {
-        const previous: Record<string, string> = JSON.parse(
-          await this.secrets.read(secretReference).catch((error: unknown) => {
-            if (
-              replacing &&
-              error instanceof SecretStoreError &&
-              error.code === "missing"
-            )
-              return "{}";
-            throw error;
-          }),
+      const replacement =
+        input.credentials && Object.keys(input.credentials).length
+          ? validatedCredentials(input.provider, input.credentials)
+          : undefined;
+      const values = Object.values(replacement ?? {});
+      // A copied record can return to the original workspace with its reference intact.
+      if (
+        existing &&
+        secretReference &&
+        !replacement &&
+        !isDeepStrictEqual(
+          settings,
+          this.settings(existing.provider, existing.settings),
+        )
+      )
+        throw new Error(
+          "Enter the credential again to change connection settings.",
         );
-        if (
-          Object.values(previous).some(
-            (value) => value && JSON.stringify(settings).includes(value),
+      if (secretReference && (await this.secrets.owns(secretReference))) {
+        const previous = await this.readCredential(
+          input.provider,
+          secretReference,
+        ).catch((error: unknown) => {
+          if (
+            replacement &&
+            error instanceof SecretStoreError &&
+            (error.code === "missing" || error.code === "invalid")
           )
-        )
-          throw new Error(
-            "Credentials cannot appear in public connection settings.",
-          );
+            return {};
+          throw error;
+        });
+        values.push(...Object.values(previous));
       }
-      if (input.credentials && Object.keys(input.credentials).length) {
-        if (
-          Object.keys(input.credentials).some(
-            (key) => !credentialFields.includes(key),
-          )
-        )
-          throw new Error("Unknown credential field.");
-        if (credentialFields.some((key) => !input.credentials?.[key]?.trim()))
-          throw new Error("Required credential is empty.");
-        if (
-          Object.values(input.credentials).some((value) =>
-            JSON.stringify(settings).includes(value),
-          )
-        )
-          throw new Error(
-            "Credentials cannot appear in public connection settings.",
-          );
+      if (containsCredential([input.name, settings], values))
+        throw new Error(
+          "Credentials cannot appear in public connection settings or names.",
+        );
+      if (replacement) {
         secretReference = await this.secrets.allocate();
         file.pendingDeletes.push(secretReference);
         await this.storage.write(file);
-        await this.secrets.write(
-          secretReference,
-          JSON.stringify(input.credentials),
-        );
+        await this.secrets.write(secretReference, JSON.stringify(replacement));
       }
       const record: StoredConnection = {
         id: existing?.id ?? randomUUID(),
@@ -254,60 +351,90 @@ export class ConnectionService {
         existing.secretReference !== secretReference
       )
         file.pendingDeletes.push(existing.secretReference);
-      await this.storage.write(file);
-      await this.storage.cleanup(file, this.secrets);
-      return this.public(record);
+      const saved = await this.public(record);
+      return { ...saved, ...(await this.storage.publish(file, this.secrets)) };
     });
   }
-  delete(id: string): Promise<void> {
+  delete(id: string, expectedRevision?: string): Promise<CredentialCleanup> {
     return this.serialize(async () => {
       const file = await this.storage.read();
       const existing = file.records.find((item) => item.id === id);
+      requireRevision(expectedRevision, existing && revision(existing));
       file.records = file.records.filter((item) => item.id !== id);
       if (existing?.secretReference)
         file.pendingDeletes.push(existing.secretReference);
-      await this.storage.write(file);
-      await this.storage.cleanup(file, this.secrets);
+      return this.storage.publish(file, this.secrets);
     });
   }
-  async credentials(id: string): Promise<Record<string, string>> {
-    const record = (await this.records()).find((item) => item.id === id);
-    if (!record) throw new Error("Connection does not exist.");
-    if (!record.secretReference)
-      throw new Error(`Connection ${record.name} requires credentials.`);
-    return JSON.parse(
-      await this.secrets.read(record.secretReference),
-    ) as Record<string, string>;
+  snapshot(id: string, expected?: ConnectionExpectation) {
+    // Keep the reference live until the credential is read. Provider work uses
+    // this snapshot outside the queue.
+    return this.serialize(async () => {
+      const { connection, reference } = await this.configured(id);
+      if (expected) {
+        requireRevision(expected.revision, connection.revision);
+        this.checkBinding(expected, connection);
+      }
+      const secrets = await this.readCredential(connection.provider, reference);
+      return { connection, secrets };
+    });
   }
-  async redactionSecrets(ids: string[]): Promise<string[]> {
-    const records = await this.records();
-    const known = records.filter(
-      (record) => ids.includes(record.id) && record.hasCredentials,
-    );
-    const values = await Promise.all(
-      known.map((record) => this.credentials(record.id)),
-    );
-    return values.flatMap((credentials) => Object.values(credentials));
+  tableauProbe(
+    connection: ConnectionRecord,
+    secrets: Record<string, string>,
+  ): McpBinding {
+    return tableauBinding(connection.settings, secrets.patValue!, [], 0);
+  }
+  async credentials(id: string): Promise<Record<string, string>> {
+    return (await this.snapshot(id)).secrets;
+  }
+  redactionSecrets(ids: string[]): Promise<string[]> {
+    return this.serialize(async () => {
+      const records = (await this.records()).filter((record) =>
+        ids.includes(record.id),
+      );
+      const values = await Promise.all(
+        records.map(async ({ provider, secretReference }) => {
+          if (!secretReference || !(await this.secrets.owns(secretReference)))
+            return [];
+          return Object.values(
+            await this.readCredential(provider, secretReference),
+          );
+        }),
+      );
+      return values.flat();
+    });
+  }
+  private checkBinding(
+    binding: ConnectionExpectation,
+    connection: ConnectionRecord,
+  ) {
+    if (connection.provider !== binding.provider)
+      throw new Error("Connection provider does not match its binding.");
+    if (
+      !isDeepStrictEqual(
+        connection.settings,
+        this.settings(binding.provider, binding.settings),
+      )
+    )
+      throw new Error(
+        "The connection settings changed. Review the current connection in Settings before trying again.",
+      );
   }
   async freeze(binding: ConnectionBinding): Promise<ConnectionBinding> {
-    const record = (await this.records()).find(
-      (item) => item.id === binding.connectionId,
-    );
-    if (!record) throw new Error("Connection does not exist.");
-    if (record.provider !== binding.provider)
-      throw new Error("Connection provider does not match its binding.");
-    if (!(await this.public(record)).hasCredentials)
-      throw new Error(`Connection ${record.name} requires credentials.`);
-    const settings = this.settings(
-      record.provider,
-      Object.keys(binding.settings).length ? binding.settings : record.settings,
-    );
+    const { connection } = await this.configured(binding.connectionId);
+    const settings = Object.keys(binding.settings).length
+      ? binding.settings
+      : connection.settings;
+    this.checkBinding({ ...binding, settings }, connection);
     return {
-      connectionId: record.id,
-      provider: record.provider,
-      resourceId: binding.resourceId,
-      settings,
-      credentialFields: [...record.credentialFields],
+      connectionId: connection.id,
+      provider: connection.provider,
+      ...(binding.resourceId !== undefined
+        ? { resourceId: binding.resourceId }
+        : {}),
+      settings: connection.settings,
+      credentialFields: [...connection.credentialFields],
     };
   }
   async materialize(
@@ -322,37 +449,25 @@ export class ConnectionService {
     const env: Record<string, string> = {};
     const secrets: string[] = [];
     for (const [index, binding] of bindings.entries()) {
-      const credentials = await this.credentials(binding.connectionId);
+      const { connection, secrets: credentials } = await this.snapshot(
+        binding.connectionId,
+        binding,
+      );
       secrets.push(...Object.values(credentials));
       if (binding.provider === "tableau") {
         if (!tools.length) continue;
-        const settings = tableauSettings.parse(binding.settings);
-        const command = resolveCommand(settings.mcpCommand, settings.mcpArgs);
-        const selected = tools
-          .map((tool) => tool.replace(/^tableau[._]/, ""))
-          .filter((tool) => tool !== "*");
-        mcp.push({
-          name: `tableau${index || ""}`,
-          command: command.executable,
-          args: command.args,
-          tools: selected,
-          env: {
-            TRANSPORT: "stdio",
-            AUTH: "pat",
-            SERVER: settings.server,
-            SITE_NAME: settings.site,
-            PAT_NAME: settings.patName,
-            PAT_VALUE: credentials.patValue!,
-            ENABLE_MCP_SITE_SETTINGS: "false",
-            PRODUCT_TELEMETRY_ENABLED: "false",
-            DISABLE_LOG_MASKING: "false",
-            ...(selected.length ? { INCLUDE_TOOLS: selected.join(",") } : {}),
-          },
-        });
+        mcp.push(
+          tableauBinding(
+            connection.settings,
+            credentials.patValue!,
+            namedTableauTools(tools),
+            index,
+          ),
+        );
       } else {
         const values = providerEnvironment(
-          binding.provider,
-          binding.settings,
+          connection.provider,
+          connection.settings,
           credentials.apiKey!,
         );
         if (Object.keys(values).some((key) => env[key] !== undefined))

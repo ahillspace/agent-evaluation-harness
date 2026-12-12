@@ -1,0 +1,73 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished } from "vitest";
+import { fixtureRuntime } from "../../tests/fixtures/application.js";
+import { createApplication } from "./application.js";
+
+it("requires review before applying an accepted exclusion to a changed task", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-exclusions-"));
+  const app = await createApplication({
+    dataDirectory,
+    runtime: fixtureRuntime(),
+  });
+  onTestFinished(async () => {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const question = { id: "q1", text: "Quantity?", expected: 3 };
+  const { id, name, bankId } = await app.execute<"banks.create">(
+    "banks.create",
+    {
+      name: "Orders",
+      questions: [question],
+    },
+  );
+  const finding = await app.execute("banks.report-finding", {
+    bankId,
+    bankRevisionId: id,
+    questionId: "q1",
+    kind: "reference",
+    title: "Quantity unavailable",
+  });
+  const { evaluator } = await app.execute("banks.resolve-finding", {
+    findingId: finding.id,
+    status: "accepted",
+    exclude: true,
+  });
+  const corrected = await app.execute("banks.revise", {
+    bankId,
+    name,
+    questions: [{ ...question, expected: 4 }],
+  });
+  const change = {
+    bankId,
+    name,
+    baseRevisionId: corrected.id,
+    questions: [{ ...question, text: "How many customers?" }],
+  };
+  await expect(app.execute("banks.revise", change)).rejects.toThrow(
+    /q1.*Quantity unavailable/,
+  );
+  for (const field of ["context", "evaluationGuidance"])
+    await expect(
+      app.execute("banks.revise", {
+        ...change,
+        questions: [{ ...question, [field]: "Wholesale only" }],
+      }),
+    ).rejects.toThrow(/q1/);
+  await expect(
+    app.execute("banks.revise", {
+      ...change,
+      retainExclusionsForEvaluatorId: "stale",
+    }),
+  ).rejects.toMatchObject({ code: "conflict" });
+  const accepted = await app.execute<"banks.revise">("banks.revise", {
+    ...change,
+    retainExclusionsForEvaluatorId: evaluator!.id,
+  });
+  const detail = await app.execute("banks.get", { bankId });
+  expect(detail.revisions).toHaveLength(3);
+  expect(detail.bank.latestRevisionId).toBe(accepted.id);
+  expect(detail.bank.activeEvaluatorRevisionId).toBe(evaluator!.id);
+});

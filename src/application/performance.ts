@@ -1,33 +1,20 @@
 import type { RunPerformance, UsageReport } from "../contracts.js";
-import { uncachedInput, UsageProjection } from "./usage-projection.js";
-import { Database } from "../storage/database.js";
+import type { RunEvidence } from "./runs.js";
+import { savedTarget } from "../contracts/targets.js";
+import { Database, type RunListing } from "../storage/database.js";
 
-type Usage =
-  | {
-      inputTokens?: number;
-      outputTokens?: number;
-      cachedInputTokens?: number;
-      costUsd?: number;
-    }
-  | undefined;
+import { researcherUsage } from "../domain/research-usage.js";
+
 export function aggregateUsage(reports: UsageReport[]) {
   const field = (
-    key:
-      | "inputTokens"
-      | "outputTokens"
-      | "cachedInputTokens"
-      | "uncachedInputTokens"
-      | "costUsd",
+    key: "inputTokens" | "outputTokens" | "cachedInputTokens" | "costUsd",
   ) => {
     let total = 0,
       reported = 0,
       missing = 0,
       pending = 0;
     for (const report of reports) {
-      const value =
-        key === "uncachedInputTokens"
-          ? uncachedInput(report.usage)
-          : report.usage?.[key];
+      const value = report.usage?.[key];
       if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
         total += value;
         reported++;
@@ -40,19 +27,16 @@ export function aggregateUsage(reports: UsageReport[]) {
     };
   };
   const input = field("inputTokens"),
-    uncached = field("uncachedInputTokens"),
     output = field("outputTokens"),
     cached = field("cachedInputTokens"),
     cost = field("costUsd");
   return {
     inputTokens: input.value,
-    uncachedInputTokens: uncached.value,
     outputTokens: output.value,
     cachedInputTokens: cached.value,
     costUsd: cost.value,
     reporting: {
       inputTokens: input.coverage,
-      uncachedInputTokens: uncached.coverage,
       outputTokens: output.coverage,
       cachedInputTokens: cached.coverage,
       costUsd: cost.coverage,
@@ -61,18 +45,19 @@ export function aggregateUsage(reports: UsageReport[]) {
 }
 export function runPerformance(
   db: Database,
-  runId: string,
-  projection?: UsageProjection,
+  { run, results, attempts, jevAssessments }: RunEvidence<RunListing>,
 ): RunPerformance {
-  const run = db.require("run", runId);
-  const attempts = projection?.attempts(runId) ?? db.attemptSummaries(runId);
-  const results = db.list("result", { runId });
+  const runId = run.id;
+  const invoked = attempts.filter((a) => !a.notDispatched);
   const latencies = attempts
     .filter((a) => a.status === "completed" && a.finishedAt)
     .map((a) => Date.parse(a.finishedAt!) - Date.parse(a.startedAt));
   const afterStartup = attempts.flatMap((a) => a.answerAfterStartupMs ?? []);
   const start = attempts.length
-    ? Math.min(...attempts.map((a) => Date.parse(a.startedAt)))
+    ? attempts.reduce(
+        (first, a) => Math.min(first, Date.parse(a.startedAt)),
+        Infinity,
+      )
     : null;
   const settled = [
     "completed",
@@ -83,89 +68,73 @@ export function runPerformance(
     "interrupted",
   ].includes(run.status);
   const end = settled ? Date.parse(run.updatedAt) : Date.now();
-  const events = db.eventCounts(runId);
-  const toolCalls = (events["tool.started"] ?? 0) + (events["tool.call"] ?? 0);
-  const turns =
-    (events["turn.started"] ?? 0) +
-    (events["agent.turn"] ?? 0) +
-    (events["usage"] ?? 0);
+  const target = savedTarget(run.manifest);
+  const { turns, toolCalls } = db.eventCounts(
+    runId,
+    target.kind === "managed" ? target.agent.harness : undefined,
+  );
   const parent = run.researchSessionId
     ? db.researchUsage(run.researchSessionId)
     : undefined;
-  const researcherUsage: UsageReport[] = [];
-  let researcherTurns = 0;
-  let previousConversation: Usage;
-  let seenConversation = false;
-  for (const turn of parent?.turns ?? []) {
-    const belongs = turn.runId === runId;
-    if (turn.runId === null) researcherUsage.push({});
-    let value = turn.usage;
-    if (turn.usageScope === "conversation") {
-      const current = value;
-      if (belongs) {
-        const delta = (
-          key: "inputTokens" | "outputTokens" | "cachedInputTokens" | "costUsd",
-        ) =>
-          current?.[key] === undefined ||
-          (seenConversation && previousConversation?.[key] === undefined) ||
-          (current?.[key] !== undefined &&
-            previousConversation?.[key] !== undefined &&
-            current[key]! < previousConversation[key]!)
-            ? undefined
-            : Math.max(0, current[key]! - (previousConversation?.[key] ?? 0));
-        value = {
-          inputTokens: delta("inputTokens"),
-          outputTokens: delta("outputTokens"),
-          cachedInputTokens: delta("cachedInputTokens"),
-          costUsd: delta("costUsd"),
-        };
-      }
-      previousConversation = current;
-      seenConversation = true;
-    }
-    if (belongs) {
-      researcherTurns++;
-      researcherUsage.push({ usage: value });
-    }
+  const researchReports: UsageReport[] = [];
+  const increments = parent
+    ? researcherUsage(parent.harness, parent.turns).increments
+    : [];
+  for (const [index, turn] of (parent?.turns ?? []).entries()) {
+    if (turn.runId === runId)
+      researchReports.push({ usage: increments[index] });
+    else if (turn.runId === null) researchReports.push({});
   }
-  if (parent?.currentRunId === runId) {
-    if (parent.pending) researcherUsage.push({ pending: true });
-    for (let index = 0; index < parent.interruptedTurns; index++)
-      researcherUsage.push({});
-  }
+  if (parent?.pending && parent.currentRunId === runId)
+    researchReports.push({ pending: true });
+  // Older interruption counts have no trustworthy owner after a child switch.
+  const unknownOwner = (parent?.interruptedTurns ?? 0) > 0;
+  if (unknownOwner) researchReports.push({});
   const originalJudges = db.originalJudgeUsage(runId);
-  const jev = db
-    .jevSummaries(runId)
-    .map((a) => ({ usage: a.usage, pending: a.status === "pending" }));
+  const jev = jevAssessments.filter((a) => a.admitted !== false);
   const llm = [
     ...new Map(
       db.passJudgeUsage(runId).map((report) => [report.judgmentId, report]),
     ).values(),
   ];
-  const judgeUsage = [...originalJudges, ...jev, ...llm];
+  const judgeUsage = [
+    ...originalJudges,
+    ...jev.flatMap((a) =>
+      a.usageReports?.length
+        ? a.usageReports
+        : [{ usage: a.usage, pending: a.status === "pending" }],
+    ),
+    ...llm,
+  ];
   return {
     durationMs: start === null ? null : Math.max(0, end - start),
     answerAfterStartupMs: {
       average: afterStartup.length
         ? afterStartup.reduce((a, b) => a + b, 0) / afterStartup.length
         : null,
-      maximum: afterStartup.length ? Math.max(...afterStartup) : null,
+      maximum: afterStartup.length
+        ? afterStartup.reduce((a, b) => Math.max(a, b))
+        : null,
       measured: afterStartup.length,
     },
     answerLatencyMs: {
       average: latencies.length
         ? latencies.reduce((a, b) => a + b, 0) / latencies.length
         : null,
-      minimum: latencies.length ? Math.min(...latencies) : null,
-      maximum: latencies.length ? Math.max(...latencies) : null,
+      minimum: latencies.length
+        ? latencies.reduce((a, b) => Math.min(a, b))
+        : null,
+      maximum: latencies.length
+        ? latencies.reduce((a, b) => Math.max(a, b))
+        : null,
     },
-    attempts: attempts.length,
-    retries: attempts.filter((a) => a.number > 1).length,
+    attempts: invoked.length,
+    retries: invoked.length - new Set(invoked.map((a) => a.resultId)).size,
     answered: results.filter((r) => r.status === "completed").length,
     failures: results.filter((r) => r.status === "failed").length,
     target: {
       ...aggregateUsage(
-        attempts.map((a) => ({
+        invoked.map((a) => ({
           usage: a.usage,
           pending: a.status === "running",
         })),
@@ -174,17 +143,15 @@ export function runPerformance(
       toolCalls: toolCalls || null,
     },
     researcher: {
-      ...aggregateUsage(researcherUsage),
+      ...aggregateUsage(researchReports),
       turns:
-        parent &&
-        ((parent.interruptedTurns > 0 && parent.currentRunId === runId) ||
-          parent.turns.some((turn) => turn.runId === null))
+        unknownOwner || parent?.turns.some((turn) => turn.runId === null)
           ? null
-          : parent
-            ? researcherTurns +
-              (parent.pending && parent.currentRunId === runId ? 1 : 0)
-            : 0,
+          : researchReports.length,
     },
-    judge: { ...aggregateUsage(judgeUsage), calls: judgeUsage.length },
+    judge: {
+      ...aggregateUsage(judgeUsage),
+      calls: originalJudges.length + jev.length + llm.length,
+    },
   };
 }

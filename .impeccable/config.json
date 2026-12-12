@@ -1,0 +1,14 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-12T01:12:19.779Z",
+        "reason": "Review decision: preserve the shared 14px interface font stack in src/web/styles.css since e0b699f. The generated CSS repeats that unchanged choice for the harness tables and controls."
+      }
+    ]
+  }
+}

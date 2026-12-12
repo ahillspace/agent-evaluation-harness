@@ -1,3 +1,4 @@
+import { useSetupCopyLink } from "./setup-source.js";
 import type { RunView } from "../contracts.js";
 import { savedTarget, targetLabel } from "../contracts/targets.js";
 import { useResource } from "./api.js";
@@ -5,6 +6,7 @@ import { DownloadButton, ErrorNotice, JsonView } from "./ui.js";
 
 export function RunConfiguration({ view }: { view: RunView }) {
   const resource = useResource("runs.export-target", { runId: view.run.id });
+  const copyLink = useSetupCopyLink();
   const { manifest } = view.run;
   const target = savedTarget(manifest);
   return (
@@ -15,7 +17,10 @@ export function RunConfiguration({ view }: { view: RunView }) {
           <p>The settings saved when this run started.</p>
         </div>
         <div className="actions">
-          <a className="button secondary" href={`#/run?source=${view.run.id}`}>
+          <a
+            className="button secondary"
+            href={copyLink("source", view.run.id)}
+          >
             Reuse configuration
           </a>
           {resource.data && (

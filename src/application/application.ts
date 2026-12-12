@@ -1,3 +1,4 @@
+import { compareRuns } from "./comparisons.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -5,26 +6,26 @@ import {
   type CommandInput,
   type CommandName,
   type CommandResultMap,
+  type RunView,
   type RuntimePort,
   type WorkspaceView,
 } from "../contracts.js";
 import { AppError } from "../domain/errors.js";
 import { Database } from "../storage/database.js";
 import { acquireOwnerLock } from "../storage/owner-lock.js";
-import { AssessmentPassService, summarizePass } from "./assessment-passes.js";
+import {
+  AssessmentPassService,
+  reviewVersion,
+  selectedPassId,
+} from "./assessment-passes.js";
 import { BankFindingService } from "./bank-findings.js";
 import { UsageProjection } from "./usage-projection.js";
 import { runPerformance } from "./performance.js";
-import { digest } from "../domain/identity.js";
+import { RunMetricsProjection } from "./run-metrics.js";
 import { CatalogService } from "./catalog.js";
-import {
-  accuracy,
-  gradedCount,
-  unscorableCount,
-  EvaluationService,
-} from "./evaluations.js";
+import { EvaluationService } from "./evaluations.js";
 import { ResearchService } from "./research.js";
-import { RunService } from "./runs.js";
+import { RunService, samplePublished } from "./runs.js";
 import { JevService } from "./jev.js";
 import { savedTarget } from "../contracts/targets.js";
 
@@ -39,9 +40,9 @@ export interface Application {
 }
 async function dispose(
   actions: Array<() => void | Promise<void>>,
-  primaryError?: unknown,
+  ...errors: unknown[]
 ): Promise<void> {
-  const errors: unknown[] = primaryError === undefined ? [] : [primaryError];
+  const initialFailures = errors.length;
   for (const action of actions) {
     try {
       await action();
@@ -49,7 +50,7 @@ async function dispose(
       errors.push(error);
     }
   }
-  if (primaryError !== undefined && errors.length === 1) throw primaryError;
+  if (initialFailures && errors.length === 1) throw errors[0];
   if (errors.length)
     throw new AggregateError(
       errors,
@@ -60,12 +61,16 @@ export async function createApplication(options: {
   dataDirectory: string;
   runtime: RuntimePort;
 }): Promise<Application> {
-  await mkdir(options.dataDirectory, { recursive: true });
+  await mkdir(options.dataDirectory, { recursive: true, mode: 0o700 });
   const releaseLock = await acquireOwnerLock(options.dataDirectory);
   const runtime = options.runtime;
   let database: Database | undefined;
   try {
     database = new Database(join(options.dataDirectory, "workspace.sqlite"));
+    runtime.externalTargets.setSnapshotReaders(
+      database.externalRunTargets.bind(database),
+      (attemptId) => samplePublished(options.dataDirectory, attemptId),
+    );
     const recovery = await runtime.recover();
     if (recovery.errors.length)
       throw new AppError(
@@ -82,7 +87,11 @@ export async function createApplication(options: {
   const db = database;
   const catalog = new CatalogService(db);
   const evaluations = new EvaluationService(db);
-  const jev = new JevService(db, runtime);
+  const usage = new UsageProjection(
+    db,
+    runtime.normalizeRecordedUsage?.bind(runtime),
+  );
+  const jev = new JevService(db, runtime, usage);
   const passes = new AssessmentPassService(
     db,
     evaluations,
@@ -91,10 +100,24 @@ export async function createApplication(options: {
     options.dataDirectory,
   );
   const findings = new BankFindingService(db, catalog, passes);
-  const usage = new UsageProjection(
+  const metrics = new RunMetricsProjection(
     db,
-    runtime.normalizeRecordedUsage?.bind(runtime),
+    runtime.summarizeActivity?.bind(runtime),
   );
+  /** The full metric catalog is projected only for one run's detail, never for lists. */
+  const detailed = (view: RunView) => {
+    const assessmentPasses = passes.list(view);
+    const selectedAssessmentPassId = selectedPassId(view.run);
+    const selected = assessmentPasses.find(
+      (pass) => pass.id === selectedAssessmentPassId,
+    );
+    return {
+      ...view,
+      assessmentPasses,
+      selectedAssessmentPassId,
+      ...metrics.project(view, selected),
+    };
+  };
   const runs = new RunService(
     db,
     runtime,
@@ -109,6 +132,7 @@ export async function createApplication(options: {
     runs,
     evaluations,
     options.dataDirectory,
+    usage,
   );
   try {
     await jev.recover();
@@ -128,24 +152,26 @@ export async function createApplication(options: {
   const admitted = new Set<Promise<unknown>>();
   let shutdown: Promise<void> | undefined;
   function listRuns(limit = 100, offset = 0) {
-    const records = db.list("run", { limit, offset, descending: true });
+    const records = db.runListings(limit, offset);
     const items = records.map((run) => {
       const target = savedTarget(run.manifest);
-      const assessmentPasses = passes.list(run.id);
-      const selectedAssessmentPassId =
-        run.selectedAssessmentPassId ?? assessmentPasses[0]?.id;
+      const evidence = runs.evidence(run);
+      const assessmentPasses = passes.summaries(evidence);
+      const selectedAssessmentPassId = selectedPassId(run);
       const selectedAssessment = assessmentPasses.find(
         (pass) => pass.id === selectedAssessmentPassId,
       );
-      const results = db.list("result", { runId: run.id });
-      const assessments = evaluations
-        .summaries(run.id)
-        .find((scores) => scores.kind === "original")!.assessments;
+      const { results } = evidence;
+      if (!selectedAssessment)
+        throw new AppError(
+          "evidence_unavailable",
+          "The selected assessment is unavailable.",
+        );
       return {
         id: run.id,
-        assessmentPasses: assessmentPasses.map(summarizePass),
+        assessmentPasses,
         selectedAssessmentPassId,
-        performance: runPerformance(db, run.id, usage),
+        performance: runPerformance(db, evidence),
         name: run.name,
         status: run.status,
         createdAt: run.createdAt,
@@ -154,16 +180,13 @@ export async function createApplication(options: {
         bankId: run.manifest.bank.bankId,
         model: target.kind === "managed" ? target.agent.model : null,
         harness: target.kind === "managed" ? target.agent.harness : null,
-        target: savedTarget(run.manifest),
+        target,
         completed: results.filter((r) => r.status === "completed").length,
         failed: results.filter((r) => r.status === "failed").length,
-        graded: selectedAssessment?.coverage.judged ?? gradedCount(assessments),
-        unscorable:
-          selectedAssessment?.coverage.excluded ?? unscorableCount(assessments),
+        graded: selectedAssessment.coverage.judged,
+        unscorable: selectedAssessment.coverage.excluded,
         total: results.length,
-        accuracy:
-          selectedAssessment?.accuracy ??
-          (selectedAssessment ? null : accuracy(assessments)),
+        accuracy: selectedAssessment.accuracy,
         ...(run.researchSessionId
           ? { researchSessionId: run.researchSessionId }
           : {}),
@@ -180,28 +203,13 @@ export async function createApplication(options: {
     const summaries = listRuns();
     return {
       workspaceId: db.workspaceId(),
-      banks: db.list("bank").map((bank) => {
-        const revision = db.require("bankRevision", bank.latestRevisionId);
-        return {
-          ...bank,
-          questionCount: revision.questions.length,
-          latestRevisionNumber: revision.number,
-        };
-      }),
+      banks: db.bankSummaries(),
       runs: summaries.runs,
       totalRuns: summaries.total,
       blueprints: db.list("blueprint"),
-      researchSessions: db
-        .list("research")
-        .map(({ id, name, status, currentRunId, bestRunId, createdAt }) => ({
-          id,
-          name,
-          status,
-          currentRunId,
-          bestRunId,
-          createdAt,
-        })),
+      researchSessions: db.researchSessions(),
       connections: await runtime.listConnections(),
+      connectionCleanupWarning: runtime.connectionCleanupWarning,
     };
   }
   function execute<K extends CommandName>(
@@ -238,7 +246,9 @@ export async function createApplication(options: {
       case "runs.assessment":
       case "runs.export-assessment": {
         const value = commandSchemas[command].parse(input);
-        return passes.get(value.runId, value.passId);
+        const pass = passes.get(value.runId, value.passId);
+        const version = command === "runs.assessment" && reviewVersion(pass);
+        return version ? { ...pass, reviewVersion: version } : pass;
       }
       case "runs.select-assessment": {
         const value = commandSchemas[command].parse(input);
@@ -268,7 +278,10 @@ export async function createApplication(options: {
         return jev.activate(value.bankId, value.profileRevisionId);
       }
       case "jev.preview":
-        return jev.preview(commandSchemas["jev.preview"].parse(input));
+        return jev.preview(
+          commandSchemas["jev.preview"].parse(input),
+          shutdownController.signal,
+        );
       case "jev.publish":
         return jev.publish(
           commandSchemas["jev.publish"].parse(input).assessmentId,
@@ -283,7 +296,7 @@ export async function createApplication(options: {
         return workspace();
       case "runtime.discover":
         commandSchemas["runtime.discover"].parse(input);
-        return runtime.discover();
+        return runtime.discover(shutdownController.signal);
       case "banks.create":
         return catalog.createBank(commandSchemas["banks.create"].parse(input));
       case "banks.get": {
@@ -308,7 +321,11 @@ export async function createApplication(options: {
         );
       case "evaluators.publish": {
         const value = commandSchemas["evaluators.publish"].parse(input);
-        return catalog.publishDraft(value.draftId, value.activate);
+        return catalog.publishDraft(
+          value.draftId,
+          value.activate,
+          value.expectedVersion,
+        );
       }
       case "evaluators.activate": {
         const value = commandSchemas["evaluators.activate"].parse(input);
@@ -320,11 +337,16 @@ export async function createApplication(options: {
           value.draftId,
           value.runIds,
           value.bankRevisionId,
+          value.expectedVersion,
         );
       }
       case "evaluators.calibrate": {
         const value = commandSchemas["evaluators.calibrate"].parse(input);
-        return evaluations.calibrate(value.draftId, value.bankRevisionId);
+        return evaluations.calibrate(
+          value.draftId,
+          value.bankRevisionId,
+          value.expectedVersion,
+        );
       }
       case "runs.launch":
         return runs.launch(commandSchemas["runs.launch"].parse(input));
@@ -332,19 +354,15 @@ export async function createApplication(options: {
         const value = commandSchemas["runs.list"].parse(input);
         return listRuns(value.limit, value.offset);
       }
-      case "runs.get": {
-        const value = commandSchemas["runs.get"].parse(input);
-        return {
-          ...passes.enrich(runs.view(value.runId, value.cursor)),
-          performance: runPerformance(db, value.runId, usage),
-        };
-      }
+      case "runs.get":
       case "runs.observe": {
-        const value = commandSchemas["runs.observe"].parse(input);
-        return {
-          ...passes.enrich(runs.observe(value.runId, value.cursor)),
-          performance: runPerformance(db, value.runId, usage),
-        };
+        const value = commandSchemas[command].parse(input);
+        const view = detailed(
+          runs.view(value.runId, value.cursor, value.includeEvents),
+        );
+        if (command === "runs.get") return view;
+        const { manifest: _manifest, ...run } = view.run;
+        return { ...view, run };
       }
       case "runs.attempt": {
         const value = commandSchemas["runs.attempt"].parse(input);
@@ -352,8 +370,7 @@ export async function createApplication(options: {
       }
       case "runs.attempt-events": {
         const value = commandSchemas["runs.attempt-events"].parse(input);
-        const attempt = db.require("attempt", value.attemptId);
-        if (attempt.runId !== value.runId)
+        if (db.attemptRunId(value.attemptId) !== value.runId)
           throw new AppError(
             "not_found",
             "The attempt does not belong to this run.",
@@ -400,16 +417,21 @@ export async function createApplication(options: {
           commandSchemas["runs.export-target"].parse(input).runId,
         );
       case "targets.list":
+        commandSchemas[command].parse(input);
         return runtime.externalTargets.list();
       case "targets.save":
         return runtime.externalTargets.save(
           commandSchemas["targets.save"].parse(input),
         );
-      case "targets.delete":
-        await runtime.externalTargets.delete(
-          commandSchemas["targets.delete"].parse(input).targetId,
+      case "targets.delete": {
+        const { targetId, expectedRevision } =
+          commandSchemas["targets.delete"].parse(input);
+        const cleanup = await runtime.externalTargets.delete(
+          targetId,
+          expectedRevision,
         );
-        return { ok: true };
+        return { ok: true, ...cleanup };
+      }
       case "targets.preview": {
         const value = commandSchemas["targets.preview"].parse(input);
         return runtime.previewTarget(value.target, value.question);
@@ -436,86 +458,7 @@ export async function createApplication(options: {
         return evaluations.review(commandSchemas["runs.review"].parse(input));
       case "runs.compare": {
         const value = commandSchemas["runs.compare"].parse(input);
-        const comparison = evaluations.compare(
-          value.runIds,
-          value.evaluatorRevisionId,
-        );
-        if (value.evaluatorRevisionId) return comparison;
-        const fingerprints: string[] = [];
-        const rows = comparison.rows.map((row) => {
-          const run = db.require("run", row.runId);
-          const selectedId =
-            run.selectedAssessmentPassId ?? passes.list(row.runId)[0]!.id;
-          const pass = passes.get(row.runId, selectedId);
-          const results = db.list("result", { runId: row.runId });
-          const slots = (ids: string[]) =>
-            results
-              .filter((r) => ids.includes(r.id))
-              .map((r) => `${r.questionId}:${r.repetition}`)
-              .sort();
-          fingerprints.push(
-            digest({
-              source: pass.source,
-              settings: {
-                evaluator: pass.configuration.evaluator?.settings,
-                judge: pass.configuration.judge,
-                jev: pass.configuration.jevJudge
-                  ? {
-                      model: pass.configuration.jevJudge.model,
-                      settings: pass.configuration.jevJudge.profile.settings,
-                    }
-                  : undefined,
-              },
-              questions: run.manifest.questions
-                .map(({ expected: _expected, ...question }) => question)
-                .sort((a, b) => a.id.localeCompare(b.id)),
-              referenceHash: pass.basis.referenceHash,
-              eligible: slots(pass.basis.eligibleResultIds),
-              excluded: slots(pass.basis.excludedResultIds),
-            }),
-          );
-          return {
-            ...row,
-            accuracy: pass.accuracy,
-            graded: pass.coverage.judged,
-            unscorable: pass.coverage.excluded,
-            scoreSetId: pass.id,
-            questionDigest: digest({
-              publicQuestions: run.manifest.questions.map(
-                ({ expected: _expected, ...question }) => question,
-              ),
-              references: pass.basis.referenceHash,
-              eligible: slots(pass.basis.eligibleResultIds),
-            }),
-            evaluatorRevisionId: pass.basis.evaluatorRevisionId,
-            bankRevisionId: pass.basis.bankRevisionId,
-            assessmentPass: summarizePass(pass),
-            performance: runPerformance(db, row.runId, usage),
-          };
-        });
-        const warnings: string[] = [];
-        if (
-          rows.some(
-            (row) =>
-              row.status !== "completed" ||
-              row.assessmentPass.status === "running",
-          )
-        )
-          warnings.push("Some selected runs or assessments are incomplete.");
-        if (rows.some((row) => row.assessmentPass.coverage.eligible === 0))
-          warnings.push(
-            "No eligible question slots remain under the selected assessment policy.",
-          );
-        if (new Set(fingerprints).size > 1)
-          warnings.push(
-            "Selected assessment sources, settings, reference answers, or eligible question slots differ.",
-          );
-        return {
-          ...comparison,
-          rows,
-          warnings,
-          comparable: warnings.length === 0,
-        };
+        return compareRuns(value, db, runs, passes);
       }
       case "blueprints.save": {
         const value = commandSchemas["blueprints.save"].parse(input);
@@ -531,15 +474,20 @@ export async function createApplication(options: {
         return runtime.saveConnection(
           commandSchemas["connections.save"].parse(input),
         );
-      case "connections.delete":
-        await runtime.deleteConnection(
-          commandSchemas["connections.delete"].parse(input).connectionId,
+      case "connections.delete": {
+        const { connectionId, expectedRevision } =
+          commandSchemas["connections.delete"].parse(input);
+        const cleanup = await runtime.deleteConnection(
+          connectionId,
+          expectedRevision,
         );
-        return { deleted: true };
-      case "connections.test":
-        return runtime.testConnection(
-          commandSchemas["connections.test"].parse(input).connectionId,
-        );
+        return { deleted: true, ...cleanup };
+      }
+      case "connections.test": {
+        const { connectionId, expected } =
+          commandSchemas["connections.test"].parse(input);
+        return runtime.testConnection(connectionId, expected);
+      }
       case "research.launch":
         return research.launch(commandSchemas["research.launch"].parse(input));
       case "research.get": {
@@ -579,14 +527,18 @@ export async function createApplication(options: {
       closed = true;
       shutdownController.abort(new Error("The engine is shutting down."));
       shutdown = (async () => {
-        await Promise.allSettled([...admitted]);
-        await dispose([
-          () => research.close(),
-          () => runs.close(),
-          () => runtime.close(),
-          () => db.close(),
-          releaseLock,
+        // Stop admissions immediately. Both workers and commands still own runtime and storage.
+        const stopped = await Promise.allSettled([
+          research.close(),
+          runs.close(),
+          Promise.allSettled(admitted),
         ]);
+        await dispose(
+          [() => runtime.close(), () => db.close(), releaseLock],
+          ...stopped.flatMap((result) =>
+            result.status === "rejected" ? [result.reason] : [],
+          ),
+        );
       })();
       return shutdown;
     },

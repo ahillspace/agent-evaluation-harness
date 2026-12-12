@@ -1,13 +1,33 @@
 import { z } from "zod";
 import {
+  clearRequestKey,
+  pendingRequests,
+  requestDigest,
+  reserveRequestKey,
+  sha256,
+} from "./pending-requests.js";
+import {
   agentSchema,
   connectionBindingSchema,
   judgeSchema,
+  researchSchema,
   targetSchema,
+  type ConnectionRecord,
+  type LaunchInput,
   type Question,
   type ResearchInput,
 } from "../contracts.js";
-import { initialSetup, type SetupDraft } from "./drafts.js";
+import {
+  createLaunch,
+  createResearchLaunch,
+  initialSetup,
+  type SetupDraft,
+} from "./drafts.js";
+import {
+  isCredentialField,
+  hasCredentialFields,
+} from "../contracts/public-settings.js";
+import { httpTargetSchema } from "../contracts/http-target.js";
 
 export function setupDraftKey(
   workspaceId: string | undefined,
@@ -33,35 +53,181 @@ const draftSchema = z.object({
   questionSelection: z.enum(["all", "selected"]),
   questionIds: z.array(z.string()),
   originalConnections: z.array(connectionBindingSchema),
+  reviewedSettings: z.record(connectionBindingSchema.shape.settings),
   originalJudge: judgeSchema.optional(),
   originalResearcher: agentSchema.optional(),
   externalTarget: targetSchema
     .refine((value) => value.kind === "external")
     .optional(),
+  externalSavePending: z.boolean().optional(),
   jevSelection: z.object({
     connectionId: z.string(),
     model: z.string(),
     profileRevisionId: z.string().optional(),
   }),
 });
+
+async function requestHashes(
+  input: LaunchInput | ResearchInput,
+  source: string,
+) {
+  const request = [source, input];
+  const [current, legacy] = await Promise.all([
+    requestDigest(request),
+    sha256(JSON.stringify(request)),
+  ]);
+  return { current, legacy };
+}
+
+/** Include the source copy so deliberate copies start separate launches. */
+export async function launchDigest(
+  input: LaunchInput | ResearchInput,
+  source: string,
+  draft?: SetupDraft,
+) {
+  const hashes = await requestHashes(input, source);
+  const aliases = [hashes.legacy];
+  // Reconstruct older requests only to recognize a lost response. Never send
+  // unreviewed settings or disabled guidance, even if the old key conflicts.
+  const previous: Array<ResearchInput | LaunchInput> = [];
+  if (draft && Object.keys(draft.reviewedSettings).length) {
+    const unbound = { ...draft, reviewedSettings: {} };
+    const baseline = createLaunch(unbound);
+    previous.push(
+      "baseline" in input ? createResearchLaunch(unbound, baseline) : baseline,
+    );
+  }
+  if (
+    draft?.stopGuidance &&
+    "baseline" in input &&
+    !input.allowResearcherStop
+  ) {
+    for (const request of [input, ...previous]) {
+      const old = researchSchema.safeParse({
+        ...request,
+        stopGuidance: draft.stopGuidance,
+      });
+      if (old.success) previous.push(old.data);
+    }
+  }
+  for (const request of previous) {
+    const old = await requestHashes(request, source);
+    aliases.push(old.current, old.legacy);
+  }
+  return { ...hashes, aliases };
+}
+
+type LaunchHashes = Awaited<ReturnType<typeof launchDigest>>;
+
+export async function prepareSetupLaunch(
+  draft: SetupDraft,
+  source: string,
+  connections: ConnectionRecord[],
+  questions: Array<{ id: string }>,
+  storageKey: string | undefined,
+) {
+  const prepare = async (value: SetupDraft) => {
+    const baseline = createLaunch(value, connections);
+    const input =
+      value.research && value.targetKind === "managed"
+        ? createResearchLaunch(value, baseline)
+        : baseline;
+    return { input, digest: await launchDigest(input, source, value) };
+  };
+  const ids = selectedQuestionIds(draft, questions);
+  if (
+    ids.length !== questions.length ||
+    !questions.every((question, index) => question.id === ids[index])
+  )
+    return prepare(draft);
+
+  // Older clients sent explicit IDs for full selections from a saved Run.
+  // Reuse those bytes when a reply is missing, or the engine rejects the key.
+  const pending = storageKey ? pendingRequests(`retry:${storageKey}`) : [];
+  if (pending.length) {
+    const explicit = await prepare({
+      ...draft,
+      questionSelection: "selected",
+      questionIds: ids,
+    });
+    const hashes = [explicit.digest.current, ...explicit.digest.aliases];
+    if (pending.some(({ digest }) => hashes.includes(digest))) return explicit;
+  }
+  return prepare({ ...draft, questionSelection: "all", questionIds: [] });
+}
+
+// Retain the retry key even when the draft contains unsavable settings.
+export function reserveLaunchKey(
+  storageKey: string | undefined,
+  hashes: LaunchHashes,
+) {
+  if (!storageKey)
+    throw new Error("Wait for the workspace to load before starting.");
+  return reserveRequestKey(
+    `retry:${storageKey}`,
+    hashes.current,
+    hashes.aliases,
+  );
+}
+
+export function clearSetupDraft(storageKey: string, acknowledgedKey?: string) {
+  sessionStorage.removeItem(storageKey);
+  if (acknowledgedKey) clearRequestKey(`retry:${storageKey}`, acknowledgedKey);
+  else sessionStorage.removeItem(`retry:${storageKey}`);
+}
+
 const snapshotSchema = z.object({
   version: z.literal(1),
   section: z.enum(["agent", "questions", "tools", "evaluation", "research"]),
   source: z.string(),
   draft: draftSchema,
 });
+function containsCredentialSetting(text: string): boolean {
+  // Drafts retain the original text, including incomplete values and keys
+  // shadowed by a later duplicate. Read every key and skip quoted values.
+  const scopes: boolean[] = [];
+  let environment = false;
+  for (const [token, quoted, colon] of text.matchAll(
+    /("(?:[^"\\]|\\.)*")(\s*:)?|[{}[\]]/gu,
+  )) {
+    const insideEnvironment = scopes.at(-1) ?? false;
+    if (token === "{" || token === "[") {
+      scopes.push(environment || insideEnvironment);
+    } else if (token === "}" || token === "]") {
+      scopes.pop();
+    } else if (quoted && colon) {
+      let name: string;
+      try {
+        name = JSON.parse(quoted) as string;
+      } catch {
+        return true;
+      }
+      if (isCredentialField(name, insideEnvironment)) return true;
+      environment = name === "environment";
+      continue;
+    }
+    environment = false;
+  }
+  return false;
+}
 function rejectCredentialSettings(draft: SetupDraft): void {
-  const sensitiveKey =
-    /"(?:api[-_]?key|password|secret|token|patValue|authorization|access[-_]?token|refresh[-_]?token|client[-_]?secret|credentials?)"\s*:/iu;
+  if (draft.externalTarget?.adapterId === "http")
+    httpTargetSchema.parse(draft.externalTarget.configuration);
   const settings = [
     draft.settings,
     draft.judgeSettings,
     draft.researcherSettings,
-    JSON.stringify(draft.originalConnections),
-    JSON.stringify(draft.originalJudge),
-    JSON.stringify(draft.originalResearcher),
+    draft.researchSettings,
   ];
-  if (settings.some((value) => value && sensitiveKey.test(value)))
+  if (
+    settings.some(containsCredentialSetting) ||
+    hasCredentialFields([
+      draft.originalConnections,
+      draft.reviewedSettings,
+      draft.originalJudge,
+      draft.originalResearcher,
+    ])
+  )
     throw new Error(
       "Keep credentials in Settings connections. This draft cannot be saved while advanced settings contain credential fields.",
     );
@@ -78,26 +244,43 @@ export function encodeSetupDraft(
     snapshotSchema.parse({ version: 1, section, source, draft }),
   );
 }
-export function decodeSetupDraft(
-  value: string | null,
-): { draft: SetupDraft; section: string; source: string } | undefined {
+type StoredDraft = Partial<SetupDraft> & { objective?: string };
+
+function restoredInstructions(saved: StoredDraft) {
+  const { objective, researchInstructions, researcherPrompt, guidance } = saved;
+  // Legacy copies synthesized the editor from three separate fields. Keep any edits.
+  if (objective && saved.originalResearcher) {
+    const fields = [
+      objective,
+      researcherPrompt === defaults.researcherPrompt ? "" : researcherPrompt,
+      guidance,
+    ];
+    const generated = [...new Set(fields.filter(Boolean))].join("\n\n");
+    if (researchInstructions === generated) return objective;
+  }
+  return researchInstructions ?? objective ?? defaults.researchInstructions;
+}
+
+export function decodeSetupDraft(value: string | null) {
   if (!value) return undefined;
   try {
     const raw = JSON.parse(value) as { draft?: unknown };
     const saved =
       raw.draft && typeof raw.draft === "object"
-        ? (raw.draft as Partial<SetupDraft>)
+        ? (raw.draft as StoredDraft)
         : {};
     const parsed = snapshotSchema.parse({
       ...raw,
       draft: {
         ...initialSetup(),
         ...saved,
-        researchInstructions:
-          saved.researchInstructions ??
-          [saved.objective, saved.researcherPrompt, saved.guidance]
-            .filter(Boolean)
-            .join("\n\n"),
+        // JSON omits undefined fields. A reused judge may intentionally have no declaration.
+        judgeEvidenceRequirement:
+          saved.judgeEvidenceRequirement ??
+          (saved.originalJudge
+            ? saved.originalJudge.evidenceRequirement
+            : defaults.judgeEvidenceRequirement),
+        researchInstructions: restoredInstructions(saved),
       },
     });
     const draft = { ...initialSetup(), ...parsed.draft } as SetupDraft;
@@ -117,16 +300,7 @@ export function restoreResearchSetup(
   return {
     ...draft,
     research: true,
-    researchInstructions: [
-      configuration.objective,
-      configuration.researcher.systemPrompt === initialSetup().researcherPrompt
-        ? ""
-        : configuration.researcher.systemPrompt,
-      configuration.guidance,
-    ]
-      .filter(Boolean)
-      .filter((value, index, values) => values.indexOf(value) === index)
-      .join("\n\n"),
+    researchInstructions: configuration.objective,
     allowResearcherStop: configuration.allowResearcherStop ?? true,
     stopGuidance: configuration.stopGuidance ?? "",
     selectionMetric: configuration.selectionMetric ?? "deterministic",
@@ -141,7 +315,6 @@ export function restoreResearchSetup(
     ),
     researcherProviderConnectionId: provider?.connectionId ?? "",
     researcherProviderConnectionProvider: provider?.provider ?? "",
-    objective: configuration.objective,
     guidance: configuration.guidance,
     maxCandidates: configuration.maxCandidates,
     maxMinutes: configuration.maxDurationMs / 60_000,

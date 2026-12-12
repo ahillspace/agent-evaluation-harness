@@ -5,6 +5,7 @@ import { afterEach, expect, it } from "vitest";
 import type { ExternalTargetConfig } from "../../contracts.js";
 import { httpTargetSchema } from "../../contracts/http-target.js";
 import type { SecretStore } from "../secrets/store.js";
+import { HttpTargetAdapter } from "./http-adapter.js";
 import { ExternalTargetCatalog } from "./catalog.js";
 
 const directories: string[] = [];
@@ -35,33 +36,12 @@ async function setup() {
       values.delete(reference);
     },
   };
-  const validate = (target: ExternalTargetConfig): ExternalTargetConfig => ({
-    ...target,
-    configuration: httpTargetSchema.parse(target.configuration),
-  });
-  const binding = (target: ExternalTargetConfig) => {
-    const configuration = httpTargetSchema.parse(target.configuration);
-    return {
-      required: configuration.authentication.kind !== "none",
-      reference:
-        configuration.authentication.kind === "none"
-          ? undefined
-          : configuration.authentication.credentialReference,
-      bind: (reference: string | undefined): ExternalTargetConfig => ({
-        ...target,
-        configuration: {
-          ...configuration,
-          authentication:
-            configuration.authentication.kind === "none"
-              ? { kind: "none" }
-              : {
-                  ...configuration.authentication,
-                  credentialReference: reference ?? "unbound",
-                },
-        },
-      }),
-    };
-  };
+  const adapter = new HttpTargetAdapter(
+    async (target) => target,
+    async () => undefined,
+  );
+  const validate = adapter.validate.bind(adapter);
+  const binding = adapter.credentials.bind(adapter);
   const catalog = new ExternalTargetCatalog(
     directory,
     secrets,
@@ -193,16 +173,87 @@ it("keeps a credential while another saved target references it", async () => {
   await catalog.delete(first.id);
   expect(await catalog.credential(second.target)).toBe("secret-one");
 });
-it("rejects exposing the existing credential in a display name", async () => {
+it("checks a display name against the bound value on save and launch", async () => {
   const { catalog } = await setup();
   const saved = await catalog.save({
     name: "Endpoint",
     target,
     credential: "secret-one",
   });
+  const name = "Endpoint secret-one";
   await expect(
-    catalog.save({ id: saved.id, name: "secret-one", target: saved.target }),
-  ).rejects.toThrow();
+    catalog.save({ id: saved.id, name, target: saved.target }),
+  ).rejects.toThrow(/public external agent configuration/);
+  await expect(catalog.resolve({ ...saved.target, name })).rejects.toThrow(
+    /public external agent configuration/,
+  );
+  const renamed = { ...saved.target, name: "New name" };
+  await expect(catalog.resolve(renamed)).resolves.toEqual(renamed);
+});
+
+it("checks public edits against the current value before replacing or removing authentication", async () => {
+  const { catalog, values } = await setup();
+  const saved = await catalog.save({
+    name: "Endpoint",
+    target,
+    credential: "secret-one",
+  });
+  const configuration = httpTargetSchema.parse(saved.target.configuration);
+  for (const credential of ["secret-two", undefined]) {
+    await expect(
+      catalog.save({
+        id: saved.id,
+        name: saved.name,
+        credential,
+        target: {
+          ...saved.target,
+          configuration: {
+            ...configuration,
+            authentication: credential
+              ? configuration.authentication
+              : { kind: "none" },
+            deploymentLabel: "Release secret-one",
+          },
+        },
+      }),
+    ).rejects.toThrow(/public external agent configuration/);
+    expect(await catalog.list()).toEqual([saved]);
+    expect(values.size).toBe(1);
+  }
+});
+
+it("checks the replacement before storage and allows rebinding a missing value", async () => {
+  const { catalog, values, secrets } = await setup();
+  const saved = await catalog.save({
+    name: "Endpoint",
+    target,
+    credential: "secret-one",
+  });
+  values.clear();
+  secrets.owns = async () => true;
+  const replacement = {
+    id: saved.id,
+    name: saved.name,
+    target: saved.target,
+    credential: "secret-two",
+  };
+  await expect(
+    catalog.save({
+      ...replacement,
+      target: {
+        ...saved.target,
+        configuration: {
+          ...httpTargetSchema.parse(saved.target.configuration),
+          deploymentLabel: replacement.credential,
+        },
+      },
+    }),
+  ).rejects.toThrow(/public external agent configuration/);
+  expect(values.size).toBe(0);
+  const rebound = await catalog.save(replacement);
+  await expect(catalog.resolve(rebound.target)).resolves.toEqual(
+    rebound.target,
+  );
 });
 
 it("retains frozen credential versions through replacement, deletion, and restart", async () => {
@@ -258,4 +309,85 @@ it("upgrades version-one catalog data without changing existing credentials", as
   expect(upgraded.version).toBe(2);
   expect(upgraded.retainedReferences).toHaveLength(1);
   expect(await catalog.credential(saved.target)).toBe("secret-one");
+});
+
+it.each(["bearer", "api-key"] as const)(
+  "validates %s header credentials before replacement and on historical reads",
+  async (kind) => {
+    const { catalog, values } = await setup();
+    const saved = await catalog.save({
+      name: target.name,
+      target: {
+        ...target,
+        configuration: {
+          endpoint: "https://example.com",
+          authentication: {
+            kind,
+            credentialReference: "unbound",
+            ...(kind === "api-key" ? { header: "X-API-Key" } : {}),
+          },
+        },
+      },
+      credential: "working-value",
+    });
+    for (const credential of [
+      "marker ",
+      "\tmarker",
+      "bad\u0001value",
+      "bad😀value",
+    ]) {
+      await expect(
+        catalog.save({
+          name: target.name,
+          id: saved.id,
+          target: saved.target,
+          credential,
+        }),
+      ).rejects.toThrow("header");
+      expect(await catalog.credential(saved.target)).toBe("working-value");
+    }
+    const [reference, encoded] = [...values.entries()][0]!;
+    values.set(
+      reference,
+      JSON.stringify({ ...JSON.parse(encoded), value: "marker " }),
+    );
+    await expect(catalog.resolve(saved.target)).rejects.toThrow("unavailable");
+  },
+);
+
+it("lists a registered reference without keyring access and checks missing credentials on use", async () => {
+  const { catalog, secrets, values } = await setup();
+  const saved = await catalog.save({
+    name: target.name,
+    target,
+    credential: "working-value",
+  });
+  values.clear();
+  secrets.owns = async () => true;
+  let reads = 0;
+  secrets.read = async () => {
+    reads++;
+    throw new Error("Missing secret");
+  };
+  expect((await catalog.list())[0]!.target).toEqual(saved.target);
+  expect(reads).toBe(0);
+  await expect(catalog.resolve(saved.target)).rejects.toThrow("unavailable");
+});
+
+it("keeps previously allowed unsafe entries removable without showing inline credentials", async () => {
+  const { catalog, directory, values } = await setup();
+  const saved = await catalog.save({
+    name: target.name,
+    target,
+    credential: "working-value",
+  });
+  const filename = path.join(directory, "external-targets.json");
+  const file = JSON.parse(await readFile(filename, "utf8"));
+  file.records[0].target.configuration.endpoint += "?key=private-marker";
+  await writeFile(filename, JSON.stringify(file));
+  const listed = await catalog.list();
+  expect(JSON.stringify(listed)).not.toContain("private-marker");
+  expect(listed[0]?.id).toBe(saved.id);
+  await catalog.delete(saved.id);
+  expect(values.size).toBe(0);
 });

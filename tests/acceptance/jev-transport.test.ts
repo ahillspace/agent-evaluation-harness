@@ -285,3 +285,43 @@ describe("Jev browser and agent operations", () => {
     expect(final.scoreSets).toEqual(run.scoreSets);
   }, 30_000);
 });
+
+it("round-trips literal Jev question IDs through CLI publication and grading", async () => {
+  const app = await fixture();
+  const bank = await app.post("banks.create", {
+    name: "Literal IDs",
+    questions: ["__proto__", "ordinary"].map((id) => ({
+      id,
+      text: "Count?",
+      expected: 42,
+    })),
+  });
+  const questionOverrides: Record<string, { instructions: string }> = {
+    ["__proto__"]: { instructions: "Count duplicates" },
+    ordinary: { instructions: "Count distinct values" },
+  };
+  const published = await app.cli("jev.profiles.publish", {
+    bankId: bank.bankId,
+    name: "Counts",
+    settings: { questionOverrides },
+  });
+  expect(published.settings.questionOverrides).toEqual(questionOverrides);
+  const detail = await app.post("banks.get", { bankId: bank.bankId });
+  expect(detail.jevProfiles[0]!.settings.questionOverrides).toEqual(
+    questionOverrides,
+  );
+  const { run } = await app.post("runs.launch", {
+    bankRevisionId: bank.id,
+    agent: app.agent,
+    jevJudge: { connectionId: app.selection.connectionId },
+  });
+  await app.application.waitForIdle();
+  const view = await app.post("runs.get", { runId: run.id });
+  expect(view.jevAssessments).toHaveLength(2);
+  for (const { id } of view.jevAssessments) {
+    const { evidence, request } = await app.post("jev.get", {
+      assessmentId: id,
+    });
+    expect(request).toMatchObject(questionOverrides[evidence.question.id]!);
+  }
+}, 30_000);

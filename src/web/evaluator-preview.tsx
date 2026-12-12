@@ -87,7 +87,7 @@ export function EvaluatorPreview({ preview }: { preview: EvaluationPreview }) {
                       {row.expected !== undefined && preview.referenceBank && (
                         <details className="disclosure">
                           <summary>Selected reference answer</summary>
-                          <Answer value={row.expected} />
+                          <Answer value={row.expected} reference />
                         </details>
                       )}
                       {row.changed &&

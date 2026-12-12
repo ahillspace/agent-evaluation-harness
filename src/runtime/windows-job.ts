@@ -1,4 +1,4 @@
-/** A small native helper assigns a suspended child before it can create descendants. */
+/** The target belongs to its job from creation, even if cancellation kills this helper. */
 export const WINDOWS_JOB_SOURCE = String.raw`
 using System;
 using System.Text;
@@ -11,14 +11,17 @@ class ContainedProcess {
   [StructLayout(LayoutKind.Sequential)] struct ExtendedLimits { public BasicLimits Basic; public IO Io; public UIntPtr ProcessMemoryLimit,JobMemoryLimit,PeakProcessMemoryUsed,PeakJobMemoryUsed; }
   [StructLayout(LayoutKind.Sequential)] struct Accounting { public long TotalUserTime,TotalKernelTime,ThisPeriodTotalUserTime,ThisPeriodTotalKernelTime; public uint TotalPageFaultCount,TotalProcesses,ActiveProcesses,TotalTerminatedProcesses; }
   [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct Startup { public uint cb; public string reserved,desktop,title; public uint x,y,xSize,ySize,xCountChars,yCountChars,fillAttribute,flags; public ushort showWindow,reserved2; public IntPtr reservedPtr,input,output,error; }
+  [StructLayout(LayoutKind.Sequential)] struct ExtendedStartup { public Startup startup; public IntPtr attributes; }
   [StructLayout(LayoutKind.Sequential)] struct ProcessInfo { public IntPtr process,thread; public uint processId,threadId; }
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attributes,string name);
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr OpenJobObject(uint access,bool inherit,string name);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int type,ref ExtendedLimits limits,uint length);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool QueryInformationJobObject(IntPtr job,int type,ref Accounting accounting,uint length,IntPtr returned);
-  [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr list,uint count,uint flags,ref IntPtr bytes);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool UpdateProcThreadAttribute(IntPtr list,uint flags,IntPtr attribute,IntPtr value,IntPtr bytes,IntPtr previous,IntPtr returned);
+  [DllImport("kernel32.dll")] static extern void DeleteProcThreadAttributeList(IntPtr list);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool TerminateJobObject(IntPtr job,uint code);
-  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateProcess(string app,StringBuilder command,IntPtr processAttributes,IntPtr threadAttributes,bool inherit,uint flags,IntPtr env,string cwd,ref Startup startup,out ProcessInfo info);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateProcess(string app,StringBuilder command,IntPtr processAttributes,IntPtr threadAttributes,bool inherit,uint flags,IntPtr env,string cwd,ref ExtendedStartup startup,out ProcessInfo info);
   [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int kind);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetHandleInformation(IntPtr handle,uint mask,uint flags);
   [DllImport("kernel32.dll")] static extern uint ResumeThread(IntPtr thread);
@@ -47,6 +50,38 @@ class ContainedProcess {
     }
     return false;
   }
+  static void StartInJob(IntPtr job,string executable,StringBuilder command,string cwd,out ProcessInfo info) {
+    const int PROC_THREAD_ATTRIBUTE_JOB_LIST=0x0002000d;
+    const uint EXTENDED_STARTUPINFO_PRESENT=0x00080000, CREATE_SUSPENDED=4, CREATE_NO_WINDOW=0x08000000;
+    ExtendedStartup start=new ExtendedStartup();
+    start.startup.cb=(uint)Marshal.SizeOf(start);
+    start.startup.flags=0x00000100;
+    start.startup.input=GetStdHandle(-10);
+    start.startup.output=GetStdHandle(-11);
+    start.startup.error=GetStdHandle(-12);
+    foreach(IntPtr handle in new IntPtr[]{start.startup.input,start.startup.output,start.startup.error})
+      if(!SetHandleInformation(handle,1,1)) throw new Exception("Cannot inherit process streams");
+    IntPtr bytes=IntPtr.Zero, jobs=IntPtr.Zero;
+    // The first call reports the storage required for one process attribute.
+    InitializeProcThreadAttributeList(IntPtr.Zero,1,0,ref bytes);
+    if(bytes==IntPtr.Zero) throw new Exception("Cannot size process attributes");
+    start.attributes=Marshal.AllocHGlobal(bytes);
+    bool initialized=false;
+    try {
+      initialized=InitializeProcThreadAttributeList(start.attributes,1,0,ref bytes);
+      if(!initialized) throw new Exception("Cannot initialize process attributes");
+      jobs=Marshal.AllocHGlobal(IntPtr.Size);
+      Marshal.WriteIntPtr(jobs,job);
+      if(!UpdateProcThreadAttribute(start.attributes,0,new IntPtr(PROC_THREAD_ATTRIBUTE_JOB_LIST),jobs,new IntPtr(IntPtr.Size),IntPtr.Zero,IntPtr.Zero))
+        throw new Exception("Cannot set target job");
+      if(!CreateProcess(executable,command,IntPtr.Zero,IntPtr.Zero,true,EXTENDED_STARTUPINFO_PRESENT|CREATE_SUSPENDED|CREATE_NO_WINDOW,IntPtr.Zero,cwd,ref start,out info))
+        throw new Exception("Cannot start target ("+Marshal.GetLastWin32Error()+")");
+    } finally {
+      if(initialized) DeleteProcThreadAttributeList(start.attributes);
+      Marshal.FreeHGlobal(start.attributes);
+      if(jobs!=IntPtr.Zero) Marshal.FreeHGlobal(jobs);
+    }
+  }
   static int Main(string[] args) {
     IntPtr job=IntPtr.Zero,parent=IntPtr.Zero; ProcessInfo info=new ProcessInfo();
     try {
@@ -63,13 +98,9 @@ class ContainedProcess {
       limits.Basic.LimitFlags=0x00002000|0x00000008;
       limits.Basic.ActiveProcessLimit=uint.Parse(args[2]);
       if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(limits))) throw new Exception("Cannot set process limit");
-      Startup startup=new Startup(); startup.cb=(uint)Marshal.SizeOf(startup); startup.flags=0x00000100;
-      startup.input=GetStdHandle(-10); startup.output=GetStdHandle(-11); startup.error=GetStdHandle(-12);
-      SetHandleInformation(startup.input,1,1); SetHandleInformation(startup.output,1,1); SetHandleInformation(startup.error,1,1);
       StringBuilder command=new StringBuilder();
       for(int i=4;i<args.Length;i++) { if(i>4) command.Append(' '); command.Append(Quote(args[i])); }
-      if(!CreateProcess(args[4],command,IntPtr.Zero,IntPtr.Zero,true,0x00000004|0x08000000,IntPtr.Zero,args[3],ref startup,out info)) throw new Exception("Cannot start target ("+Marshal.GetLastWin32Error()+")");
-      if(!AssignProcessToJobObject(job,info.process)) throw new Exception("Cannot contain target");
+      StartInJob(job,args[4],command,args[3],out info);
       if(ResumeThread(info.thread)==0xffffffff) throw new Exception("Cannot resume target");
       uint finished=WaitForMultipleObjects(2,new IntPtr[]{parent,info.process},false,0xffffffff);
       uint code=130;

@@ -56,7 +56,13 @@ function AnswerTable({
   );
 }
 
-export function Answer({ value }: { value: Json | undefined }) {
+export function Answer({
+  value,
+  reference = false,
+}: {
+  value: Json | undefined;
+  reference?: boolean;
+}) {
   if (value === undefined) return <span className="subtle">Not recorded</span>;
   if (value === null) return <span className="answer-value mono">NULL</span>;
   if (typeof value !== "object")
@@ -78,7 +84,9 @@ export function Answer({ value }: { value: Json | undefined }) {
       return <AnswerTable columns={columns} rows={value} original={value} />;
   }
   if (record(value)) {
+    // Only authored references can be summarized without hiding submitted fields.
     if (
+      reference &&
       (value.type === "numeric" || value.type === "string") &&
       Object.hasOwn(value, "value")
     )
@@ -88,12 +96,13 @@ export function Answer({ value }: { value: Json | undefined }) {
           <div className="answer-value">{display(value.value)}</div>
           {Array.isArray(value.aliases) && value.aliases.length > 0 && (
             <p className="subtle">
-              Accepted aliases: {value.aliases.map(display).join(", ")}
+              Declared aliases: {value.aliases.map(display).join(", ")}
             </p>
           )}
         </div>
       );
     if (
+      reference &&
       typeof value.type === "string" &&
       ["empty_table", "null_scalar", "unanswerable", "clarification"].includes(
         value.type,

@@ -43,7 +43,12 @@ export function resolveExecutable(
   name: string,
   environment: Record<string, string> = inheritedEnvironment(),
 ): string {
-  if (path.isAbsolute(name) && executableFile(name)) return name;
+  // Only bare names search PATH. Windows drive-relative paths can lack separators.
+  if (path.basename(name) !== name) {
+    const file = path.resolve(name);
+    if (executableFile(file)) return file;
+    throw new Error(`Executable is unavailable: ${name}.`);
+  }
   const directories = (environment.PATH ?? "").split(path.delimiter);
   for (const directory of directories) {
     for (const extension of process.platform === "win32"
@@ -51,14 +56,14 @@ export function resolveExecutable(
         ? [""]
         : [".exe", ".com"]
       : [""]) {
-      const candidate = path.join(directory, `${name}${extension}`);
+      const candidate = path.resolve(directory, `${name}${extension}`);
       if (executableFile(candidate)) return candidate;
     }
   }
   // Resolve npm's JavaScript launcher without invoking cmd.exe or interpreting arguments.
   if (process.platform === "win32" && name === "opencode") {
     for (const directory of directories) {
-      const binary = path.join(
+      const binary = path.resolve(
         directory,
         "node_modules/@opencode/cli/bin/opencode.exe",
       );

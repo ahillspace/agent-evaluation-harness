@@ -1,3 +1,4 @@
+import { replaceExpectedAnswer } from "../contracts/replace-expected-answer.js";
 import { managedAgent } from "../contracts/targets.js";
 import { describe, expect, it } from "vitest";
 import {
@@ -5,7 +6,6 @@ import {
   initialSetup,
   createLaunch,
   restoreSetup,
-  replaceExpectedAnswer,
   toggleJev,
 } from "./drafts.js";
 import {
@@ -61,7 +61,7 @@ describe("form submission boundaries", () => {
         .connectionId,
     ).toBe("");
   });
-  it("refreshes a derived scalar format when its reference type changes", () => {
+  it("refreshes a derived scalar format on request when its reference type changes", () => {
     const updated = replaceExpectedAnswer(
       {
         id: "q",
@@ -71,10 +71,11 @@ describe("form submission boundaries", () => {
         answerFormat: { type: "scalar", valueType: "decimal", nullable: true },
       },
       { type: "string", value: "A" },
+      "derive",
     );
     expect(updated.answerFormat).toBeUndefined();
   });
-  it("refreshes derived table formats when editing reference columns", () => {
+  it("retains authored formats unless the editor requests a new public shape", () => {
     const question = {
       id: "q",
       text: "Totals?",
@@ -89,17 +90,33 @@ describe("form submission boundaries", () => {
         columns: [{ name: "old", type: "integer" as const, nullable: false }],
       },
     };
-    const updated = replaceExpectedAnswer(question, {
+    const renamed = {
       type: "table",
       columns: [{ name: "new", type: "integer" }],
       rows: [{ new: 1 }],
+    };
+    const corrected = replaceExpectedAnswer(question, {
+      ...question.expected,
+      rows: [{ old: 2 }],
     });
+    expect(corrected.answerFormat).toEqual(question.answerFormat);
+    expect(replaceExpectedAnswer(question, renamed).answerFormat).toEqual(
+      question.answerFormat,
+    );
+    const updated = replaceExpectedAnswer(question, renamed, "derive");
     expect(updated.answerFormat).toBeUndefined();
     expect(question.answerFormat.columns[0]?.name).toBe("old");
     const authored = { ...question, expected: [{ old: 1 }] };
     expect(replaceExpectedAnswer(authored, [{ old: 2 }]).answerFormat).toEqual(
       authored.answerFormat,
     );
+    expect(
+      replaceExpectedAnswer(
+        { ...question, expected: { type: "table" } },
+        12,
+        "derive",
+      ).expected,
+    ).toBe(12);
   });
   it("selects Jev independently and retains its frozen profile on reuse", () => {
     const draft = {
@@ -150,6 +167,32 @@ describe("form submission boundaries", () => {
     expect(
       parseQuestions('id,question,expected\nq1,"Revenue, net?",12')[0],
     ).toMatchObject({ text: "Revenue, net?", expected: 12 });
+  });
+  it("retains blank answers, escaped quotes, embedded lines and trailing spaces", () => {
+    expect(
+      parseQuestions('question,expected\r\n"Say ""hi""\nagain",\r\nLabel?,a '),
+    ).toEqual([
+      { id: "q1", text: 'Say "hi"\nagain', expected: "", tags: [] },
+      { id: "q2", text: "Label?", expected: "a ", tags: [] },
+    ]);
+  });
+  it.each([
+    ["question,expected,Expected\nQ?,1,2", /header/i],
+    ["question,text,expected\nQ?,Q?,2", /header/i],
+    ["question,expected\nQ?", /row 2/i],
+    ['\nquestion,expected\n""', /row 3/i],
+    ["question,expected\nRevenue, net?,12", /row 2/i],
+    ['question,expected\nSay "yes"?,yes', /row 2/i],
+    ['question,expected\n"Hello"more,yes', /row 2/i],
+    ['question,expected\n"Hello,yes', /row 2/i],
+    ["question,expected\nOk?,1\n\n,2", /row 4.*text/i],
+    ["id,question,expected\na,Ok?,1\na,Again?,2", /row 3.*id/i],
+    [
+      '[{"id":"q","text":"Q?","expected":1},{"id":"r","text":"","expected":2}]',
+      /question 2.*text/i,
+    ],
+  ] as const)("locates invalid import records in %s", (source, message) => {
+    expect(() => parseQuestions(source)).toThrow(message);
   });
   it("submits one run configuration and a repetition count", () => {
     const draft = {

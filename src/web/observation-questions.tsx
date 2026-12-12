@@ -6,7 +6,7 @@ import { useObservation, mergeEvents } from "./observation-stream.js";
 import { EventList } from "./observation-events.js";
 import { Answer } from "./answer.js";
 import { JevAssessment } from "./jev-assessment.js";
-import { ReportFinding } from "./report-finding.js";
+import { ReportFinding, type FindingSource } from "./report-finding.js";
 import { failureLabels } from "./retry-failures.js";
 import { TokenUsageHelp, UsageValue } from "./run-performance.js";
 import {
@@ -25,12 +25,16 @@ export function matchesQuestionFilter(
   status: string,
   query: string,
   attentionOnly: boolean,
+  reviewRequired = false,
+  reviewed = false,
 ) {
   return (
     `${id} ${text}`
       .toLocaleLowerCase()
       .includes(query.trim().toLocaleLowerCase()) &&
     (!attentionOnly ||
+      reviewRequired ||
+      (status === "excluded" && !reviewed) ||
       [
         "incorrect",
         "error",
@@ -48,15 +52,16 @@ export function RunQuestions({
   pass,
   onReview,
   selectedResultId,
+  selectedAttemptId,
   onSelectResult,
 }: {
   view: RunView;
   pass?: AssessmentPass;
   onReview: (id: string) => void;
   selectedResultId: string;
-  onSelectResult: (id: string) => void;
+  selectedAttemptId?: string;
+  onSelectResult: (id: string, attemptId?: string) => void;
 }) {
-  const [attemptId, setAttemptId] = useState("");
   const [tab, setTab] = useState(() =>
     ["queued", "running", "pausing", "halting", "cancelling"].includes(
       view.run.status,
@@ -66,7 +71,7 @@ export function RunQuestions({
   );
   const [query, setQuery] = useState("");
   const [attentionOnly, setAttentionOnly] = useState(false);
-  const [finding, setFinding] = useState(false);
+  const [finding, setFinding] = useState<FindingSource | null>(null);
   const { run, results, attempts } = view;
   const questionsById = new Map(
     run.manifest.questions.map((item) => [item.id, item]),
@@ -74,6 +79,11 @@ export function RunQuestions({
   const judgmentsByResult = new Map(
     pass?.judgments.map((item) => [item.resultId, item]) ?? [],
   );
+  const jevById = new Map(view.jevAssessments?.map((item) => [item.id, item]));
+  const selectedJev = (resultId: string) => {
+    const id = judgmentsByResult.get(resultId)?.jevAssessmentId;
+    return id ? jevById.get(id) : undefined;
+  };
   const current =
     results.find((item) => item.id === selectedResultId) ??
     results.find((item) => item.status === "running") ??
@@ -81,7 +91,10 @@ export function RunQuestions({
   const question = questionsById.get(current?.questionId ?? "");
   const history = attempts.filter((item) => item.resultId === current?.id);
   const summary =
-    history.find((item) => item.id === attemptId) ??
+    history.find(
+      (item) =>
+        item.id === selectedAttemptId && item.resultId === selectedResultId,
+    ) ??
     history.find((item) => item.id === current?.completedAttemptId) ??
     history.at(-1);
   const detail = useResource(
@@ -89,30 +102,23 @@ export function RunQuestions({
     { runId: run.id, attemptId: summary?.id ?? "" },
     undefined,
     !!summary,
+    summary?.status,
   );
-  const live = [
-    "queued",
-    "running",
-    "pausing",
-    "halting",
-    "cancelling",
-  ].includes(run.status);
+  // Saved judging can append activity after the Run has finished.
   const events = useObservation(
     "runs.attempt-events",
     { runId: run.id, attemptId: summary?.id ?? "" },
-    !!summary,
-    live,
+    !!summary && tab === "activity",
   );
+  // Retry once per failed read, then leave the manual retry available.
+  const detailUnavailable = !!detail.error;
   useEffect(() => {
-    if (summary) detail.refresh();
-  }, [
-    summary?.id,
-    summary?.status,
-    summary?.finishedAt,
-    pass?.id,
-    detail.refresh,
-  ]);
+    if (!detailUnavailable) return;
+    const timer = setTimeout(detail.refresh, 3000);
+    return () => clearTimeout(timer);
+  }, [detailUnavailable, detail.refresh]);
   const judgment = judgmentsByResult.get(current?.id ?? "");
+  const gradedAttempt = history.find((item) => item.id === judgment?.attemptId);
   const reference =
     pass?.configuration.referenceBank?.questions.find(
       (item) => item.id === current?.questionId,
@@ -132,6 +138,11 @@ export function RunQuestions({
       ["correct", "incorrect", "excluded"].includes(reviewed.status)
     )
       return reviewed.status;
+    if (
+      reviewed?.status === "unjudged" &&
+      (result.status === "pending" || result.status === "running")
+    )
+      return result.status;
     return ["failed", "interrupted"].includes(result.status)
       ? result.status
       : (reviewed?.status ?? result.status);
@@ -143,6 +154,8 @@ export function RunQuestions({
       selectedStatus(result),
       query,
       attentionOnly,
+      selectedJev(result.id)?.reviewRequired,
+      !!judgmentsByResult.get(result.id)?.review,
     ),
   );
   const activity = mergeEvents(
@@ -151,8 +164,9 @@ export function RunQuestions({
   ).filter((item) => item.attemptId === summary?.id || !item.attemptId);
   const attempt = detail.data?.attempt ?? summary;
   const external = savedTarget(run.manifest).kind === "external";
-  const jev = view.jevAssessments?.find(
-    (item) => item.id === judgment?.jevAssessmentId,
+  const jev = current && selectedJev(current.id);
+  const otherJev = view.jevAssessments?.filter(
+    (item) => item.attemptId === summary?.id && item.id !== jev?.id,
   );
   const failedEvidence = detail.data?.attempt.failure?.transport;
   const failedText =
@@ -165,6 +179,17 @@ export function RunQuestions({
   return (
     <section className="observer">
       <ErrorNotice error={detail.error ?? events.error} />
+      {(detail.error || events.error) && (
+        <button
+          className="text-button"
+          onClick={() => {
+            if (detail.error) detail.refresh();
+            if (events.error) events.refresh();
+          }}
+        >
+          Retry evidence
+        </button>
+      )}
       <div className="observation-columns">
         <aside className="question-queue">
           <div className="section-label">
@@ -194,10 +219,7 @@ export function RunQuestions({
                 key={result.id}
                 className={`queue-item ${current?.id === result.id ? "selected" : ""}`}
                 aria-current={current?.id === result.id ? "true" : undefined}
-                onClick={() => {
-                  onSelectResult(result.id);
-                  setAttemptId("");
-                }}
+                onClick={() => onSelectResult(result.id)}
               >
                 <span className={`queue-dot ${selectedStatus(result)}`} />
                 <span>
@@ -209,6 +231,9 @@ export function RunQuestions({
                       result.questionId}
                   </strong>
                   <small>{selectedStatus(result)}</small>
+                  {selectedJev(result.id)?.reviewRequired && (
+                    <small className="warning">Needs review</small>
+                  )}
                   {result.status === "failed" &&
                     selectedStatus(result) !== "failed" && (
                       <small>Execution failed</small>
@@ -255,7 +280,11 @@ export function RunQuestions({
                   <Answer value={detail.data.attempt.output.answer} />
                 ) : (
                   <p className="waiting-text">
-                    No final answer recorded for this attempt.
+                    {detail.error
+                      ? "Could not load the saved answer."
+                      : summary && !detail.data
+                        ? "Loading the recorded attempt..."
+                        : "No final answer recorded for this attempt."}
                   </p>
                 )}
                 {detail.data?.attempt.output && (
@@ -299,7 +328,10 @@ export function RunQuestions({
                   <select
                     aria-label="Recorded attempt"
                     value={summary?.id ?? ""}
-                    onChange={(event) => setAttemptId(event.target.value)}
+                    onChange={(event) => {
+                      if (current)
+                        onSelectResult(current.id, event.target.value);
+                    }}
                   >
                     {history.length ? (
                       history.map((item) => (
@@ -346,6 +378,22 @@ export function RunQuestions({
           <div className="section-label">Selected assessment</div>
           <div className="grading-body">
             <strong>{pass?.name ?? "Awaiting assessment"}</strong>
+            {gradedAttempt && summary && gradedAttempt.id !== summary.id && (
+              <div className="notice stack">
+                <span>
+                  This score uses attempt {gradedAttempt.number}. You are
+                  viewing attempt {summary.number}.
+                </span>
+                <button
+                  className="text-button"
+                  onClick={() =>
+                    onSelectResult(gradedAttempt.resultId, gradedAttempt.id)
+                  }
+                >
+                  View attempt {gradedAttempt.number}
+                </button>
+              </div>
+            )}
             {judgment ? (
               <div className={`verdict ${judgment.status}`}>
                 <Status value={judgment.status} />
@@ -364,19 +412,34 @@ export function RunQuestions({
                 </small>
               </div>
             )}
-            {jev && <JevAssessment assessment={jev} inspect />}
-            {pass?.source === "deterministic" && judgment?.details && (
-              <details className="disclosure">
-                <summary>Comparison details</summary>
-                <JsonView value={judgment.details} />
+            {jev && <JevAssessment key={jev.id} assessment={jev} inspect />}
+            {!!otherJev?.length && (
+              <details className="disclosure inspector-section">
+                <summary>
+                  Other Jev assessments for this attempt ({otherJev.length})
+                </summary>
+                {otherJev.map((item) => (
+                  <JevAssessment key={item.id} assessment={item} inspect />
+                ))}
               </details>
             )}
+            {pass?.source === "deterministic" &&
+              judgment?.details !== undefined && (
+                <details className="disclosure">
+                  <summary>Comparison details</summary>
+                  <JsonView value={judgment.details} />
+                </details>
+              )}
             <div className="actions">
               <button
                 className="button secondary"
-                disabled={!pass || !current}
+                disabled={!pass || !current || pass.status === "running"}
                 title={
-                  !pass ? "Wait for the first saved assessment." : undefined
+                  !pass
+                    ? "Wait for the first saved assessment."
+                    : pass.status === "running"
+                      ? "Wait for this assessment to finish."
+                      : undefined
                 }
                 onClick={() => {
                   if (current) onReview(current.id);
@@ -387,7 +450,19 @@ export function RunQuestions({
               <button
                 className="text-button"
                 disabled={!current}
-                onClick={() => setFinding(true)}
+                onClick={() => {
+                  if (current)
+                    setFinding({
+                      bankId: run.manifest.bank.bankId,
+                      bankRevisionId:
+                        pass?.basis.bankRevisionId ?? run.manifest.bank.id,
+                      runId: run.id,
+                      questionId: current.questionId,
+                      resultId: current.id,
+                      attemptId: summary?.id,
+                      passId: pass?.id,
+                    });
+                }}
               >
                 Report finding
               </button>
@@ -395,7 +470,7 @@ export function RunQuestions({
             <details className="disclosure inspector-section">
               <summary>Expected answer and comparison rules</summary>
               {reference ? (
-                <Answer value={reference.expected} />
+                <Answer value={reference.expected} reference />
               ) : (
                 <p className="subtle">Loading this assessment's reference...</p>
               )}
@@ -462,7 +537,7 @@ export function RunQuestions({
                     Input tokens <TokenUsageHelp />
                   </dt>
                   <dd>
-                    <UsageValue value={summary?.usage?.uncachedInputTokens} />
+                    <UsageValue value={summary?.usage?.inputTokens} />
                   </dd>
                 </div>
                 <div>
@@ -472,7 +547,7 @@ export function RunQuestions({
                   </dd>
                 </div>
                 <div>
-                  <dt>Cache tokens</dt>
+                  <dt>Cache read tokens</dt>
                   <dd>
                     <UsageValue value={summary?.usage?.cachedInputTokens} />
                   </dd>
@@ -482,13 +557,10 @@ export function RunQuestions({
           </div>
         </aside>
       </div>
-      {finding && current && (
+      {finding && (
         <ReportFinding
-          view={view}
-          resultId={current.id}
-          passId={pass?.id}
-          bankRevisionId={pass?.basis.bankRevisionId}
-          onClose={() => setFinding(false)}
+          source={finding}
+          onClose={() => setFinding((open) => (open === finding ? null : open))}
         />
       )}
     </section>

@@ -6,7 +6,7 @@ import {
   AssessmentSelector,
   AssessmentScores,
 } from "./assessment-controls.js";
-import { RunPerformanceSummary } from "./run-performance.js";
+import { RunMetricsSummary } from "./run-performance.js";
 
 vi.mock("./api.js", () => ({ command: vi.fn() }));
 
@@ -66,6 +66,7 @@ it("shows every named assessment with no invented zero before judgments", () => 
           id: "jev",
           name: "Jev review",
           source: "jev",
+          status: "running",
           accuracy: null,
           judgedAccuracy: null,
           coverage: { ...pass.coverage, judged: 0, correct: 0, incorrect: 0 },
@@ -78,6 +79,56 @@ it("shows every named assessment with no invented zero before judgments", () => 
   expect(html).toContain("Jev review");
   expect(html).toContain("Awaiting results");
   expect(html).not.toContain("0.0%");
+});
+
+it.each([
+  ["completed", "No verdicts"],
+  ["interrupted", "Interrupted"],
+] as const)(
+  "distinguishes %s passes without verdicts from pending work",
+  (status, label) => {
+    const html = renderToStaticMarkup(
+      <AssessmentScore
+        pass={{
+          ...pass,
+          status,
+          source: "llm",
+          accuracy: null,
+          judgedAccuracy: null,
+          coverage: {
+            ...pass.coverage,
+            judged: 0,
+            correct: 0,
+            incorrect: 0,
+            unjudged: 8,
+          },
+        }}
+      />,
+    );
+    expect(html).toContain(label);
+    expect(html).toContain("0 / 10 judged");
+    expect(html).toContain("8 unjudged · 2 assessment errors");
+    expect(html).not.toContain("Awaiting results");
+    expect(html).not.toContain("0.0%");
+  },
+);
+
+it("keeps a missing pass pending and a judged zero numeric", () => {
+  expect(renderToStaticMarkup(<AssessmentScore />)).toContain(
+    "Awaiting results",
+  );
+  const html = renderToStaticMarkup(
+    <AssessmentScore
+      pass={{
+        ...pass,
+        accuracy: 0,
+        judgedAccuracy: 0,
+        coverage: { ...pass.coverage, correct: 0, incorrect: 6 },
+      }}
+    />,
+  );
+  expect(html).toContain("0.0%");
+  expect(html).toContain("0 / 6 correct");
 });
 
 it("offers named saved scores without adding score columns", () => {
@@ -94,7 +145,7 @@ it("offers named saved scores without adding score columns", () => {
 });
 
 it("shows unknown performance instead of fabricated zero usage", () => {
-  const html = renderToStaticMarkup(<RunPerformanceSummary />);
+  const html = renderToStaticMarkup(<RunMetricsSummary />);
   expect(html).toContain("Unknown");
   expect(html).toContain("Target agent");
   expect(html).toContain("Researcher");

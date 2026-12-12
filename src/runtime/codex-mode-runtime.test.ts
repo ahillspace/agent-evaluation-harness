@@ -3,12 +3,14 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRuntime } from "./index.js";
+import { createToolAllowance } from "./tool-budget.js";
 import type { ProcessSpec } from "./process-supervisor.js";
 import type { RuntimeEvent } from "../contracts.js";
 
 const fixture = vi.hoisted(() => ({
   instructions: "",
   commands: [] as string[][],
+  onExec: vi.fn<(spec: ProcessSpec) => void>(),
 }));
 vi.mock("./platform.js", () => ({
   createPlatformServices: () => ({
@@ -21,10 +23,20 @@ vi.mock("./platform.js", () => ({
         let stdout = "";
         if (spec.args.includes("--bundled"))
           stdout = JSON.stringify({
-            models: [{ slug: "fixture", tool_mode: "code_mode_only" }],
+            models: [
+              {
+                slug: "fixture",
+                tool_mode: "code_mode_only",
+                supported_reasoning_levels: [
+                  { effort: "low" },
+                  { effort: "max" },
+                ],
+              },
+            ],
           });
         else if (spec.args.includes("--version")) stdout = "codex-cli fixture";
         else {
+          fixture.onExec(spec);
           fixture.instructions = await readFile(
             path.join(spec.cwd!, "instructions.txt"),
             "utf8",
@@ -59,6 +71,47 @@ vi.mock("./platform.js", () => ({
   }),
 }));
 
+it("charges a Codex resource helper before admitting the next MCP call", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "aeh-codex-limits-"));
+  const runtime = createRuntime({ stateDirectory: directory });
+  const admissions: boolean[] = [];
+  fixture.onExec.mockImplementationOnce((spec) => {
+    const admit = createToolAllowance(JSON.parse(spec.env!.AEH_TOOL_BUDGET!));
+    const notify = (type: string, server: string, tool: string) =>
+      spec.onLine?.(
+        JSON.stringify({ type, item: { type: "mcp_tool_call", server, tool } }),
+        () => {},
+      );
+    notify("item.started", "codex", "list_mcp_resources");
+    notify("item.completed", "codex", "list_mcp_resources");
+    notify("item.started", "evidence", "read_evidence");
+    admissions.push(admit(), admit());
+  });
+  try {
+    await runtime.researcher({
+      sessionId: "fixture",
+      configuration: {
+        harness: "codex",
+        model: "fixture",
+        systemPrompt: "Review",
+        settings: { codeMode: false, maxTurns: 2 },
+        tools: [],
+        connections: [],
+      },
+      message: "Review",
+      artifactDirectory: directory,
+      timeoutMs: 10000,
+      signal: new AbortController().signal,
+      onEvent() {},
+      readEvidence: async () => ({}),
+    });
+    expect(admissions).toEqual([true, false]);
+  } finally {
+    await runtime.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 it("rejects unsupported native-mode model metadata during resolution before target execution", async () => {
   const directory = await mkdtemp(
     path.join(tmpdir(), "aeh-native-validation-"),
@@ -78,6 +131,45 @@ it("rejects unsupported native-mode model metadata during resolution before targ
     ).rejects.toMatchObject({ code: "configuration_error" });
     expect(fixture.commands).toHaveLength(2);
     expect(fixture.commands.some((args) => args.includes("exec"))).toBe(false);
+  } finally {
+    await runtime.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("rejects efforts the CLI would silently change before freezing Codex settings", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "aeh-codex-effort-"));
+  const runtime = createRuntime({ stateDirectory: directory });
+  const resolve = (
+    model: string,
+    reasoningEffort: string,
+    codeMode?: boolean,
+  ) =>
+    runtime.resolveAgent({
+      harness: "codex",
+      model,
+      systemPrompt: "Fixture",
+      settings: {
+        reasoningEffort,
+        ...(codeMode === undefined ? {} : { codeMode }),
+      },
+      tools: [],
+      connections: [],
+    });
+  try {
+    for (const mode of [false, true, undefined]) {
+      await expect(resolve("fixture", "ultra", mode)).rejects.toMatchObject({
+        code: "configuration_error",
+        message: expect.stringMatching(/ultra.*fixture.*low.*max/),
+      });
+      await expect(resolve("fixture", "max", mode)).resolves.toMatchObject({
+        settings: { reasoningEffort: "max" },
+      });
+    }
+    await expect(resolve("alias", "ultra")).resolves.toMatchObject({
+      model: "alias",
+      settings: { reasoningEffort: "ultra" },
+    });
   } finally {
     await runtime.close();
     await rm(directory, { recursive: true, force: true });
@@ -136,3 +228,49 @@ it.each([true, false])(
     }
   },
 );
+
+it("checkpoints native judge provenance even when the provider returns an invalid verdict", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "aeh-codex-judge-"));
+  const runtime = createRuntime({ stateDirectory: directory });
+  fixture.commands.length = 0;
+  const configured = vi.fn(() =>
+    fixture.commands.some((args) => args.includes("exec")),
+  );
+  try {
+    await expect(
+      runtime.judge({
+        configuration: {
+          enabled: true,
+          instructions: "Judge",
+          agent: {
+            harness: "codex",
+            model: "fixture",
+            systemPrompt: "Judge",
+            settings: { codeMode: false },
+            tools: [],
+            connections: [],
+          },
+        },
+        question: { id: "q", text: "Question", tags: [] },
+        expected: 1,
+        answer: 1,
+        artifactDirectory: directory,
+        signal: new AbortController().signal,
+        timeoutMs: 10000,
+        onConfigured: configured,
+      }),
+    ).rejects.toThrow();
+    expect(configured).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "fixture",
+        sourceCliVersion: "codex-cli fixture",
+        nativeSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      }),
+    );
+    expect(configured).toHaveReturnedWith(false);
+    expect(fixture.commands.some((args) => args.includes("exec"))).toBe(true);
+  } finally {
+    await runtime.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});

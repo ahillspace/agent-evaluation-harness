@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { pipeline } from "node:stream/promises";
 import { processEntry } from "./entry.js";
 import {
   drainGroup,
@@ -19,6 +20,7 @@ let finalizing: Promise<void> | undefined;
 let requested: ProcessLaunch | undefined;
 let ready = false;
 let pendingWrite = Promise.resolve();
+let forwarded: Promise<boolean> | undefined;
 function persist(value: PosixLease) {
   pendingWrite = pendingWrite.then(() => writeLease(filename, value));
   return pendingWrite;
@@ -37,6 +39,10 @@ async function finish(code: number) {
         await drainGroup(pid, () =>
           verifyOwner(pid, started, id, processEntry("posix-runner").source),
         );
+        // Exit is reported over IPC, independently of the two output pipes.
+        // Reap inherited writers first, then let the engine drain every byte.
+        if (forwarded && !(await forwarded))
+          throw new Error("Incomplete process output");
       }
       if (lease) await persist({ ...lease, state: "cleaned" });
     } catch (error) {
@@ -66,8 +72,16 @@ function launch(input: ProcessLaunch) {
   });
   process.stdin.pipe(runner.stdin!);
   runner.stdin!.on("error", () => {});
-  runner.stdout!.pipe(process.stdout);
-  runner.stderr!.pipe(process.stderr);
+  forwarded = Promise.all([
+    pipeline(runner.stdout!, process.stdout, { end: false }),
+    pipeline(runner.stderr!, process.stderr, { end: false }),
+  ]).then(
+    () => true,
+    () => {
+      void finish(125);
+      return false;
+    },
+  );
   runner.on("message", (message: { type: string; code?: number }) => {
     if (message.type === "ready")
       void (async () => {

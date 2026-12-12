@@ -1,69 +1,73 @@
 import type {
-  AttemptRecord,
   ResearchRecord,
+  ResearchInput,
   TargetOutput,
 } from "../contracts.js";
+import { CostTotal } from "../contracts/cost.js";
+
+// Historical runs can contribute an exact subtotal without rounding it back
+// to a floating point number before comparing the entire session.
+export type BudgetUsage =
+  | (Omit<NonNullable<TargetOutput["usage"]>, "costUsd"> & {
+      costUsd?: number | CostTotal;
+    })
+  | undefined;
+
+export type ResearchBudget = Pick<
+  ResearchRecord,
+  "id" | "createdAt" | "runIds" | "interruptedTurns"
+> & {
+  configuration: Pick<
+    ResearchInput,
+    "maxDurationMs" | "maxTotalTokens" | "maxCostUsd" | "maxTargetInvocations"
+  >;
+};
+
+export const durationBudgetReached = "Research duration budget reached.";
+
+export function researchDeadline(session: ResearchBudget) {
+  return Date.parse(session.createdAt) + session.configuration.maxDurationMs;
+}
+
+export function remainingResearchMs(
+  session: ResearchBudget,
+  timestamp = Date.now(),
+) {
+  return researchDeadline(session) - timestamp;
+}
 
 export function researchBudgetReason(
-  session: ResearchRecord,
-  attempts: AttemptRecord[],
-  additionalTargets = 0,
+  session: ResearchBudget,
+  targetCount: number,
+  usage: BudgetUsage[] = [],
   timestamp = Date.now(),
-  additionalUsage: Array<TargetOutput["usage"]> = [],
 ): string | undefined {
   const config = session.configuration;
-  if (
-    (session.interruptedTurns ?? 0) > 0 &&
-    (config.maxTotalTokens !== undefined || config.maxCostUsd !== undefined)
-  )
-    return "An interrupted researcher turn has unknown usage; the configured spending budget cannot be enforced.";
-  if (timestamp - Date.parse(session.createdAt) >= config.maxDurationMs)
-    return "Research duration budget reached.";
-  if (attempts.length + additionalTargets > config.maxTargetInvocations)
+  if (remainingResearchMs(session, timestamp) <= 0)
+    return durationBudgetReached;
+  if (targetCount > config.maxTargetInvocations)
     return "Target invocation budget reached.";
-  const settled = attempts.filter((attempt) => attempt.status !== "running");
-  const turnUsage = session.turns
-    .filter((turn) => turn.output.usageScope !== "conversation")
-    .map((turn) => turn.output.usage);
-  const conversationUsage = session.turns
-    .filter((turn) => turn.output.usageScope === "conversation")
-    .at(-1)?.output.usage;
-  const usage = [
-    ...settled.map(
-      (attempt) =>
-        attempt.output?.usage ?? attempt.failure?.classification?.usage,
-    ),
-    ...turnUsage,
-    ...(session.turns.some((turn) => turn.output.usageScope === "conversation")
-      ? [conversationUsage]
-      : []),
-    ...additionalUsage,
-  ];
+  if (config.maxTotalTokens === undefined && config.maxCostUsd === undefined)
+    return undefined;
+  if ((session.interruptedTurns ?? 0) > 0)
+    return "An interrupted researcher turn has unknown usage; the configured spending budget cannot be enforced.";
+
   if (config.maxTotalTokens !== undefined) {
-    if (
-      usage.some(
-        (value) =>
-          value?.inputTokens === undefined || value.outputTokens === undefined,
-      )
-    )
-      return "Token usage is unavailable; the configured token budget cannot be enforced.";
-    if (
-      usage.reduce(
-        (sum, value) =>
-          sum + (value?.inputTokens ?? 0) + (value?.outputTokens ?? 0),
-        0,
-      ) >= config.maxTotalTokens
-    )
-      return "Token budget reached.";
+    let tokens = 0;
+    for (const value of usage) {
+      if (value?.inputTokens === undefined || value.outputTokens === undefined)
+        return "Token usage is unavailable; the configured token budget cannot be enforced.";
+      tokens += value.inputTokens + value.outputTokens;
+    }
+    if (tokens >= config.maxTotalTokens) return "Token budget reached.";
   }
   if (config.maxCostUsd !== undefined) {
-    if (usage.some((value) => value?.costUsd === undefined))
+    const cost = new CostTotal();
+    for (const report of usage) cost.add(report?.costUsd);
+    const reached = cost.reaches(config.maxCostUsd);
+    if (reached === undefined)
       return "Cost usage is unavailable; the configured cost budget cannot be enforced.";
-    if (
-      usage.reduce((sum, value) => sum + (value?.costUsd ?? 0), 0) >=
-      config.maxCostUsd
-    )
-      return "Cost budget reached.";
+    if (reached) return "Cost budget reached.";
   }
   return undefined;
 }

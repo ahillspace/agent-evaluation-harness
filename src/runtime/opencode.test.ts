@@ -49,13 +49,12 @@ it("preserves native MCP schema exposure and server instructions behind the tool
     timeout: { startup: 120_000, catalog: 120_000, execution: 900_000 },
   });
   expect(config.agents.evaluation).toMatchObject({
-    system: input.agent.systemPrompt,
     mode: "primary",
-    steps: 12,
+    steps: 13,
     permissions: [
       { action: "*", resource: "*", effect: "deny" },
-      { action: "fixture_lookup", resource: "*", effect: "allow" },
-      { action: "answer_submit_answer", resource: "*", effect: "allow" },
+      { action: "fixture_*", resource: "*", effect: "allow" },
+      { action: "answer_*", resource: "*", effect: "allow" },
       {
         action: "opencode_list_mcp_resources",
         resource: "fixture",
@@ -84,6 +83,25 @@ it("preserves native MCP schema exposure and server instructions behind the tool
     max_lines: 4_000_000,
   });
 });
+
+it.each([
+  ["target", 2],
+  ["researcher", 2],
+  ["judge", 1],
+] as const)(
+  "reserves a text-only final step when %s has tools",
+  (role, steps) => {
+    const command = buildHarnessCommand({
+      ...input,
+      role,
+      agent: { ...input.agent, tools: [], settings: { maxTurns: 1 } },
+      mcp: [],
+    });
+    expect(
+      JSON.parse(command.env!.OPENCODE_CONFIG_CONTENT!).agents.evaluation.steps,
+    ).toBe(steps);
+  },
+);
 
 it("uses the configured invocation output budget rather than a lower native tool-output limit", () => {
   const command = buildHarnessCommand({ ...input, maxOutputBytes: 16_000_000 });

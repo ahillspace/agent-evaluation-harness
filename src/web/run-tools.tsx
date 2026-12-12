@@ -1,4 +1,5 @@
 import type { WorkspaceView } from "../contracts.js";
+import { additionalTableau, hasConnection } from "./drafts.js";
 import type { SetupDraftProps } from "./setup-types.js";
 import { ToolCatalog, type ToolChoice } from "./tools.js";
 import { Field } from "./ui.js";
@@ -10,13 +11,21 @@ export function RunTools({
   discoveredTools,
   discoveringTools,
   discoverTools,
+  reviewRequired,
 }: Pick<SetupDraftProps, "draft" | "set"> & {
   workspace: Pick<WorkspaceView, "connections">;
   discoveredTools: ToolChoice[];
   discoveringTools: boolean;
-  discoverTools: () => Promise<void>;
+  discoverTools: () => void;
+  reviewRequired?: boolean;
 }) {
-  const connections = workspace.connections;
+  const connections = workspace.connections.filter(
+    (item) => item.provider === "tableau" && item.hasCredentials,
+  );
+  const extra = additionalTableau(draft);
+  const missing =
+    draft.connectionId &&
+    !hasConnection(connections, "tableau", draft.connectionId);
   return (
     <>
       <Field
@@ -26,18 +35,54 @@ export function RunTools({
         <select
           aria-label="Tableau connection"
           value={draft.connectionId}
-          onChange={(event) => set("connectionId", event.target.value)}
+          onChange={(event) => {
+            set("connectionId", event.target.value);
+            set("resourceId", "");
+            set("includeOtherTableau", false);
+          }}
         >
           <option value="">No Tableau connection</option>
-          {connections
-            .filter((item) => item.provider === "tableau")
-            .map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
+          {missing && (
+            <option value={draft.connectionId} disabled>
+              Saved Tableau connection unavailable ({draft.connectionId})
+            </option>
+          )}
+          {connections.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
         </select>
       </Field>
+      {missing && (
+        <p className="warning">
+          Replace the unavailable connection or choose No Tableau connection.
+        </p>
+      )}
+      {extra.length > 0 && (
+        <label className="check-row">
+          <input
+            type="checkbox"
+            checked={draft.includeOtherTableau}
+            onChange={(event) =>
+              set("includeOtherTableau", event.target.checked)
+            }
+          />
+          <span>
+            Also use the other saved Tableau connections
+            {extra.map((binding, index) => (
+              <small key={index}>
+                {connections.find((item) => item.id === binding.connectionId)
+                  ?.name ?? `Unavailable (${binding.connectionId})`}
+                {binding.resourceId && ` · ${binding.resourceId}`}
+              </small>
+            ))}
+            <small>
+              The tool allowlist applies to every selected connection.
+            </small>
+          </span>
+        </label>
+      )}
       <p className="subtle">
         <a href="#/settings/connections">
           Manage Tableau connections in Settings
@@ -60,23 +105,31 @@ export function RunTools({
       <div className="row">
         <div>
           <h3>Available connection tools</h3>
-          <p className="subtle">
-            Discover actual tools from the selected Tableau connection.
+          <p id="tool-discovery-help" className="subtle">
+            {reviewRequired
+              ? "Review the connection above before discovering its tools."
+              : "Discover actual tools from the selected Tableau connection."}
           </p>
         </div>
         <button
           className="button secondary"
-          disabled={!draft.connectionId || discoveringTools}
-          onClick={() => {
-            void discoverTools();
-          }}
+          aria-describedby="tool-discovery-help"
+          disabled={
+            !draft.connectionId ||
+            !!missing ||
+            reviewRequired ||
+            discoveringTools
+          }
+          onClick={discoverTools}
         >
           {discoveringTools ? "Discovering..." : "Discover tools"}
         </button>
       </div>
       {!draft.connectionId && (
-        <p className="subtle">
-          Choose a connection above to discover its tools.
+        <p className={draft.tools.trim() ? "warning" : "subtle"}>
+          {draft.tools.trim()
+            ? "Choose a Tableau connection or clear the tool allowlist before starting a run."
+            : "Choose a connection above to discover its tools."}
         </p>
       )}
       {discoveredTools.length > 0 && (
@@ -112,8 +165,8 @@ export function RunTools({
           Exported agent JSON preserves these settings.
         </p>
         <p className="subtle">
-          Local harness tools also require explicit names in this allowlist.
-          Unsupported tools fail validation instead of being silently enabled.
+          The allowlist selects connection tools. It does not enable local
+          harness tools.
         </p>
       </details>
     </>

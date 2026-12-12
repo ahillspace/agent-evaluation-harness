@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
+import { publishLease } from "./initial-lease.js";
 import { promisify } from "node:util";
 import { WINDOWS_JOB_SOURCE } from "../windows-job.js";
 import type {
@@ -71,9 +72,7 @@ export class WindowsProcessDriver implements ProcessDriver {
     });
   }
   async prepare(id: string) {
-    await writeFile(this.filename(id), JSON.stringify({ job: this.job(id) }), {
-      flag: "wx",
-    });
+    await publishLease(this.filename(id), { job: this.job(id) });
   }
   async launch(input: ProcessLaunch): Promise<ProcessScope> {
     const child = spawn(

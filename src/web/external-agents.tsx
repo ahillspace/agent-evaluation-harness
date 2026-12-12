@@ -1,25 +1,49 @@
+import { parseExactJson } from "../contracts/json-numbers.js";
 import { JsonEditor } from "./json-editor.js";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type {
   ExternalTargetConfig,
   ExternalTargetRecord,
   TargetOutput,
 } from "../contracts.js";
 import { sameTarget } from "../contracts/targets.js";
-import { httpTargetSchema } from "../contracts/http-target.js";
-import { command, useResource } from "./api.js";
+import {
+  httpTargetSchema,
+  httpBodySchema,
+  httpBindingsSchema,
+} from "../contracts/http-target.js";
+import { command } from "./api.js";
+import {
+  useCatalogMutation,
+  useExternalAgents,
+  useTargetSaving,
+} from "./external-catalog.js";
 import { Answer } from "./answer.js";
 import { ErrorNotice, Field, Help, SectionIntro } from "./ui.js";
 
 export function ExternalAgentEditor({
   record,
   initialTarget,
+  onSaveStart,
   onSaved,
+  onLaunchBlocked,
+  onClose,
 }: {
   record?: ExternalTargetRecord;
   initialTarget?: ExternalTargetConfig;
-  onSaved: (record: ExternalTargetRecord) => void;
+  onSaveStart?: () => void;
+  onSaved?: (record: ExternalTargetRecord) => void;
+  onLaunchBlocked?: (blocked: boolean) => void;
+  onClose?: () => void;
 }) {
+  const mutate = useCatalogMutation();
+  const activeSelection = useRef<ExternalTargetConfig | undefined | null>(null);
+  useLayoutEffect(() => {
+    activeSelection.current = initialTarget;
+    return () => {
+      activeSelection.current = null;
+    };
+  }, [initialTarget]);
   const initial = record?.target ?? initialTarget;
   const config = httpTargetSchema.safeParse(initial?.configuration);
   const original = config.success ? config.data : undefined;
@@ -34,7 +58,9 @@ export function ExternalAgentEditor({
   const [credential, setCredential] = useState("");
   const [body, setBody] = useState(
     JSON.stringify(
-      original?.body ?? { question: null, context: null, answerFormat: null },
+      original
+        ? original.body
+        : { question: null, context: null, answerFormat: null },
       null,
       2,
     ),
@@ -60,14 +86,21 @@ export function ExternalAgentEditor({
   );
   const [error, setError] = useState<unknown>();
   const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [warning, setWarning] = useState<string>();
+  const sampleField = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    onLaunchBlocked?.(dirty || busy);
+    return () => onLaunchBlocked?.(false);
+  }, [dirty, busy, onLaunchBlocked]);
   const [preview, setPreview] = useState<unknown>();
   const [sampleResult, setSampleResult] = useState<TargetOutput>();
   const [saved, setSaved] = useState<ExternalTargetRecord | undefined>(record);
   const questionBinding = (() => {
     try {
-      return (
-        JSON.parse(bindings) as Array<{ source: string; pointer: string }>
-      ).find((item) => item.source === "question")?.pointer;
+      return httpBindingsSchema
+        .parse(JSON.parse(bindings))
+        .find((item) => item.source === "question")?.pointer;
     } catch {
       return undefined;
     }
@@ -76,7 +109,7 @@ export function ExternalAgentEditor({
   const setQuestionField = (field: string) => {
     if (!field || /[~/]/.test(field)) return;
     try {
-      const template = JSON.parse(body) as Record<string, unknown>;
+      const template = parseExactJson(body) as Record<string, unknown>;
       if (
         !questionField ||
         Array.isArray(template) ||
@@ -88,11 +121,13 @@ export function ExternalAgentEditor({
         throw new Error("That request field already exists.");
       delete template[questionField];
       template[field] = null;
-      const mapped = (
-        JSON.parse(bindings) as Array<{ source: string; pointer: string }>
-      ).map((item) =>
-        item.source === "question" ? { ...item, pointer: `/${field}` } : item,
-      );
+      const mapped = httpBindingsSchema
+        .parse(JSON.parse(bindings))
+        .map((item) =>
+          item.pointer === questionBinding
+            ? { ...item, pointer: `/${field}` }
+            : item,
+        );
       setBody(JSON.stringify(template, null, 2));
       setBindings(JSON.stringify(mapped, null, 2));
       setError(undefined);
@@ -100,11 +135,11 @@ export function ExternalAgentEditor({
       setError(cause);
     }
   };
+  const authentication = saved
+    ? httpTargetSchema.safeParse(saved.target.configuration).data
+        ?.authentication
+    : original?.authentication;
   const configuration = () => {
-    const current = httpTargetSchema.safeParse(saved?.target.configuration);
-    const authentication = current.success
-      ? current.data.authentication
-      : original?.authentication;
     const reference =
       authentication?.kind !== "none"
         ? authentication?.credentialReference
@@ -119,7 +154,7 @@ export function ExternalAgentEditor({
               ...(auth === "api-key" ? { header } : {}),
               credentialReference: reference ?? "unbound",
             },
-      body: JSON.parse(body),
+      body: parseExactJson(body),
       bindings: JSON.parse(bindings),
       answerPointer: answer,
       headers: JSON.parse(headers),
@@ -133,9 +168,14 @@ export function ExternalAgentEditor({
     name,
     configuration: configuration(),
   });
+  const clearFeedback = () => {
+    setPreview(undefined);
+    setSampleResult(undefined);
+    setError(undefined);
+  };
   const action = async (operation: () => Promise<void>) => {
     setBusy(true);
-    setError(undefined);
+    clearFeedback();
     try {
       await operation();
     } catch (cause) {
@@ -145,20 +185,53 @@ export function ExternalAgentEditor({
     }
   };
   const save = async () => {
-    const result = await command("targets.save", {
-      id: saved?.id,
-      name,
-      target: target(),
-      ...(credential ? { credential } : {}),
-    });
+    const draft = target();
+    onSaveStart?.();
+    const result = await mutate(
+      () =>
+        command("targets.save", {
+          id: saved?.id,
+          expectedRevision: saved?.revision,
+          name,
+          target: draft,
+          ...(auth !== "none" && credential ? { credential } : {}),
+        }),
+      saved ?? (initialTarget && { target: initialTarget }),
+    );
+    if (activeSelection.current !== initialTarget) return;
     setCredential("");
+    setDirty(false);
+    setWarning(result.cleanupWarning);
     setSaved(result);
-    onSaved(result);
-    return result;
+    onSaved?.(result);
   };
   return (
-    <div className="stack external-agent-editor">
+    <fieldset
+      className="stack external-agent-editor"
+      disabled={busy}
+      onChangeCapture={(event) => {
+        clearFeedback();
+        if (event.nativeEvent.target !== sampleField.current) setDirty(true);
+      }}
+    >
+      {onClose && (
+        <div className="row between">
+          <button className="button" onClick={onClose}>
+            {dirty ? "Discard changes" : "Close editor"}
+          </button>
+          {dirty && (
+            <p className="subtle">
+              Save or discard these changes before starting a run.
+            </p>
+          )}
+        </div>
+      )}
       <ErrorNotice error={error} />
+      {warning && (
+        <p role="status" className="warning">
+          {warning}
+        </p>
+      )}
       <Field label="Agent name" required>
         <input
           aria-label="External agent name"
@@ -183,7 +256,10 @@ export function ExternalAgentEditor({
         <select
           aria-label="Endpoint authentication"
           value={auth}
-          onChange={(event) => setAuth(event.target.value as typeof auth)}
+          onChange={(event) => {
+            setAuth(event.target.value as typeof auth);
+            setCredential("");
+          }}
         >
           <option value="none">None</option>
           <option value="bearer">Bearer token</option>
@@ -210,8 +286,8 @@ export function ExternalAgentEditor({
             autoComplete="new-password"
             value={credential}
             placeholder={
-              record?.hasCredentials || saved?.hasCredentials
-                ? "Saved credential; leave blank to keep"
+              saved?.hasCredentials && authentication?.kind === auth
+                ? "Saved reference, checked on use"
                 : "Enter credential"
             }
             onChange={(event) => setCredential(event.target.value)}
@@ -248,6 +324,7 @@ export function ExternalAgentEditor({
             help="Your reference label for the remote deployment. The harness cannot freeze or verify its implementation."
           >
             <input
+              aria-label="Deployment label"
               value={label}
               onChange={(event) => setLabel(event.target.value)}
             />
@@ -260,6 +337,9 @@ export function ExternalAgentEditor({
               label="Request body template"
               value={body}
               onChange={setBody}
+              shape="any"
+              parse={parseExactJson}
+              validate={(value) => httpBodySchema.parse(value)}
               guide={{
                 description:
                   "Build the JSON body your endpoint expects. Bindings replace existing slots with public question data.",
@@ -285,6 +365,7 @@ export function ExternalAgentEditor({
               value={bindings}
               onChange={setBindings}
               shape="array"
+              validate={(value) => httpBindingsSchema.parse(value)}
               guide={{
                 description:
                   "Each binding fills an existing request-body slot. JSON Pointer paths start with /; use ~1 for / and ~0 for ~ in a field name.",
@@ -336,11 +417,19 @@ export function ExternalAgentEditor({
         </div>
       </details>
       <h3>Try the connection</h3>
+      {auth !== "none" && (
+        <p className="subtle">
+          Save the agent before testing a new credential or changed
+          authenticated settings. Saving updates the catalog even if the sample
+          fails.
+        </p>
+      )}
       <Field
         label="Sample question"
         help="Preview does not contact the endpoint. Send sample request invokes the remote agent and can cause billable work."
       >
         <textarea
+          ref={sampleField}
           aria-label="Sample question"
           rows={2}
           value={sample}
@@ -353,7 +442,6 @@ export function ExternalAgentEditor({
           disabled={busy}
           onClick={() =>
             void action(async () => {
-              setSampleResult(undefined);
               setPreview(
                 await command("targets.preview", {
                   target: target(),
@@ -368,11 +456,7 @@ export function ExternalAgentEditor({
         <button
           className="button primary"
           disabled={busy}
-          onClick={() =>
-            void action(async () => {
-              await save();
-            })
-          }
+          onClick={() => void action(save)}
         >
           Save external agent
         </button>
@@ -381,9 +465,19 @@ export function ExternalAgentEditor({
           disabled={busy}
           onClick={() =>
             void action(async () => {
-              const result = await save();
+              const draft = target();
+              const previous = saved?.target ?? initialTarget;
+              if (
+                auth !== "none" &&
+                (credential ||
+                  !previous ||
+                  !sameTarget(draft, { ...previous, name }))
+              )
+                throw new Error(
+                  "Save the agent with its credential before testing changed authentication or request settings.",
+                );
               const response = await command("targets.sample", {
-                target: result.target,
+                target: draft,
                 question: { id: "sample", text: sample, tags: [] },
               });
               setSampleResult(response);
@@ -413,35 +507,48 @@ export function ExternalAgentEditor({
         Internal prompts, models, tools, and activity are managed by the
         external system.
       </p>
-    </div>
+    </fieldset>
   );
 }
 
 export function ExternalAgentPicker({
   target,
   onChange,
+  onLaunchBlocked,
+  onSaveStart,
+  reviewRequired,
 }: {
   target?: ExternalTargetConfig;
+  onLaunchBlocked?: (blocked: boolean) => void;
+  onSaveStart?: () => void;
+  reviewRequired?: boolean;
   onChange: (target: ExternalTargetConfig) => void;
 }) {
-  const resource = useResource("targets.list", {});
-  const [editing, setEditing] = useState(false);
+  const resource = useExternalAgents();
+  const saving = useTargetSaving(target);
+  const [editing, setEditing] = useState<"add" | "edit">();
   const records = resource.data ?? [];
   const selected = records.find((item) => sameTarget(item.target, target));
   return (
     <div className="stack">
       <ErrorNotice error={resource.error} />
+      {resource.error && (
+        <button className="button" onClick={resource.refresh}>
+          Retry loading external agents
+        </button>
+      )}
       <Field label="External agent" required>
         <select
           aria-label="External agent"
+          disabled={resource.stale}
           value={selected?.id ?? ""}
           onChange={(event) => {
             const record = records.find(
               (item) => item.id === event.target.value,
             );
-            if (record) {
+            if (record && !resource.saving(record.id)) {
               onChange(record.target);
-              setEditing(false);
+              setEditing(undefined);
             }
           }}
         >
@@ -451,8 +558,13 @@ export function ExternalAgentPicker({
               : "Choose an external agent"}
           </option>
           {records.map((item) => (
-            <option key={item.id} value={item.id}>
+            <option
+              key={item.id}
+              value={item.id}
+              disabled={resource.saving(item.id)}
+            >
               {item.name}
+              {resource.saving(item.id) ? " (saving)" : ""}
             </option>
           ))}
         </select>
@@ -476,33 +588,62 @@ export function ExternalAgentPicker({
           </pre>
         </div>
       )}
-      <button className="button" onClick={() => setEditing(!editing)}>
-        {editing
-          ? "Close editor"
-          : target
-            ? "Edit or add external agent"
-            : "Add external agent"}
-      </button>
-      {editing && (
+      {editing ? (
         <ExternalAgentEditor
-          record={selected}
-          initialTarget={target}
-          onSaved={(record) => {
-            onChange(record.target);
-            resource.refresh();
-          }}
+          record={editing === "edit" ? selected : undefined}
+          initialTarget={editing === "edit" ? target : undefined}
+          onSaveStart={target ? onSaveStart : undefined}
+          onSaved={(record) => onChange(record.target)}
+          onLaunchBlocked={onLaunchBlocked}
+          onClose={() => setEditing(undefined)}
         />
+      ) : reviewRequired && target ? (
+        <div className="notice stack">
+          <p role="status">
+            Setup still has the previous configuration. Choose a saved agent
+            from the list or confirm the configuration shown above.
+          </p>
+          <button
+            className="button"
+            disabled={saving}
+            onClick={() => onChange(target)}
+          >
+            Keep previous configuration
+          </button>
+        </div>
+      ) : (
+        <div className="row">
+          {target && (
+            <button
+              className="button"
+              disabled={
+                resource.data === null ||
+                resource.stale ||
+                saving ||
+                (selected && resource.saving(selected.id))
+              }
+              onClick={() => setEditing("edit")}
+            >
+              Edit external agent
+            </button>
+          )}
+          <button className="button" onClick={() => setEditing("add")}>
+            Add external agent
+          </button>
+        </div>
       )}
     </div>
   );
 }
 
 export function ExternalAgentSettings() {
-  const resource = useResource("targets.list", {});
+  const mutate = useCatalogMutation();
+  const resource = useExternalAgents();
   const [editing, setEditing] = useState<
     ExternalTargetRecord | null | undefined
   >();
   const [error, setError] = useState<unknown>();
+  const [warning, setWarning] = useState<string>();
   return (
     <section className="panel">
       <div className="panel-heading">
@@ -520,26 +661,42 @@ export function ExternalAgentSettings() {
           details="The external system owns its prompts, models, tools, and internal observation. Configure its request format and authentication here, then select the saved agent in Run."
         />
         <ErrorNotice error={error ?? resource.error} />
+        {warning && (
+          <p role="status" className="warning">
+            {warning}
+          </p>
+        )}
         {(resource.data ?? []).map((record) => (
-          <div className="row between" key={record.id}>
+          <div className="row saved-endpoint" key={record.id}>
             <div>
               <strong>{record.name}</strong>
               <p className="subtle">
                 {String(
                   (record.target.configuration as { endpoint?: string })
-                    .endpoint ?? "HTTP endpoint",
+                    .endpoint ?? "Reconfigure this endpoint before use.",
                 )}
               </p>
             </div>
-            <div className="row">
+            <div className="actions">
               <button className="button" onClick={() => setEditing(record)}>
                 Edit
               </button>
               <button
                 className="button"
                 onClick={() => {
-                  void command("targets.delete", { targetId: record.id })
-                    .then(() => resource.refresh())
+                  setError(undefined);
+                  void mutate(() =>
+                    command("targets.delete", {
+                      targetId: record.id,
+                      expectedRevision: record.revision,
+                    }),
+                  )
+                    .then((result) => {
+                      setWarning(result.cleanupWarning);
+                      setEditing((entry) =>
+                        entry?.id === record.id ? undefined : entry,
+                      );
+                    })
                     .catch(setError);
                 }}
               >
@@ -561,9 +718,8 @@ export function ExternalAgentSettings() {
               </button>
             </div>
             <ExternalAgentEditor
-              key={editing?.id ?? "new"}
+              key={editing?.revision ?? editing?.id ?? "new"}
               record={editing ?? undefined}
-              onSaved={() => resource.refresh()}
             />
           </section>
         )}

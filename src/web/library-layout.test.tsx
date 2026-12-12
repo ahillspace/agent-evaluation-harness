@@ -44,12 +44,26 @@ describe("compact evaluation libraries", () => {
         },
       ],
       totalRuns: 1,
-      blueprints: [],
+      blueprints: [
+        {
+          id: "bp",
+          name: "Saved",
+          agent: { harness: "codex", model: "luna" },
+        },
+      ],
     } as unknown as WorkspaceView;
-    const html = renderToStaticMarkup(
-      <Results workspace={workspace} refresh={() => {}} />,
-    );
-    expect(html).toContain('href="#/run?source=r1"');
+    const render = () =>
+      renderToStaticMarkup(
+        <Results workspace={workspace} refresh={() => {}} />,
+      );
+    const html = render();
+    const next = render();
+    for (const source of ["source=r1", "blueprint=bp"]) {
+      const href = new RegExp(`href="#/run[?]${source}&amp;copy=([^"]+)"`);
+      const copy = html.match(href)?.[1];
+      expect(copy).toBeTruthy();
+      expect(next.match(href)?.[1]).not.toBe(copy);
+    }
     expect(html).not.toContain('href="#/run"');
     expect(html).toContain('<details class="result-actions-menu">');
     expect(html).toContain('aria-label="More actions for Baseline"');

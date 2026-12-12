@@ -91,6 +91,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           {
             uri: request.params?.cursor ? "test://second" : "test://first",
             name: "Fixture resource",
+            ...(process.argv.includes("--resources-only")
+              ? { _meta: { private: "PRIVATE_COMPONENT_CONTEXT" } }
+              : {}),
           },
         ],
         ...(request.params?.cursor ? {} : { nextCursor: "page2" }),
@@ -100,7 +103,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(request.id, {
       result: {
         resourceTemplates: [
-          { uriTemplate: "test://record/{id}", name: "Records" },
+          {
+            uriTemplate: "test://record/{id}",
+            name: "Records",
+            ...(process.argv.includes("--resources-only")
+              ? { _meta: { private: "PRIVATE_COMPONENT_CONTEXT" } }
+              : {}),
+          },
         ],
       },
     });

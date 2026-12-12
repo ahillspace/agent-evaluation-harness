@@ -20,9 +20,9 @@ export function JudgeSavedAnswers({
       view={resource.data}
       workspace={workspace}
       onClose={onClose}
-      onSaved={() => {
+      onSaved={(_id, dismissed) => {
         onSaved();
-        onClose();
+        if (!dismissed) onClose();
       }}
     />
   ) : (

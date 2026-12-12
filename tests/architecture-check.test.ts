@@ -9,6 +9,12 @@ describe("enforced ownership boundaries", () => {
         "import type { AgentConfig } from '../contracts.js';",
       ),
     ).toEqual([]);
+    expect(
+      inspectSource(
+        "src/web/setup.tsx",
+        "type Agent = import('../contracts.js').AgentConfig;",
+      ),
+    ).toEqual([]);
   });
 
   it("rejects presentation that reaches storage through any import form", () => {
@@ -16,6 +22,8 @@ describe("enforced ownership boundaries", () => {
       "import { Store } from '../storage/store.js';",
       "export { Store } from '../storage/store.js';",
       "await import('../storage/store.js');",
+      "type Store = import('../storage/store.js').Store;",
+      "type Storage = typeof import('../storage/store.js');",
       "require('../storage/store.js');",
     ])
       expect(inspectSource("src/web/setup.tsx", source)).toContainEqual(
@@ -117,11 +125,23 @@ describe("enforced ownership boundaries", () => {
       "if (process.platform === 'win32') run();",
       "if (process['platform'] === 'darwin') run();",
       "import { platform as os } from 'node:os';",
+      "import system from 'node:os'; system.platform();",
+      "import * as system from 'os'; system['type']();",
+      "import { platform as current } from 'node:process';",
+      "import proc from 'node:process'; proc.platform;",
+      "const {platform: current} = process;",
+      "import system from 'node:os'; const {type} = system;",
     ]) {
       expect(inspectSource("src/runtime/harness.ts", source)).toContainEqual(
         expect.stringContaining("Operating system selection"),
       );
     }
+    expect(
+      inspectSource(
+        "src/runtime/harness.ts",
+        "import system from 'node:os'; import { tmpdir } from 'os'; system.homedir(); tmpdir(); const { platform } = options;",
+      ),
+    ).toEqual([]);
     expect(
       inspectSource(
         "src/runtime/commands.ts",
@@ -132,6 +152,71 @@ describe("enforced ownership boundaries", () => {
       inspectSource(
         "src/runtime/platform.ts",
         "if (process.platform === 'darwin') createDriver();",
+      ),
+    ).toEqual([]);
+  });
+
+  it("checks the OS binding without rejecting shadowing locals", () => {
+    const source = `
+      import os from "node:os";
+      import * as environment from "node:process";
+      os.homedir();
+      function classify(os: { type: string }) { return os.type; }
+      function read(environment: { platform: string }) {
+        const { platform } = environment;
+        return platform;
+      }
+      { const process = {platform: "local"}; process["platform"]; }
+    `;
+    expect(inspectSource("src/runtime/harness.ts", source)).toEqual([]);
+    for (const access of [
+      "os.type()",
+      "environment.platform",
+      "process.platform",
+    ]) {
+      expect(
+        inspectSource("src/runtime/harness.ts", source + access),
+      ).toContainEqual(expect.stringContaining("Operating system selection"));
+    }
+  });
+
+  it("checks OS selection through awaited imports inside providers", () => {
+    for (const source of [
+      "const { platform: host } = await import('node:os'); host();",
+      "const env = await import('node:process'); env.platform;",
+      "const os = await import('os'); const { type } = os;",
+      "(await import('process'))['platform'];",
+      "const { default: system } = await import('node:os'); system.platform();",
+      "const { default: proc } = await import('node:process'); proc.platform;",
+      "(await import('os')).default.type();",
+      "const env = await import('process'); env['default'].platform;",
+      "const system = (await import('os')).default; system['platform']();",
+      "const { default: { platform } } = await import('node:os'); platform();",
+      "const { default: { platform: host } } = await import('node:process'); host;",
+      "const os = await import('os'); const { default: { type: kind } } = os;",
+      "const { ['default']: { ['platform']: host } } = await import('process');",
+    ]) {
+      expect(inspectSource("src/runtime/harness.ts", source)).toContainEqual(
+        expect.stringContaining("Operating system selection"),
+      );
+      expect(inspectSource("src/runtime/platform.ts", source)).toEqual([]);
+      expect(inspectSource("src/runtime/commands.ts", source)).toEqual([]);
+    }
+    expect(
+      inspectSource(
+        "src/runtime/harness.ts",
+        `
+      async function run() {
+        const system = await import('node:os');
+        const { tmpdir } = await import('os');
+        const { default: env } = await import('node:process');
+        const { default: { tmpdir: temp } } = await import('node:os');
+        const { default: { platform } } = localOptions;
+        function describe(system: { type: string }) { return system.type; }
+        function read(env: { platform: string }) { return env.platform; }
+        return [system.homedir(), system.default.tmpdir(), tmpdir(), env.cwd(), temp(), platform];
+      }
+    `,
       ),
     ).toEqual([]);
   });

@@ -1,10 +1,30 @@
 import { HARNESS_LABELS, supportsProvider } from "../contracts/harnesses.js";
 import type {
   AgentConfig,
-  RuntimeCatalog,
+  ConnectionRecord,
+  HarnessInfo,
   WorkspaceView,
 } from "../contracts.js";
 import { Field } from "./ui.js";
+
+export function ChangedConnection({
+  connection,
+  onUse,
+}: {
+  connection: ConnectionRecord;
+  onUse: () => void;
+}) {
+  return (
+    <div className="warning" role="alert">
+      <strong>{connection.name}</strong> settings changed or were missing from
+      the saved configuration. Review the current connection in Settings or
+      choose another connection before continuing.{" "}
+      <button className="button secondary" onClick={onUse}>
+        Use current settings for {connection.name}
+      </button>
+    </div>
+  );
+}
 
 export function RoleProvider({
   label,
@@ -65,6 +85,16 @@ export function RoleProvider({
           Subscription sign-in does not apply.
         </p>
       )}
+      {harness === "claude" &&
+        connections.some(
+          (item) => item.id === value && item.provider === "amazon-bedrock",
+        ) && (
+          <p className="subtle">
+            Runs Claude Code on Amazon Bedrock with the saved region, optional
+            gateway URL, and bearer token. Enter a Bedrock model ID or inference
+            profile ID.
+          </p>
+        )}
       {value &&
         !connections.some(
           (item) =>
@@ -79,25 +109,33 @@ export function RoleProvider({
   );
 }
 
+export interface ModelCatalog {
+  harnesses: HarnessInfo[];
+  maxConcurrency?: number;
+  connectionModels?: HarnessInfo["models"];
+}
+
 export function ModelFields({
   catalog,
   harness,
   model,
   onHarness,
+  onFocus,
   onModel,
   prefix = "",
 }: {
-  catalog?: RuntimeCatalog;
+  catalog?: ModelCatalog;
   harness: AgentConfig["harness"];
   model: string;
   onHarness: (value: AgentConfig["harness"]) => void;
+  onFocus?: () => void;
   onModel: (value: string) => void;
   prefix?: string;
 }) {
   const selected = catalog?.harnesses.find((item) => item.id === harness);
   return (
     <>
-      <div className="form-grid">
+      <div className="form-grid" onFocus={onFocus}>
         <Field label={`${prefix}harness`} required>
           <select
             aria-label={`${prefix}harness`}
@@ -136,7 +174,7 @@ export function ModelFields({
             placeholder="Choose or enter model ID"
           />
           <datalist id={`models-${prefix || "agent"}`}>
-            {selected?.models.map((item) => (
+            {(catalog?.connectionModels ?? selected?.models)?.map((item) => (
               <option key={item.id} value={item.id}>
                 {item.name}
               </option>
@@ -144,6 +182,9 @@ export function ModelFields({
           </datalist>
         </Field>
       </div>
+      {selected?.available && selected.error && (
+        <p className="warning">{selected.error}</p>
+      )}
       {selected && (
         <p className={`runtime-note ${selected.available ? "" : "warning"}`}>
           {selected.available

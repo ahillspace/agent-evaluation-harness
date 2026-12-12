@@ -6,6 +6,7 @@ import path from "node:path";
 import { createProcessSupervisor } from "./platform.js";
 import { buildHarnessCommand } from "./harness.js";
 import { providerEnvironment } from "./model-providers.js";
+import { writeOpenCodeInstructions } from "./opencode.js";
 
 // Explicitly opted in: requires an installed OpenCode, never calls a live model.
 it.skipIf(process.env.AEH_LOCAL_PROVIDER_WIRE !== "1")(
@@ -49,6 +50,7 @@ it.skipIf(process.env.AEH_LOCAL_PROVIDER_WIRE !== "1")(
       if (!address || typeof address === "string")
         throw new Error("No fixture port");
       const endpoint = `http://127.0.0.1:${address.port}`;
+      await writeOpenCodeInstructions(directory, "Fixture");
       for (const [provider, model, suffix] of [
         ["anthropic", "claude-sonnet-4-5", "/v1"],
         ["amazon-bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0", ""],

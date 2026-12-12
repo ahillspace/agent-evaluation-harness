@@ -1,71 +1,108 @@
 import { mkdir } from "node:fs/promises";
 import type { HarnessInfo } from "../contracts.js";
-import { ProcessSupervisor } from "./process-supervisor.js";
+import type { ProcessResult, ProcessSupervisor } from "./process-supervisor.js";
 import { record } from "./harness.js";
+import { HARNESS_LABELS, isOpenCodeModel } from "../contracts/harnesses.js";
+
+function completed(result: ProcessResult) {
+  return (
+    result.exitCode === 0 &&
+    !result.timedOut &&
+    !result.outputLimited &&
+    !result.invalidOutput &&
+    !result.interrupted
+  );
+}
+
+type LocalHarness = "codex" | "claude" | "opencode";
+const minimumVersions = { claude: [2, 1, 248], opencode: [2, 3, 2] } as const;
+
+function meetsMinimumVersion(output: string, minimum: readonly number[]) {
+  const match = output.match(
+    /(?:^|\s)v?(\d+)\.(\d+)\.(\d+)(-[0-9a-z.-]+)?(?:\+[0-9a-z.-]+)?(?=\s|$)/i,
+  );
+  if (!match) return false;
+  for (const [index, required] of minimum.entries()) {
+    const actual = Number(match[index + 1]);
+    if (actual !== required) return actual > required;
+  }
+  // At the exact floor, a prerelease sorts below stable. Build metadata is immaterial.
+  return !match[4];
+}
+
+export async function probeHarnessVersion(
+  supervisor: ProcessSupervisor,
+  harness: LocalHarness,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<Pick<HarnessInfo, "version" | "error">> {
+  await mkdir(cwd, { recursive: true });
+  signal?.throwIfAborted();
+  const result = await supervisor.run({
+    executable: harness,
+    args: ["--version"],
+    cwd,
+    processLimit: 3,
+    timeoutMs: 15_000,
+    signal,
+  });
+  signal?.throwIfAborted();
+  if (!completed(result))
+    return { error: "The installed harness did not respond." };
+  const version = result.stdout.trim().slice(0, 100);
+  if (harness === "codex") return { version };
+  const minimum = minimumVersions[harness];
+  if (!meetsMinimumVersion(result.stdout, minimum))
+    return {
+      version,
+      error: `${HARNESS_LABELS[harness]} ${minimum.join(".")} or newer is required for evaluation.`,
+    };
+  return { version };
+}
 
 export async function discoverHarness(
   supervisor: ProcessSupervisor,
-  harness: "codex" | "claude" | "opencode",
+  harness: LocalHarness,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<HarnessInfo> {
-  await mkdir(cwd, { recursive: true });
   const info: HarnessInfo = { id: harness, available: false, models: [] };
   try {
-    const version = await supervisor.run({
-      executable: harness,
-      args: ["--version"],
-      cwd,
-      processLimit: 3,
-      timeoutMs: 15_000,
-    });
-    if (version.exitCode !== 0)
-      throw new Error("The installed harness did not respond.");
+    const version = await probeHarnessVersion(supervisor, harness, cwd, signal);
+    info.version = version.version;
+    if (version.error) return { ...info, error: version.error };
     info.available = true;
-    info.version = version.stdout.trim().slice(0, 100);
+    signal?.throwIfAborted();
     if (harness === "claude") {
-      const match = info.version.match(/(\d+)\.(\d+)\.(\d+)/);
-      if (
-        !match ||
-        Number(match[1]) < 2 ||
-        (Number(match[1]) === 2 &&
-          (Number(match[2]) < 1 ||
-            (Number(match[2]) === 1 && Number(match[3]) < 248)))
-      ) {
-        info.available = false;
-        throw new Error(
-          "Claude Code 2.1.248 or newer is required for isolated evaluation.",
-        );
-      }
       const auth = await supervisor.run({
         executable: harness,
         args: ["auth", "status"],
         cwd,
         processLimit: 3,
         timeoutMs: 15_000,
+        signal,
       });
-      const status: unknown = JSON.parse(auth.stdout);
-      info.authenticated = record(status) && status.loggedIn === true;
+      signal?.throwIfAborted();
+      try {
+        const status: unknown = completed(auth) && JSON.parse(auth.stdout);
+        if (record(status) && typeof status.loggedIn === "boolean")
+          info.authenticated = status.loggedIn;
+      } catch {
+        // Do not expose parser diagnostics containing account data.
+      }
+      if (info.authenticated === undefined)
+        info.error = "Claude authentication discovery failed.";
       return info;
     }
     if (harness === "opencode") {
-      const match = info.version.match(/(\d+)\.(\d+)\.(\d+)/);
-      if (
-        !match ||
-        Number(match[1]) < 2 ||
-        (Number(match[1]) === 2 &&
-          (Number(match[2]) < 3 ||
-            (Number(match[2]) === 3 && Number(match[3]) < 2)))
-      ) {
-        info.available = false;
-        throw new Error("OpenCode 2.3.2 or newer is required for evaluation.");
-      }
-      const [models, auth] = await Promise.all([
+      const [models, auth] = await Promise.allSettled([
         supervisor.run({
           executable: harness,
           args: ["--standalone", "models"],
           cwd,
           processLimit: 5,
           timeoutMs: 45_000,
+          signal,
         }),
         supervisor.run({
           executable: harness,
@@ -73,31 +110,39 @@ export async function discoverHarness(
           cwd,
           processLimit: 3,
           timeoutMs: 20_000,
+          signal,
         }),
       ]);
-      if (models.exitCode !== 0 || models.timedOut)
-        throw new Error("OpenCode model discovery failed.");
-      if (auth.exitCode !== 0 || auth.timedOut)
-        throw new Error("OpenCode authentication discovery failed.");
-      info.models = [
-        ...new Set(
-          models.stdout
-            .split(/\r?\n/)
-            .map((line) => line.trim())
-            .filter((line) => /^[a-z0-9][a-z0-9._-]*\/\S+$/i.test(line)),
-        ),
-      ].map((id) => ({ id, name: id, provider: id.split("/")[0] }));
-      const integrations: unknown = JSON.parse(auth.stdout);
-      if (!Array.isArray(integrations))
-        throw new Error(
-          "OpenCode authentication discovery returned invalid data.",
-        );
-      info.authenticated = integrations.some(
-        (integration) =>
-          record(integration) &&
-          Array.isArray(integration.connections) &&
-          integration.connections.length > 0,
-      );
+      signal?.throwIfAborted();
+      const failures: string[] = [];
+      if (models.status === "fulfilled" && completed(models.value)) {
+        const ids = models.value.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(isOpenCodeModel);
+        info.models = [...new Set(ids)].map((id) => ({
+          id,
+          name: id,
+          provider: id.split("/")[0],
+        }));
+      } else failures.push("OpenCode model discovery failed.");
+      if (auth.status === "fulfilled" && completed(auth.value)) {
+        try {
+          const integrations: unknown = JSON.parse(auth.value.stdout);
+          if (Array.isArray(integrations))
+            info.authenticated = integrations.some(
+              (integration) =>
+                record(integration) &&
+                Array.isArray(integration.connections) &&
+                integration.connections.length > 0,
+            );
+        } catch {
+          // Diagnostics can contain account information. Report only the failed check.
+        }
+      }
+      if (info.authenticated === undefined)
+        failures.push("OpenCode authentication discovery failed.");
+      if (failures.length) info.error = failures.join(" ");
       return info;
     }
     const stop = new AbortController();
@@ -112,7 +157,7 @@ export async function discoverHarness(
       cwd,
       processLimit: 4,
       timeoutMs: 30_000,
-      signal: stop.signal,
+      signal: signal ? AbortSignal.any([stop.signal, signal]) : stop.signal,
       keepStdinOpen: true,
       input: `${JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "agent_evaluation_harness", title: "Agent Evaluation Harness", version: "0.1.0" }, capabilities: null } })}\n`,
       onLine(line, write) {
@@ -169,10 +214,12 @@ export async function discoverHarness(
         if (accountReceived && modelsReceived) stop.abort();
       },
     });
+    signal?.throwIfAborted();
     if (rpcError || !accountReceived || !modelsReceived)
       throw new Error("Codex account or model discovery did not complete.");
     return info;
   } catch (error) {
+    signal?.throwIfAborted();
     info.error =
       error instanceof Error ? error.message : "Harness discovery failed.";
     return info;

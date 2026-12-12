@@ -5,11 +5,25 @@ Each Run supports named deterministic, LLM, Jev, and human assessment passes ove
 Human review derives a new pass and preserves every untouched judgment.
 Enabling a judge does not replace the deterministic score or change the reference answer.
 
+## Configure an LLM judge
+
+The judge receives the question, reference and submitted answer without an activity trace.
+Setup and saved scoring use the judge instructions as the system prompt unless the saved judge has a separate prompt.
+Both forms display and preserve a separate prompt when you edit the instructions.
+For an external target, select **Answer evidence only** or set `evidenceRequirement` to `answer` when you supply custom judge instructions or a separate system prompt.
+The built-in instructions need no declaration when the system prompt uses its default or mirrors those instructions.
+The judge returns `true` for correct, `false` for incorrect or `null` to abstain.
+The harness rejects repeated field names within the same JSON object in judge responses and researcher decisions.
+
 ## Configure Jev
 
 Add a TypeSafe connection in Settings and save its API key in the encrypted local credential store.
 Select Jev in Run setup and choose a published judging profile for the question bank.
 Each profile defines editable instructions and criteria for comparing the submitted answer with the answer key.
+New profiles use the same answer comparison defaults in the browser and CLI.
+Question overrides must name a question in a current or earlier revision of the same bank.
+Each override replaces only the fields it specifies.
+Selecting a profile for a run leaves the bank's active profile unchanged.
 Each completed comparison returns acceptable or incorrect, producing a correct or incorrect answer grade.
 The grading rules define permitted equivalents, numeric tolerances, ordering, duplicate rows, and answer representation.
 
@@ -33,10 +47,16 @@ New assessments request only answer correctness, without inventing results for t
 The published TypeSafe limit is 32,000 tokens for the state plus the longest question and 64,000 tokens for the whole request.
 An explicit provider token-limit rejection receives one retry of the same comparison with larger context enabled.
 If that retry still exceeds capacity, the assessment records a capacity error instead of truncating the comparison or inventing a grade.
-The saved request history retains both attempts; an ambiguous transport failure does not trigger this retry.
+The engine saves redacted responses and their reported usage before waiting to retry.
+Original research comparisons check the remaining budget at each HTTP admission, including after any retry delay.
+Restart during a retry delay preserves completed charges without adding a charge for the unsent retry.
+If the only responses were overload or token-limit rejections without reported usage, the comparison records zero spend.
+Usage stays unknown when an outstanding request has no receipt.
+An ambiguous transport failure or invalid UTF-8 stops the comparison without another automatic request.
 Selecting another judge preserves the original evidence.
 The adapter also applies a separate 2 MiB request limit to bound local memory use.
 This byte limit does not estimate the provider's token count.
+Comparisons rejected locally remain available for inspection and count as zero calls and zero spend.
 
 ## Interpret results
 
@@ -47,6 +67,8 @@ A configured confidence threshold can mark a result as needing review without wi
 Confidence is a summary of the probability distribution, not a guarantee of correctness.
 
 Low answer confidence adds a review warning while the returned acceptable or incorrect classification still counts toward accuracy and coverage.
+In Questions, **Needs attention** includes flagged answers for the selected score, even when they were graded correct.
+Expand **Other Jev assessments for this attempt** to inspect previews and saved classifications separately from the selected score.
 Historical insufficient-evidence classifications remain unjudged; new requests offer only the two answer grades.
 The reference is the answer key for this comparison; reviewing or correcting that key is a separate bank-authoring action.
 Historical evidence-support and reference-quality warnings remain visible with their saved classifications.
@@ -56,19 +78,32 @@ Provider and capacity errors remain distinct from incorrect answers.
 
 Open a saved Run and add a named assessment using answer rules, an LLM judge, or Jev.
 Select the evaluator or judging configuration and save the assessment.
+The browser starts with the run's original evaluator.
+The selected evaluator determines exclusions for all three methods and supplies comparison rules for deterministic and Jev grading.
 The engine freezes its configuration and references, assesses the sealed answers, and saves the pass automatically.
 New passes preserve earlier judgments and never rerun the target agent.
 The saved score selector reopens any pass and remembers your selection for that Run.
+An assessment or retry becomes the selected score when it finishes unless you picked a different score or started another assessment in the meantime.
+For `runs.assess` with `source` set to `llm`, a supplied judge defaults to enabled.
+An explicitly disabled judge is rejected before any model call.
+Saved Jev assessments, previews and retries use the Run timeout even after the original research session ends.
 
 Closing a dialog or browser does not cancel work already admitted by the engine.
+If the browser cannot confirm a saved score or a retry, submit the same request again in the same tab to recover the pass.
+Changing the scoring inputs or starting again after confirmation creates a new pass and can incur additional charges.
 The engine records progress and saves each judgment before continuing.
 If the engine stops, restart marks the unfinished pass interrupted without silently repeating provider calls.
 Retry creates a new pass, carries completed judgments forward, and retries only failed or unfinished judgments with saved answers.
 Failed target executions need an execution retry, and a completed historical judge abstention remains an abstention.
+If a finding captured a pending LLM judgment, check the original assessment after it settles and retry any failures there.
 
 Human review starts from any saved pass and saves a named derived pass.
 Untouched judgments carry forward, and edits retain the reviewer, note, previous judgment, and review time.
-Questions without a sealed answer accept notes or explicit exclusions but cannot receive a correctness verdict.
+Give a reason or note for every edit.
+You can add a note or exclude a question without a sealed answer.
+You can also mark a failed execution incorrect with a reason, while preserving the failed attempt and its error.
+Only an answer sealed in the selected assessment can be marked correct.
+Pending and active executions cannot receive a correctness verdict.
 
 Accuracy is correct answers divided by completed judgments with a correctness verdict.
 Pending questions, execution failures, and judge errors do not count as incorrect judgments.
@@ -78,7 +113,13 @@ This research objective prevents failed answers and judge errors from improving 
 Comparisons use the selected passes and disclose differences in their effective evaluation bases.
 
 A deliberate pass read or export contains frozen references and available request, response, error, usage, and evidence-hash records.
-Jev records include the provider request and response; LLM records include the semantic request passed to its runtime and the returned verdict.
+Jev records include the provider request, recorded HTTP attempts, context window and available usage reports.
+When a retry stops before a response arrives, earlier responses remain visible and missing usage stays unknown.
+LLM records include the semantic request passed to the runtime, the evidence scope and the returned verdict.
+If a response fails validation, the score keeps the error, available redacted response evidence and any provider-reported usage.
+Reference exclusions skip both original and saved model calls, including single-answer Jev previews.
+Jev previews use the Run's frozen evaluator.
+Before starting a saved Jev score or retry, the harness checks that the grading rules apply to each answer key it will use.
 Earlier records can lack request data that was not recorded at execution time.
 Large evidence payloads stay out of observation and Results summaries.
 
@@ -88,10 +129,14 @@ Runs open on **Questions**, with **Summary**, optional **Research**, and **Confi
 The shared score strip shows all saved scores and their judgment coverage.
 Usage keeps target, researcher, and judge totals separate.
 Reported subtotals remain visible while other calls are pending or have unreported usage.
-**Input** shows uncached tokens, **Output** shows generated tokens, and **Cache** shows reused input tokens.
-Stored inclusive input remains available in evidence and budget accounting.
+If Jev reports incomplete or invalid usage, Summary shows the known token counts and research treats the incomplete total as unknown.
+Jev cost is available only when every response contributing tokens identifies a model with a configured price.
+For older assessments, Summary and research budgets recalculate totals from saved HTTP usage when available.
+The original request, response and recorded totals remain unchanged.
+**Input** counts every prompt token, **Output** counts generated tokens, and **Cache read** counts input served from the provider cache.
+The same inclusive input is used for evidence and budget accounting.
 Older target evidence can recover its cache breakdown from matching provider usage records.
-When the breakdown is unavailable, uncached input remains unreported.
+When the breakdown is unavailable, cache read remains unreported.
 
 ## Architecture
 

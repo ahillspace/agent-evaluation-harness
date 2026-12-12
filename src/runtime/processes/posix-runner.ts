@@ -27,12 +27,12 @@ process.once("message", (message: { type: string; input: ProcessLaunch }) => {
   const child = spawn(input.executable, input.args, {
     cwd: input.cwd,
     env: input.env,
-    stdio: ["pipe", "pipe", "pipe"],
+    // The reader must survive termination of this entire group, including
+    // descendants that inherited the target's stdout or stderr.
+    stdio: ["pipe", "inherit", "inherit"],
   });
   process.stdin.pipe(child.stdin);
   child.stdin.on("error", () => {});
-  child.stdout.pipe(process.stdout);
-  child.stderr.pipe(process.stderr);
   const complete = (code: number) => {
     if (process.connected) process.send?.({ type: "exit", code }, () => {});
     else stop();

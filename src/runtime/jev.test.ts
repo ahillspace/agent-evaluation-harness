@@ -342,3 +342,150 @@ it("discovers official model names and rejects further work after close", async 
   await judge.close();
   await expect(invoke(judge)).rejects.toMatchObject({ code: "unavailable" });
 });
+it("prices a failed HTTP response with the same known model and token totals as a malformed success", async () => {
+  const body = {
+    model: "jev-1.13.0",
+    usage: { input_tokens: 30, output_tokens: 1 },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(body, { status: 500 })),
+  );
+  await expect(invoke(make())).rejects.toMatchObject({
+    code: "provider_failure",
+    pricing: { model: body.model },
+    usage: { inputTokens: 30, outputTokens: 1, costUsd: 0.00000126 },
+  });
+});
+it("redacts decoded fields and property names in provider errors and attempt history", async () => {
+  const marker = "fixture\\u002dsecret";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () => new Response(`{"${marker}":["${marker}"]}`, { status: 401 }),
+    ),
+  );
+  const safe = { "[REDACTED]": ["[REDACTED]"] };
+  await expect(invoke(make())).rejects.toMatchObject({
+    response: safe,
+    attempts: [{ response: safe }],
+  });
+});
+it("rejects malformed token error codes without a longer-context replay", async () => {
+  const http = vi.fn(async () =>
+    Response.json(
+      { error: { code: ["max_tokens_exceeded"] } },
+      { status: 400 },
+    ),
+  );
+  vi.stubGlobal("fetch", http);
+  await expect(invoke(make())).rejects.toMatchObject({
+    code: "provider_failure",
+  });
+  expect(http).toHaveBeenCalledTimes(1);
+});
+it.each(["jev-2.0.0", undefined, "jev-1.13.0"])(
+  "prices an HTTP failure only when every contributing response identifies the priced model (%s)",
+  async (model) => {
+    const http = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          { model, usage: { input_tokens: 1000, output_tokens: 2 } },
+          { status: 429, headers: { "retry-after": "0" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            model: "jev-1.13.0",
+            usage: { input_tokens: 30, output_tokens: 1 },
+          },
+          { status: 500 },
+        ),
+      );
+    vi.stubGlobal("fetch", http);
+    const failure = await invoke(make()).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: "provider_failure",
+      usage: { inputTokens: 1030, outputTokens: 3 },
+    });
+    if (model === "jev-1.13.0") {
+      expect(failure).toMatchObject({
+        pricing: { model },
+        usage: { costUsd: 0.00004326 },
+      });
+    } else {
+      expect(failure).not.toHaveProperty("usage.costUsd");
+      expect(failure).not.toHaveProperty("pricing");
+    }
+  },
+);
+it.each([200, 400])(
+  "rejects invalid UTF-8 before grading or expanding HTTP %i and keeps earlier receipts",
+  async (status) => {
+    const bytes = Buffer.from(
+      JSON.stringify({
+        ...(status === 200
+          ? response()
+          : { error: { code: "max_tokens_exceeded" } }),
+        note: "~",
+      }),
+    );
+    bytes[bytes.indexOf("~")] = 0xff;
+    const http = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            model: configuration.model,
+            usage: { input_tokens: 20, output_tokens: 2 },
+          },
+          { status: 429, headers: { "retry-after": "0" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(bytes, {
+          status,
+          headers: { "x-request-id": "fixture-second" },
+        }),
+      );
+    vi.stubGlobal("fetch", http);
+    await expect(invoke(make())).rejects.toMatchObject({
+      code: "invalid_provider_response",
+      httpStatus: status,
+      requestId: "fixture-second",
+      attempts: [{ status: 429 }],
+      usageReports: [{ usage: { inputTokens: 20, outputTokens: 2 } }, {}],
+    });
+    expect(http).toHaveBeenCalledTimes(2);
+  },
+);
+it("checks retry admission after reporting the preceding response's charge", async () => {
+  const http = vi.fn(async () =>
+    Response.json(
+      { model: "jev-1.13.0", usage: { input_tokens: 30, output_tokens: 1 } },
+      { status: 429, headers: { "retry-after": "0" } },
+    ),
+  );
+  vi.stubGlobal("fetch", http);
+  const onRetry = vi.fn();
+  const beforeRetry = vi.fn(() => {
+    throw Object.assign(new Error("Spending limit"), {
+      code: "budget_exhausted",
+    });
+  });
+  await expect(invoke(make(), { beforeRetry, onRetry })).rejects.toMatchObject({
+    code: "budget_exhausted",
+    usage: { inputTokens: 30, outputTokens: 1, costUsd: 0.00000126 },
+    attempts: [{ status: 429 }],
+  });
+  expect(onRetry).toHaveBeenCalledWith(
+    expect.objectContaining({
+      usageReports: [
+        { usage: { inputTokens: 30, outputTokens: 1, costUsd: 0.00000126 } },
+      ],
+    }),
+  );
+  expect(http).toHaveBeenCalledTimes(1);
+});

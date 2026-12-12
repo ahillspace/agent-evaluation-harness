@@ -17,41 +17,69 @@ export function selectedAssessment<T extends AssessmentPassSummary>(
   return passes.find((pass) => pass.id === selectedId) ?? passes[0];
 }
 
+function scoreLabel(
+  pass: AssessmentPassSummary,
+  passes: AssessmentPassSummary[],
+) {
+  if (!passes.some((other) => other.id !== pass.id && other.name === pass.name))
+    return pass.name;
+  const revision = pass.basis.bankRevisionNumber ?? pass.basis.bankRevisionId;
+  const duplicate = passes.some(
+    (other) =>
+      other.id !== pass.id &&
+      other.name === pass.name &&
+      other.basis.bankRevisionId === pass.basis.bankRevisionId,
+  );
+  return `${pass.name} · reference revision ${revision}${duplicate ? " · " + pass.id : ""}`;
+}
+
 export function AssessmentSelector({
   runId,
   passes,
   selectedId,
   onSaved,
+  onSavingChange,
+  disabled = false,
   label = "Saved score",
 }: {
   runId: string;
   passes: AssessmentPassSummary[];
   selectedId?: string;
   onSaved: (id: string) => void;
+  onSavingChange?: (saving: boolean) => void;
+  disabled?: boolean;
   label?: string;
 }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // Disable the options during a save or refresh so the select keeps focus.
+  const locked = disabled || pending;
   return (
     <div className="score-selector">
       <select
         aria-label={label}
         value={selectedAssessment(passes, selectedId)?.id ?? ""}
-        disabled={pending || !passes.length}
+        disabled={!passes.length}
+        aria-disabled={locked || !passes.length}
         onChange={(event) => {
+          if (locked) return;
           const passId = event.target.value;
           setPending(true);
+          onSavingChange?.(true);
           setError(null);
           void command("runs.select-assessment", { runId, passId })
             .then(() => onSaved(passId))
             .catch(setError)
-            .finally(() => setPending(false));
+            .finally(() => {
+              setPending(false);
+              onSavingChange?.(false);
+            });
         }}
       >
         {!passes.length && <option value="">Awaiting assessment</option>}
         {passes.map((pass) => (
-          <option key={pass.id} value={pass.id}>
-            {pass.name}
+          <option key={pass.id} value={pass.id} disabled={locked}>
+            {scoreLabel(pass, passes)}
             {pass.status === "completed" ? "" : ` (${pass.status})`}
           </option>
         ))}
@@ -60,6 +88,12 @@ export function AssessmentSelector({
     </div>
   );
 }
+
+const noVerdictLabels = {
+  running: "Awaiting results",
+  interrupted: "Interrupted",
+  completed: "No verdicts",
+};
 
 export function AssessmentScore({
   pass,
@@ -74,7 +108,7 @@ export function AssessmentScore({
     <div className="assessment-score">
       <strong>
         {pass.judgedAccuracy === null
-          ? "Awaiting results"
+          ? noVerdictLabels[pass.status]
           : `${(pass.judgedAccuracy * 100).toFixed(1)}%`}
       </strong>
       <small>{`${coverage.correct} / ${coverage.judged} correct`}</small>
@@ -120,24 +154,27 @@ export function AssessmentScores({
       aria-label="All assessment scores"
       tabIndex={0}
     >
-      {passes.map((pass) => (
-        <article
-          key={pass.id}
-          className={`assessment-score-card${pass.id === selectedId ? " selected" : ""}`}
-          aria-label={pass.name}
-        >
-          <h2 title={pass.name}>
-            {pass.name === "Original deterministic"
-              ? "Deterministic"
-              : pass.name === "Original LLM judge"
-                ? "LLM judge"
-                : pass.name === "Original Jev"
-                  ? "Jev"
-                  : pass.name}
-          </h2>
-          <AssessmentScore pass={pass} />
-        </article>
-      ))}
+      {passes.map((pass) => {
+        const label = scoreLabel(pass, passes);
+        return (
+          <article
+            key={pass.id}
+            className={`assessment-score-card${pass.id === selectedId ? " selected" : ""}`}
+            aria-label={label}
+          >
+            <h2 title={label}>
+              {label === "Original deterministic"
+                ? "Deterministic"
+                : label === "Original LLM judge"
+                  ? "LLM judge"
+                  : label === "Original Jev"
+                    ? "Jev"
+                    : label}
+            </h2>
+            <AssessmentScore pass={pass} />
+          </article>
+        );
+      })}
     </section>
   );
 }

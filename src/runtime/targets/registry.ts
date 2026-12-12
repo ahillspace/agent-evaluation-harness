@@ -4,7 +4,9 @@ import type {
   ExternalTargetConfig,
   PublicQuestion,
 } from "../../contracts.js";
-import type { TargetAdapter, TargetInvocation } from "./contracts.js";
+import type { TargetAdapter, TargetRequest } from "./contracts.js";
+import { invocationTimeout } from "../deadline.js";
+import { isCleanupAdmissionError } from "../../contracts/execution-failure.js";
 
 /** Composition-owned adapters share admission, without depending on native processes. */
 export class TargetRegistry {
@@ -119,7 +121,7 @@ export class TargetRegistry {
       this.pending.delete(work);
     }
   }
-  async invoke(input: TargetInvocation) {
+  async invoke(input: TargetRequest) {
     if (this.closed) throw new Error("Target admission is closed.");
     this.requireSafe();
     const work = this.admit(input);
@@ -130,26 +132,35 @@ export class TargetRegistry {
       this.pending.delete(work);
     }
   }
+  get cleanupBlocked(): boolean {
+    return this.unsafe;
+  }
   private requireSafe(): void {
     if (this.unsafe)
       throw Object.assign(
         new Error(
           "Target resource cleanup is unresolved. Restart and recover before admitting more work.",
         ),
-        { code: "cleanup_failed" },
+        { code: "cleanup_failed", beforeAdmission: true },
       );
   }
-  private async admit(input: TargetInvocation) {
+  private async admit({ settleCheckpoint, ...input }: TargetRequest) {
+    const deadlineAt = performance.now() + input.timeoutMs;
     const deadline = AbortSignal.timeout(input.timeoutMs);
     const signal = AbortSignal.any([
       input.signal,
       this.shutdown.signal,
       deadline,
     ]);
+    const admission = input.admissionSignal
+      ? AbortSignal.any([signal, input.admissionSignal])
+      : signal;
+    let admitted = false;
+    let cleaned = true;
     try {
       while (this.active >= this.capacity) {
         this.requireSafe();
-        signal.throwIfAborted();
+        admission.throwIfAborted();
         input.onEvent({
           type: "target.waiting",
           message: "Waiting for target capacity.",
@@ -157,71 +168,71 @@ export class TargetRegistry {
         await new Promise<void>((resolve, reject) => {
           const wake = () => {
             this.waiters.delete(wake);
-            signal.removeEventListener("abort", abort);
+            admission.removeEventListener("abort", abort);
             resolve();
           };
           const abort = () => {
             this.waiters.delete(wake);
-            reject(signal.reason);
+            reject(admission.reason);
           };
           this.waiters.add(wake);
-          signal.addEventListener("abort", abort, { once: true });
-          if (signal.aborted) abort();
+          admission.addEventListener("abort", abort, { once: true });
+          if (admission.aborted) abort();
         });
       }
-      signal.throwIfAborted();
+      admission.throwIfAborted();
       this.requireSafe();
+      input.beforeAdmission?.();
       this.active++;
-      let cleaned = true;
-      try {
-        const adapter = this.adapter(input.target);
-        const output = await adapter.invoke({
-          ...input,
-          signal,
-        });
-        if (output.cleanup !== "complete") cleaned = false;
-        if (
-          !["complete", "unavailable"].includes(output.cleanup) ||
-          output.evidenceScope !== adapter.capabilities.observation
-        ) {
-          cleaned = false;
-          throw Object.assign(
-            new Error(
-              "The target adapter returned incompatible evidence or cleanup guarantees.",
-            ),
-            { code: "cleanup_failed" },
-          );
-        }
-        return output;
-      } catch (error) {
-        if (
-          error &&
-          typeof error === "object" &&
-          "code" in error &&
-          error.code === "cleanup_failed"
-        )
-          cleaned = false;
-        throw error;
-      } finally {
-        if (cleaned) this.active--;
-        else this.unsafe = true;
-        for (const wake of [...this.waiters]) wake();
-      }
+      admitted = true;
+      const adapter = this.adapter(input.target);
+      const output = await adapter.invoke({
+        ...input,
+        deadlineAt,
+        signal,
+      });
+      if (
+        !["complete", "unavailable"].includes(output.cleanup) ||
+        output.evidenceScope !== adapter.capabilities.observation
+      )
+        throw Object.assign(
+          new Error(
+            "The target adapter returned incompatible evidence or cleanup guarantees.",
+          ),
+          { code: "cleanup_failed" },
+        );
+      cleaned = output.cleanup === "complete";
+      return output;
     } catch (error) {
       if (
         error &&
         typeof error === "object" &&
         "code" in error &&
         error.code === "cleanup_failed"
-      )
+      ) {
+        cleaned = isCleanupAdmissionError(error);
         throw error;
+      }
       if (deadline.aborted && !input.signal.aborted)
-        throw Object.assign(
-          new Error("The target invocation exceeded its time limit."),
-          error && typeof error === "object" ? error : {},
-          { code: "timeout" },
+        throw invocationTimeout(
+          error,
+          "The target invocation exceeded its time limit.",
         );
       throw error;
+    } finally {
+      if (admitted) {
+        if (cleaned && settleCheckpoint) {
+          try {
+            await settleCheckpoint();
+          } catch {
+            // The application reports the journal failure separately from the adapter outcome.
+            cleaned = false;
+          }
+        }
+        if (cleaned) this.active--;
+        else this.unsafe = true;
+        for (const wake of [...this.waiters]) wake();
+      }
     }
   }
   async close() {

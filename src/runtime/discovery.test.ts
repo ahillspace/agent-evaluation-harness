@@ -114,3 +114,64 @@ it("rejects OpenCode versions that do not support the V2 adapter", async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it.each(["models", "auth"])(
+  "keeps the other OpenCode result when %s fails",
+  async (failed) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "aeh-discovery-"));
+    const supervisor = {
+      run: async ({ args }: { args: string[] }) => {
+        if (args.includes("--version")) return { exitCode: 0, stdout: "2.3.2" };
+        if (args.includes(failed)) {
+          if (failed === "models") throw new Error("timed out");
+          return { exitCode: 1, stdout: "" };
+        }
+        return {
+          exitCode: 0,
+          stdout: args.includes("models")
+            ? "openrouter/anthropic/model\n"
+            : JSON.stringify([{ connections: [{ type: "credential" }] }]),
+        };
+      },
+    } as unknown as ProcessSupervisor;
+    try {
+      const info = await discoverHarness(supervisor, "opencode", directory);
+      if (failed === "models") expect(info.authenticated).toBe(true);
+      else
+        expect(info.models.map((model) => model.id)).toEqual([
+          "openrouter/anthropic/model",
+        ]);
+      expect(info.error).toContain("discovery failed");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+
+it.each([
+  { exitCode: 1 },
+  { timedOut: true },
+  { interrupted: true },
+  { outputLimited: true },
+  { invalidOutput: true },
+  { stdout: '{"loggedIn":"yes"}' },
+])(
+  "keeps Claude authentication unknown for inconclusive status %o",
+  async (failure) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "aeh-auth-"));
+    const supervisor = {
+      run: async ({ args }: { args: string[] }) =>
+        args[0] === "--version"
+          ? { exitCode: 0, stdout: "2.1.248" }
+          : { exitCode: 0, stdout: '{"loggedIn":true}', ...failure },
+    } as unknown as ProcessSupervisor;
+    try {
+      const info = await discoverHarness(supervisor, "claude", directory);
+      expect(info.available).toBe(true);
+      expect(info.authenticated).toBeUndefined();
+      expect(info.error).toMatch(/authentication/i);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

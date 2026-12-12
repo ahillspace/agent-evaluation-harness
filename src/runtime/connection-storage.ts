@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { jsonSchema, type ConnectionRecord } from "../contracts.js";
+import { jsonSchema, type CredentialCleanup } from "../contracts.js";
 import type { SecretStore } from "./secrets/store.js";
 
 export const storedConnectionSchema = z
@@ -16,9 +16,7 @@ export const storedConnectionSchema = z
     secretReference: z.string().optional(),
   })
   .strict();
-export interface StoredConnection extends ConnectionRecord {
-  secretReference?: string;
-}
+export type StoredConnection = z.infer<typeof storedConnectionSchema>;
 export const connectionFileSchema = z
   .object({
     version: z.literal(2),
@@ -27,6 +25,8 @@ export const connectionFileSchema = z
   })
   .strict();
 export type ConnectionFile = z.infer<typeof connectionFileSchema>;
+const cleanupWarning =
+  "Connection credential cleanup is pending. Check access to the credential store and workspace, then restart to retry cleanup.";
 
 export async function writePrivateJson(
   filename: string,
@@ -71,14 +71,32 @@ export class ConnectionStorage {
     connectionFileSchema.parse(value);
     await writePrivateJson(this.filename, value);
   }
-  async cleanup(file: ConnectionFile, secrets: SecretStore): Promise<void> {
+  async publish(
+    file: ConnectionFile,
+    secrets: SecretStore,
+  ): Promise<CredentialCleanup> {
+    await this.write(file);
+    // Publication is final. A later journal write failure also leaves a retryable intent.
+    return this.cleanup(file, secrets).catch(() => ({ cleanupWarning }));
+  }
+  async cleanup(
+    file: ConnectionFile,
+    secrets: SecretStore,
+  ): Promise<CredentialCleanup> {
     for (const reference of [...file.pendingDeletes]) {
       // Copied workspaces cannot delete credentials belonging to the source workspace.
-      if (await secrets.owns(reference)) await secrets.delete(reference);
+      if (await secrets.owns(reference)) {
+        try {
+          await secrets.delete(reference);
+        } catch {
+          return { cleanupWarning };
+        }
+      }
       file.pendingDeletes = file.pendingDeletes.filter(
         (item) => item !== reference,
       );
       await this.write(file);
     }
+    return {};
   }
 }

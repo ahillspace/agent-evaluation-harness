@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { BankFinding, BankRevision } from "../contracts.js";
+import type { BankFinding, BankRevision, Json } from "../contracts.js";
+import { parseExactJson } from "../contracts/json-numbers.js";
 import { command, useResource } from "./api.js";
 import { ErrorNotice, Field, date, json } from "./ui.js";
 
@@ -13,6 +14,10 @@ export function BankFindings({
   onSaved: () => void;
 }) {
   const findings = useResource("banks.findings", { bankId });
+  const refresh = () => {
+    findings.refresh();
+    onSaved();
+  };
   const [showResolved, setShowResolved] = useState(false);
   const visible = (findings.data ?? []).filter(
     (finding) => showResolved || finding.status === "open",
@@ -28,7 +33,7 @@ export function BankFindings({
             available.
           </p>
         </div>
-        <button className="button secondary" onClick={findings.refresh}>
+        <button className="button secondary" onClick={refresh}>
           Refresh findings
         </button>
       </div>
@@ -46,10 +51,7 @@ export function BankFindings({
           key={finding.id}
           finding={finding}
           revision={revision}
-          onSaved={() => {
-            findings.refresh();
-            onSaved();
-          }}
+          onSaved={refresh}
         />
       ))}
       {!visible.length && (
@@ -74,16 +76,28 @@ function Finding({
   const [action, setAction] = useState("record");
   const [note, setNote] = useState("");
   const [reviewer, setReviewer] = useState("Local reviewer");
-  const question = revision?.questions.find(
-    (item) => item.id === finding.questionId,
-  );
-  const [expected, setExpected] = useState(json(question?.expected ?? null));
+  const question =
+    revision?.bankId === finding.bankId
+      ? revision.questions.find((item) => item.id === finding.questionId)
+      : undefined;
+  const [review, setReview] = useState<{
+    revisionId: string;
+    expected: string;
+  }>();
+  const loadReference = () => {
+    if (revision && question)
+      setReview({ revisionId: revision.id, expected: json(question.expected) });
+  };
+  const stale = !question || !review || review.revisionId !== revision?.id;
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const sourceQuery = new URLSearchParams();
   if (finding.resultId) sourceQuery.set("result", finding.resultId);
+  if (finding.attemptId) sourceQuery.set("attempt", finding.attemptId);
   if (finding.passId) sourceQuery.set("score", finding.passId);
   const resolve = async (status: "accepted" | "dismissed") => {
+    const publish = status === "accepted" && action !== "record";
+    if (publish && stale) return;
     setPending(true);
     setError(null);
     try {
@@ -92,9 +106,10 @@ function Finding({
         status,
         note,
         reviewer,
+        reviewedBankRevisionId: publish ? review?.revisionId : undefined,
         exclude: status === "accepted" && action === "exclude",
-        ...(status === "accepted" && action === "correct"
-          ? { expected: JSON.parse(expected) }
+        ...(publish && action === "correct" && review
+          ? { expected: parseExactJson(review.expected) as Json }
           : {}),
       });
       onSaved();
@@ -127,11 +142,18 @@ function Finding({
       <p>{finding.note}</p>
       {finding.resolution ? (
         <p className="subtle">
-          Resolved by {finding.resolution.reviewer}:{" "}
-          {finding.resolution.note || finding.status}
+          Resolved by {finding.resolution.reviewer}.
+          {finding.resolution.note && ` ${finding.resolution.note}`}
           {finding.resolution.bankRevisionId
             ? " A new question revision was published."
             : ""}
+          {finding.resolution.evaluatorRevisionId && (
+            <>
+              {" "}
+              Excluded by evaluator revision{" "}
+              <code>{finding.resolution.evaluatorRevisionId}</code>.
+            </>
+          )}
         </p>
       ) : (
         <>
@@ -140,35 +162,85 @@ function Finding({
             <select
               aria-label={`Resolution for ${finding.questionId}`}
               value={action}
-              onChange={(event) => setAction(event.target.value)}
+              onChange={(event) => {
+                setAction(event.target.value);
+                if (!review && event.target.value !== "record") loadReference();
+              }}
             >
               <option value="record">
                 Accept finding without changing references
               </option>
-              <option value="correct">Publish corrected expected answer</option>
-              <option value="exclude">
+              <option value="correct" disabled={!question}>
+                Publish corrected expected answer
+              </option>
+              <option value="exclude" disabled={!question}>
                 Exclude from future accuracy until reviewed
               </option>
             </select>
           </Field>
-          {action === "correct" && (
+          {!question && (
+            <p className="subtle">
+              {revision
+                ? "This question is missing from the latest bank revision."
+                : "Loading the current question..."}
+            </p>
+          )}
+          {action !== "record" && question && revision && (
+            <>
+              <p>
+                Revision {revision.number} · {question.text}
+              </p>
+              {stale ? (
+                <div className="notice">
+                  The bank changed during review. Save a copy of any edits
+                  before reloading.
+                  <button className="button secondary" onClick={loadReference}>
+                    Load latest reference
+                  </button>
+                </div>
+              ) : (
+                revision.id !== finding.bankRevisionId && (
+                  <p className="notice">
+                    This finding came from another revision. Check the current
+                    reference before publishing.
+                  </p>
+                )
+              )}
+            </>
+          )}
+          {action === "correct" && review && (
             <Field label="Corrected expected answer (JSON)">
               <textarea
                 aria-label={`Corrected expected answer for ${finding.questionId}`}
                 rows={8}
-                value={expected}
-                onChange={(event) => setExpected(event.target.value)}
+                value={review.expected}
+                readOnly={stale}
+                onChange={(event) =>
+                  setReview({ ...review, expected: event.target.value })
+                }
               />
             </Field>
           )}
-          {action === "exclude" && (
-            <p className="notice">
-              Publishes an evaluator revision that marks this question as
-              needing review. Existing scores keep their original question
-              counts.
-            </p>
+          {action === "exclude" && question && (
+            <>
+              <details>
+                <summary>Current expected answer</summary>
+                <pre>{json(question.expected)}</pre>
+              </details>
+              <p className="notice">
+                Publishes an evaluator revision that marks this question as
+                needing review. Existing scores keep their original question
+                counts.
+              </p>
+            </>
           )}
-          <Field label="Resolution note">
+          <Field
+            label={
+              action === "exclude"
+                ? "Resolution note (up to 5,000 characters)"
+                : "Resolution note"
+            }
+          >
             <textarea
               aria-label={`Resolution note for ${finding.questionId}`}
               rows={3}
@@ -186,7 +258,9 @@ function Finding({
           <div className="actions">
             <button
               className="button primary"
-              disabled={pending || !reviewer.trim()}
+              disabled={
+                pending || !reviewer.trim() || (action !== "record" && stale)
+              }
               onClick={() => void resolve("accepted")}
             >
               {pending

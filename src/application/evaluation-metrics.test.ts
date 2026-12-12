@@ -3,31 +3,13 @@ import {
   evaluatorSettingsSchema,
   judgeSchema,
   limitsSchema,
-  type Assessment,
   type RunRecord,
   type AttemptRecord,
   type ResultRecord,
 } from "../contracts.js";
 import { digest } from "../domain/identity.js";
 import { Database } from "../storage/database.js";
-import { accuracy, gradedCount, EvaluationService } from "./evaluations.js";
-
-it("reports the same denominator as accuracy and excludes unavailable grading", () => {
-  const assessments: Assessment[] = ["correct", "incorrect", "error"].map(
-    (status, index) => ({
-      resultId: `result-${index}`,
-      attemptId: `attempt-${index}`,
-      deterministic: {
-        status: status as Assessment["deterministic"]["status"],
-        explanation: status,
-      },
-    }),
-  );
-  expect(gradedCount(assessments)).toBe(2);
-  expect(accuracy(assessments)).toBe(0.5);
-  expect(gradedCount([])).toBe(0);
-  expect(accuracy([])).toBeNull();
-});
+import { EvaluationService } from "./evaluations.js";
 
 it("marks saved answer-only evidence unavailable for internal checks and grades compatible answers", async () => {
   const db = new Database(":memory:");

@@ -1,80 +1,143 @@
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
+import { CostTotal } from "../contracts/cost.js";
 import {
-  researchSchema,
-  type AttemptRecord,
-  type ResearchRecord,
-} from "../contracts.js";
-import { researchBudgetReason } from "./research-budget.js";
+  researchBudgetReason,
+  type ResearchBudget,
+} from "./research-budget.js";
+import { researcherUsage } from "./research-usage.js";
 
-const agent = { harness: "codex", model: "model" };
-function session(): ResearchRecord {
-  const configuration = researchSchema.parse({
-    baseline: { bankRevisionId: "bank", agent },
-    researcher: agent,
-    objective: "Improve accuracy",
-    maxTotalTokens: 100,
-  });
+function session(): ResearchBudget {
   return {
     id: "research",
-    name: "Research",
     createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    status: "running",
-    intent: "run",
-    configuration,
-    baselineRunId: "run",
-    currentRunId: "run",
-    bestRunId: "run",
+    configuration: {
+      maxTotalTokens: 100,
+      maxTargetInvocations: 1,
+      maxDurationMs: 60000,
+    },
     runIds: ["run"],
-    phase: "researching",
-    turns: [],
   };
 }
-const attempt: AttemptRecord = {
-  id: "attempt",
-  resultId: "result",
-  runId: "run",
-  number: 1,
-  startedAt: new Date().toISOString(),
-  status: "completed",
-  output: {
-    answer: 1,
-    text: "1",
-    usage: { inputTokens: 10, outputTokens: 10 },
-  },
-};
-describe("research admission budgets", () => {
-  it("counts cumulative researcher usage once and includes independent judge usage", () => {
-    const value = session();
-    value.turns = [30, 60].map((tokens) => ({
-      input: "{}",
-      createdAt: value.createdAt,
-      output: {
-        conversationId: "same",
-        message: "Next",
-        usageScope: "conversation",
-        usage: { inputTokens: tokens, outputTokens: 0 },
-      },
+
+const attemptUsage = { inputTokens: 10, outputTokens: 10 };
+it("does not charge a new Codex response as free when cumulative tokens repeat", () => {
+  const turns = [10, 10, 14].map((inputTokens) => ({
+    usageScope: "conversation",
+    usage: { inputTokens, outputTokens: 5, cachedInputTokens: 2 },
+  }));
+  const { budget, increments } = researcherUsage("codex", turns);
+  expect(researchBudgetReason(session(), 0, budget)).toMatch(/unavailable/);
+  expect(increments[1]?.inputTokens).toBeUndefined();
+  expect(increments[1]?.outputTokens).toBeUndefined();
+  expect(increments[1]?.cachedInputTokens).toBeUndefined();
+  expect(increments[2]).toEqual({
+    inputTokens: 4,
+    outputTokens: 0,
+    cachedInputTokens: 0,
+  });
+  expect(turns[1]!.usage.inputTokens).toBe(10);
+});
+it("counts cumulative researcher usage once and includes independent judge usage", () => {
+  const value = session();
+  const { budget } = researcherUsage(
+    "codex",
+    [30, 60].map((inputTokens) => ({
+      usageScope: "conversation",
+      usage: { inputTokens, outputTokens: 0 },
+    })),
+  );
+  expect(
+    researchBudgetReason(value, 1, [attemptUsage, ...budget]),
+  ).toBeUndefined();
+  expect(
+    researchBudgetReason(value, 1, [
+      attemptUsage,
+      ...budget,
+      { inputTokens: 20, outputTokens: 0 },
+    ]),
+  ).toContain("Token budget");
+});
+
+it("rejects unknown spending and reserves each physical attempt", () => {
+  const value = session();
+  expect(researchBudgetReason(value, 2, [attemptUsage])).toContain(
+    "invocation budget",
+  );
+  expect(researchBudgetReason(value, 1, [attemptUsage, undefined])).toContain(
+    "unavailable",
+  );
+  value.interruptedTurns = 1;
+  expect(researchBudgetReason(value, 1, [attemptUsage])).toContain(
+    "interrupted researcher",
+  );
+});
+
+it("compares costs at exact decimal limits without rounding away subcent differences", () => {
+  const value = session();
+  value.configuration.maxTotalTokens = undefined;
+  value.configuration.maxCostUsd = 0.8;
+  const check = (costUsd: number) =>
+    researchBudgetReason(value, 0, [{ costUsd: 0.1 }, { costUsd }]);
+  expect(check(0.7)).toMatch(/Cost budget/);
+  expect(check(0.699999)).toBeUndefined();
+  expect(check(0.700001)).toMatch(/Cost budget/);
+});
+
+it("rejects decreasing cumulative counters only for constrained fields", () => {
+  const value = session();
+  const check = (costUsd: number) => {
+    const reports = [
+      { inputTokens: 10, costUsd: 0.2 },
+      { inputTokens: 9, costUsd },
+    ].map((usage) => ({
+      usageScope: "conversation",
+      usage: { ...usage, outputTokens: 1 },
     }));
-    expect(researchBudgetReason(value, [attempt])).toBeUndefined();
-    expect(
-      researchBudgetReason(value, [attempt], 0, Date.now(), [
-        { inputTokens: 20, outputTokens: 0 },
-      ]),
-    ).toContain("Token budget");
-  });
-  it("rejects unknown spending and reserves each physical attempt", () => {
-    const value = session();
-    value.configuration.maxTargetInvocations = 1;
-    expect(researchBudgetReason(value, [attempt], 1)).toContain(
-      "invocation budget",
+    return researchBudgetReason(
+      value,
+      0,
+      researcherUsage("codex", reports).budget,
     );
-    expect(
-      researchBudgetReason(value, [attempt], 0, Date.now(), [undefined]),
-    ).toContain("unavailable");
-    value.interruptedTurns = 1;
-    expect(researchBudgetReason(value, [attempt])).toContain(
-      "interrupted researcher",
-    );
-  });
+  };
+  expect(check(0.3)).toMatch(/unavailable/);
+  value.configuration.maxTotalTokens = undefined;
+  value.configuration.maxCostUsd = 1;
+  expect(check(0.3)).toBeUndefined();
+  expect(check(0.1)).toMatch(/unavailable/);
+});
+
+it("charges cumulative Claude costs once with per-turn token counts", () => {
+  const value = session();
+  value.configuration.maxCostUsd = 0.0006;
+  const { budget } = researcherUsage(
+    "claude",
+    [0.000255, 0.00051].map((costUsd) => ({
+      usageScope: "turn",
+      usage: { ...attemptUsage, costUsd },
+    })),
+  );
+  expect(researchBudgetReason(value, 0, budget)).toBeUndefined();
+  expect(
+    researchBudgetReason(value, 1, [
+      ...budget,
+      { ...attemptUsage, costUsd: 0.00009 },
+    ]),
+  ).toMatch(/Cost budget/);
+});
+
+it("preserves exact and unknown historical subtotals across later admissions", () => {
+  const value = session();
+  value.configuration.maxTotalTokens = undefined;
+  value.configuration.maxCostUsd = 0.8;
+  const subtotal = new CostTotal();
+  subtotal.add(0.7999999999999999);
+  subtotal.add(9e-17);
+  const check = (costUsd: number) =>
+    researchBudgetReason(value, 1, [{ costUsd: subtotal }, { costUsd }]);
+  // The exact subtotal is below the limit even though a number would round up.
+  expect(check(0)).toBeUndefined();
+  expect(check(1e-17)).toBe("Cost budget reached.");
+  expect(check(0)).toBeUndefined();
+  subtotal.add(undefined);
+  expect(check(1)).toContain("unavailable");
 });

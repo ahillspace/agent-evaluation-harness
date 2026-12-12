@@ -10,10 +10,17 @@ export function toolEventRejected(event: RuntimeEvent): boolean {
       : {};
   const data = object(event.data),
     result = object(data.result),
+    content = object(data.message).content,
     state = object(data.state);
   return (
     data.isError === true ||
     data.is_error === true ||
+    (data.type === "user" &&
+      Array.isArray(content) &&
+      content.some((block) => {
+        const item = object(block);
+        return item.type === "tool_result" && item.is_error === true;
+      })) ||
     result.isError === true ||
     state.status === "error" ||
     data.status === "failed" ||
@@ -30,15 +37,14 @@ export function providerExecutionFailure(input: {
   retryAfterMs?: number;
   usage?: ExecutionFailure["usage"];
 }): ExecutionFailure {
-  const category =
-    input.status === 429
+  const category = [401, 403].includes(input.status ?? 0)
+    ? "authentication"
+    : input.status === 429
       ? "rate-limit"
       : [503, 529].includes(input.status ?? 0) ||
           input.providerCode === "model_capacity"
         ? "provider-capacity"
-        : [401, 403].includes(input.status ?? 0)
-          ? "authentication"
-          : "harness";
+        : "harness";
   return {
     category,
     transient: ["rate-limit", "provider-capacity"].includes(category),

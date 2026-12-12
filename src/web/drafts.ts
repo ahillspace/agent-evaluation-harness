@@ -1,6 +1,10 @@
 import {
   questionSchema,
   launchSchema,
+  canonicalLaunchSchema,
+  researchSchema,
+  type ResearchInput,
+  type ConnectionBinding,
   type AgentConfig,
   type Blueprint,
   type Json,
@@ -12,12 +16,20 @@ import {
   type ExternalTargetConfig,
   type ConnectionRecord,
 } from "../contracts.js";
-import { deriveAnswerFormat } from "../contracts/answer-format.js";
 import { savedTarget } from "../contracts/targets.js";
+import { sameQuestionTask } from "../contracts/question-task.js";
+import {
+  JsonNumberError,
+  parseExactJson,
+  preservesNumber,
+} from "../contracts/json-numbers.js";
+import { decimalStringPattern } from "../contracts/numeric.js";
+import { hasCredentialFields } from "../contracts/public-settings.js";
 
 export interface SetupDraft {
   targetKind: "managed" | "external";
   externalTarget?: ExternalTargetConfig;
+  externalSavePending?: boolean;
   judgeEvidenceRequirement:
     "answer" | "internal-activity" | "unspecified" | undefined;
   name: string;
@@ -35,7 +47,9 @@ export interface SetupDraft {
   resourceId: string;
   providerConnectionId: string;
   providerConnectionProvider: string;
+  includeOtherTableau: boolean;
   originalConnections: AgentConfig["connections"];
+  reviewedSettings: Record<string, ConnectionRecord["settings"]>;
   repetitions: number;
   timeoutSeconds: number;
   concurrency: number;
@@ -63,7 +77,6 @@ export interface SetupDraft {
   researchSettings: string;
   researcherProviderConnectionId: string;
   researcherProviderConnectionProvider: string;
-  objective: string;
   guidance: string;
   maxCandidates: number;
   maxMinutes: number;
@@ -93,6 +106,8 @@ export function initialSetup(): SetupDraft {
     providerConnectionId: "",
     providerConnectionProvider: "",
     originalConnections: [],
+    reviewedSettings: {},
+    includeOtherTableau: true,
     repetitions: 1,
     timeoutSeconds: 300,
     concurrency: 1,
@@ -131,8 +146,6 @@ export function initialSetup(): SetupDraft {
     ),
     researcherProviderConnectionId: "",
     researcherProviderConnectionProvider: "",
-    objective:
-      "Improve deterministic accuracy without introducing question-specific rules.",
     guidance: "",
     maxCandidates: 5,
     maxMinutes: 60,
@@ -152,20 +165,12 @@ export function roleSettings(
   source: string,
   connectionId: string,
 ): Record<string, Json> {
+  const settings = objectJson(source);
+  if (hasCredentialFields(settings))
+    throw new Error("Keep credentials in Settings connections.");
   return {
-    ...objectJson(source),
+    ...settings,
     authSource: connectionId ? "connection" : "local",
-  };
-}
-export function replaceExpectedAnswer(
-  question: Question,
-  expected: Json,
-): Question {
-  const derivedFormat = deriveAnswerFormat(question.expected);
-  return {
-    ...question,
-    expected,
-    ...(derivedFormat ? { answerFormat: undefined } : {}),
   };
 }
 export function toggleJev(
@@ -186,59 +191,226 @@ export function toggleJev(
         : draft.jevSelection,
   };
 }
-export function createLaunch(draft: SetupDraft): LaunchInput {
+export function suggestedName(
+  name: string,
+  suffix: "copy" | "configuration",
+): string {
+  const limit = canonicalLaunchSchema.shape.name.removeDefault().maxLength!;
+  const prefix = name
+    .slice(0, limit - suffix.length - 1)
+    .replace(/[\uD800-\uDBFF]$/u, "");
+  return prefix.trimEnd() + " " + suffix;
+}
+
+export function separateJudgePrompt(
+  judge: JudgeConfig | undefined,
+): string | undefined {
+  const prompt = judge?.agent?.systemPrompt;
+  return prompt === judge?.instructions ? undefined : prompt;
+}
+
+export function judgeSystemPrompt(
+  original: JudgeConfig | undefined,
+  instructions: string,
+): string {
+  return separateJudgePrompt(original) ?? instructions;
+}
+
+export function hasConnection(
+  connections: ConnectionRecord[],
+  provider: string,
+  id: string,
+) {
+  return connections.some(
+    (item) =>
+      item.id === id && item.provider === provider && item.hasCredentials,
+  );
+}
+
+// Keep the model binding in its original position. Tableau bridge names depend on array indices.
+function withProvider(
+  draft: SetupDraft,
+  original: ConnectionBinding[],
+  id: string,
+  provider: string,
+): ConnectionBinding[] {
+  const bindings = [...original];
+  const index = bindings.findIndex((item) => item.provider !== "tableau");
+  if (!id) {
+    if (index >= 0) bindings.splice(index, 1);
+  } else if (
+    bindings[index]?.connectionId !== id ||
+    bindings[index]?.provider !== provider
+  ) {
+    bindings[index < 0 ? bindings.length : index] = {
+      connectionId: id,
+      provider,
+      settings: draft.reviewedSettings[id] ?? {},
+      credentialFields: [],
+    };
+  }
+  return bindings;
+}
+
+export function judgeConnections(draft: SetupDraft): ConnectionBinding[] {
+  return withProvider(
+    draft,
+    draft.originalJudge?.agent?.connections ?? [],
+    draft.judgeProviderConnectionId,
+    draft.judgeProviderConnectionProvider,
+  );
+}
+
+export function researcherConnections(draft: SetupDraft): ConnectionBinding[] {
+  const original = draft.originalResearcher?.connections.find(
+    (binding) => binding.provider !== "tableau",
+  );
+  return withProvider(
+    draft,
+    original ? [original] : [],
+    draft.researcherProviderConnectionId,
+    draft.researcherProviderConnectionProvider,
+  );
+}
+
+export function additionalTableau(draft: SetupDraft): ConnectionBinding[] {
+  const sites = draft.originalConnections.filter(
+    (binding) => binding.provider === "tableau",
+  );
+  return sites[0]?.connectionId === draft.connectionId ? sites.slice(1) : [];
+}
+
+export function targetConnections(draft: SetupDraft): ConnectionBinding[] {
+  const bindings = withProvider(
+    draft,
+    draft.originalConnections,
+    draft.providerConnectionId,
+    draft.providerConnectionProvider,
+  );
+  const first = bindings.findIndex((item) => item.provider === "tableau");
+  if (!draft.connectionId)
+    return bindings.filter((item) => item.provider !== "tableau");
+  const saved = bindings[first];
+  const reuse = saved?.connectionId === draft.connectionId;
+  const selected: ConnectionBinding = reuse
+    ? { ...saved }
+    : {
+        connectionId: draft.connectionId,
+        provider: "tableau",
+        settings: draft.reviewedSettings[draft.connectionId] ?? {},
+        credentialFields: [],
+      };
+  if (draft.resourceId) selected.resourceId = draft.resourceId;
+  else if (selected.resourceId) delete selected.resourceId;
+  if (first < 0) return [selected, ...bindings];
+  bindings[first] = selected;
+  if (reuse && draft.includeOtherTableau) return bindings;
+  return bindings.filter(
+    (item, index) => item.provider !== "tableau" || index === first,
+  );
+}
+
+export const researchOptions = researchSchema
+  .pick({
+    allowedChanges: true,
+    searchSpace: true,
+    objectiveMode: true,
+    objectiveMetrics: true,
+  })
+  .strict();
+
+const decimalBudget = new RegExp(decimalStringPattern, "u");
+
+function optionalBudget(
+  draft: SetupDraft,
+  field: "maxTotalTokens" | "maxCostUsd",
+) {
+  const text = draft[field].trim();
+  if (!text) return undefined;
+  const value = Number(text);
+  if (
+    !decimalBudget.test(text) ||
+    !preservesNumber(text.replace(/^\+/u, ""), value) ||
+    !researchSchema.shape[field].safeParse(value).success
+  )
+    throw new Error(
+      field === "maxTotalTokens"
+        ? "In Research, enter a positive whole number for Total token budget or clear the field."
+        : "In Research, enter a positive amount for Cost budget (USD) or clear the field.",
+    );
+  return value;
+}
+
+export function createResearchLaunch(
+  draft: SetupDraft,
+  baseline: LaunchInput,
+): ResearchInput {
+  return researchSchema.parse({
+    ...researchOptions.parse(objectJson(draft.researchSettings)),
+    name: draft.name,
+    baseline,
+    researcher: {
+      harness: draft.researcherHarness,
+      model: draft.researcherModel,
+      systemPrompt: draft.researcherPrompt,
+      settings: roleSettings(
+        draft.researcherSettings,
+        draft.researcherProviderConnectionId,
+      ),
+      tools: [],
+      connections: researcherConnections(draft),
+    },
+    objective: draft.researchInstructions,
+    guidance: draft.guidance,
+    allowResearcherStop: draft.allowResearcherStop,
+    ...(draft.allowResearcherStop && draft.stopGuidance
+      ? { stopGuidance: draft.stopGuidance }
+      : {}),
+    selectionMetric: draft.selectionMetric,
+    maxCandidates: draft.maxCandidates,
+    maxDurationMs: Math.round(draft.maxMinutes * 60_000),
+    maxTargetInvocations: draft.maxTargetInvocations,
+    maxResearcherTurns: draft.maxResearcherTurns,
+    maxTotalTokens: optionalBudget(draft, "maxTotalTokens"),
+    maxCostUsd: optionalBudget(draft, "maxCostUsd"),
+  });
+}
+
+export function createLaunch(
+  draft: SetupDraft,
+  available?: ConnectionRecord[],
+): LaunchInput {
   if (draft.questionSelection === "selected" && !draft.questionIds.length)
     throw new Error("Select at least one question before starting a run.");
-  if (draft.jevEnabled && !draft.jevSelection.connectionId.trim())
+  if (
+    draft.jevEnabled &&
+    (!draft.jevSelection.connectionId.trim() ||
+      (available &&
+        !hasConnection(available, "typesafe", draft.jevSelection.connectionId)))
+  )
     throw new Error(
       "Choose a Jev connection in Evaluation before starting a run.",
     );
-  const settings =
-    draft.targetKind === "external"
-      ? {}
-      : roleSettings(draft.settings, draft.providerConnectionId);
-  const originalTableau = draft.originalConnections.find(
-    (item) => item.provider === "tableau",
-  );
-  const originalProvider = draft.originalConnections.find(
-    (item) => item.provider !== "tableau",
-  );
-  const connections = draft.originalConnections.filter(
-    (item) => item !== originalTableau && item !== originalProvider,
-  );
-  if (draft.connectionId)
-    connections.push({
-      ...(originalTableau?.connectionId === draft.connectionId
-        ? originalTableau
-        : { settings: {}, credentialFields: [] }),
-      connectionId: draft.connectionId,
-      provider: "tableau",
-      resourceId: draft.resourceId || undefined,
-    });
-  if (draft.providerConnectionId)
-    connections.push({
-      ...(originalProvider?.connectionId === draft.providerConnectionId
-        ? originalProvider
-        : { settings: {}, credentialFields: [] }),
-      connectionId: draft.providerConnectionId,
-      provider: draft.providerConnectionProvider || "openai",
-    });
-  const originalJudgeProvider = draft.originalJudge?.agent?.connections.find(
-    (item) => item.provider !== "tableau",
-  );
-  const judgeConnections = (
-    draft.originalJudge?.agent?.connections ?? []
-  ).filter((item) => item !== originalJudgeProvider);
-  if (draft.judgeProviderConnectionId)
-    judgeConnections.push(
-      originalJudgeProvider?.connectionId === draft.judgeProviderConnectionId
-        ? originalJudgeProvider
-        : {
-            connectionId: draft.judgeProviderConnectionId,
-            provider: draft.judgeProviderConnectionProvider,
-            settings: {},
-            credentialFields: [],
-          },
+  const connections =
+    draft.targetKind === "managed" ? targetConnections(draft) : [];
+  if (
+    available &&
+    connections.some(
+      (binding) =>
+        binding.provider === "tableau" &&
+        !hasConnection(available, "tableau", binding.connectionId),
+    )
+  )
+    throw new Error(
+      "A saved Tableau connection is unavailable. Replace or remove it in Tools.",
+    );
+  const tools = draft.tools
+    .split(/[\n,]/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (draft.targetKind === "managed" && tools.length && !draft.connectionId)
+    throw new Error(
+      "Choose a Tableau connection or clear the tool allowlist in Tools.",
     );
   return launchSchema.parse({
     name: draft.name,
@@ -255,16 +427,16 @@ export function createLaunch(draft: SetupDraft): LaunchInput {
               harness: draft.harness,
               model: draft.model,
               systemPrompt: draft.prompt,
-              settings,
-              tools: draft.tools
-                .split(/[\n,]/)
-                .map((value) => value.trim())
-                .filter(Boolean),
+              settings: roleSettings(
+                draft.settings,
+                draft.providerConnectionId,
+              ),
+              tools,
               connections,
             },
           },
     limits: {
-      timeoutMs: draft.timeoutSeconds * 1000,
+      timeoutMs: Math.round(draft.timeoutSeconds * 1000),
       concurrency: draft.concurrency,
       maxOutputBytes: draft.maxOutputBytes,
     },
@@ -272,21 +444,22 @@ export function createLaunch(draft: SetupDraft): LaunchInput {
       evidenceRequirement: draft.judgeEvidenceRequirement,
       enabled: draft.judge,
       instructions: draft.judgeInstructions,
-      ...(draft.judge || draft.originalJudge?.agent
+      ...(draft.judge
         ? {
             agent: {
               tools: [],
               ...draft.originalJudge?.agent,
-              connections: judgeConnections,
+              connections: judgeConnections(draft),
               settings: roleSettings(
                 draft.judgeSettings,
                 draft.judgeProviderConnectionId,
               ),
               harness: draft.judgeHarness,
               model: draft.judgeModel,
-              systemPrompt:
-                draft.originalJudge?.agent?.systemPrompt ??
+              systemPrompt: judgeSystemPrompt(
+                draft.originalJudge,
                 draft.judgeInstructions,
+              ),
             },
           }
         : {}),
@@ -303,7 +476,7 @@ export function restoreSetup(source: Blueprint | RunRecord): SetupDraft {
     targetKind: target.kind,
     externalTarget: target.kind === "external" ? target : undefined,
     judgeEvidenceRequirement: value.judge.evidenceRequirement,
-    name: `${source.name} copy`,
+    name: suggestedName(source.name, "copy"),
     ...("manifest" in source
       ? {
           bankId: source.manifest.bank.bankId,
@@ -357,68 +530,155 @@ export function restoreSetup(source: Blueprint | RunRecord): SetupDraft {
         ?.provider ?? "",
   };
 }
-export function parseQuestions(source: string): Question[] {
-  const trimmed = source.trim();
-  if (!trimmed) throw new Error("Add at least one question.");
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    const value = JSON.parse(trimmed) as unknown;
-    const questions = Array.isArray(value)
-      ? value
-      : (value as { questions?: unknown }).questions;
-    if (!Array.isArray(questions))
-      throw new Error("JSON must contain a questions array.");
-    return questions.map((question) => questionSchema.parse(question));
+
+export function parseExpectedAnswer(text: string, location?: string): Json {
+  try {
+    return parseExactJson(text) as Json;
+  } catch (error) {
+    if (error instanceof SyntaxError) return text;
+    if (location && error instanceof JsonNumberError)
+      throw new JsonNumberError(
+        `${location}, expected answer - ${error.message}`,
+      );
+    throw error;
   }
+}
+
+function csvRecords(source: string) {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
-  let quoted = false;
-  for (let index = 0; index < trimmed.length; index++) {
-    const char = trimmed[index];
-    if (char === '"') {
-      if (quoted && trimmed[index + 1] === '"') {
+  let state: "plain" | "quoted" | "closed" = "plain";
+  const invalid = () =>
+    new Error(
+      `CSV row ${rows.length + 1}, column ${row.length + 1} has invalid quoting.`,
+    );
+  function endRow() {
+    if (row.length || cell.trim() || state === "closed") row.push(cell);
+    rows.push(row);
+    row = [];
+  }
+  for (let index = 0; index < source.length; index++) {
+    const char = source[index]!;
+    if (state === "quoted") {
+      if (char !== '"') cell += char;
+      else if (source[index + 1] === '"') {
         cell += '"';
         index++;
-      } else quoted = !quoted;
-    } else if (char === "," && !quoted) {
-      row.push(cell);
+      } else state = "closed";
+    } else if (char === "," || char === "\n" || char === "\r") {
+      if (char === ",") row.push(cell);
+      else {
+        endRow();
+        if (char === "\r" && source[index + 1] === "\n") index++;
+      }
       cell = "";
-    } else if (char === "\n" && !quoted) {
-      row.push(cell.replace(/\r$/, ""));
-      rows.push(row);
-      row = [];
-      cell = "";
+      state = "plain";
+    } else if (state === "closed") throw invalid();
+    else if (char === '"') {
+      if (cell) throw invalid();
+      state = "quoted";
     } else cell += char;
   }
-  if (quoted) throw new Error("The CSV contains an unclosed quoted value.");
-  row.push(cell.replace(/\r$/, ""));
-  rows.push(row);
-  const headers =
-    rows.shift()?.map((header) => header.trim().toLowerCase()) ?? [];
-  const textIndex =
-    headers.indexOf("question") >= 0
-      ? headers.indexOf("question")
-      : headers.indexOf("text");
-  const expectedIndex = headers.indexOf("expected");
-  if (textIndex < 0 || expectedIndex < 0)
-    throw new Error(
-      "CSV requires question (or text) and expected columns. Optional columns: id, tags.",
+  if (state === "quoted") throw invalid();
+  endRow();
+  return rows;
+}
+
+export function parseQuestions(
+  source: string,
+  previous: Question[] = [],
+): Question[] {
+  const trimmed = source.trimStart();
+  if (!trimmed) throw new Error("Add at least one question.");
+  const questions: Question[] = [];
+  const ids = new Map<string, string>();
+  function add(value: unknown, location: string) {
+    const parsed = questionSchema.safeParse(value);
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0]!;
+      throw new Error(`${location} ${issue.path.join(".")} - ${issue.message}`);
+    }
+    const first = ids.get(parsed.data.id);
+    if (first)
+      throw new Error(
+        `${location} has a duplicate ID "${parsed.data.id}", already used in ${first}.`,
+      );
+    ids.set(parsed.data.id, location);
+    questions.push(parsed.data);
+  }
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    let value: unknown;
+    try {
+      value = parseExactJson(trimmed);
+    } catch (error) {
+      if (!(error instanceof JsonNumberError)) throw error;
+      const [index, field] =
+        error.path[0] === "questions" ? error.path.slice(1) : error.path;
+      if (typeof index !== "number") throw error;
+      const location = `JSON question ${index + 1}`;
+      throw new JsonNumberError(
+        `${location}${field === "expected" ? ", expected answer" : ""} - ${error.message}`,
+      );
+    }
+    const records = Array.isArray(value)
+      ? value
+      : (value as { questions?: unknown }).questions;
+    if (!Array.isArray(records))
+      throw new Error("JSON must contain a questions array.");
+    records.forEach((record, index) =>
+      add(record, `JSON question ${index + 1}`),
     );
-  return rows
-    .filter((cells) => cells.some((value) => value.trim()))
-    .map((cells, index) => {
-      const raw = cells[expectedIndex] ?? "";
-      let expected: Json = raw;
-      try {
-        expected = JSON.parse(raw) as Json;
-      } catch {
-        /* Text answers remain text. */
-      }
-      return questionSchema.parse({
-        id: cells[headers.indexOf("id")] || `q${index + 1}`,
-        text: cells[textIndex],
-        expected,
-        tags: (cells[headers.indexOf("tags")] ?? "").split("|").filter(Boolean),
-      });
+  } else {
+    const rows = csvRecords(source.replace(/^\uFEFF/, ""));
+    const headerIndex = rows.findIndex((row) => row.length > 0);
+    const headers = rows[headerIndex]!.map((header) => {
+      const name = header.trim().toLowerCase();
+      return name === "text" ? "question" : name;
     });
+    if (headers.includes("") || new Set(headers).size !== headers.length)
+      throw new Error(
+        "CSV header names must be unique and nonempty. Use either question or text.",
+      );
+    const textIndex = headers.indexOf("question");
+    const expectedIndex = headers.indexOf("expected");
+    if (textIndex < 0 || expectedIndex < 0)
+      throw new Error(
+        "CSV requires question (or text) and expected columns. Optional columns are id and tags.",
+      );
+    const idIndex = headers.indexOf("id");
+    const tagsIndex = headers.indexOf("tags");
+    const published = new Map(
+      previous.map((question) => [question.id, question]),
+    );
+    rows.forEach((cells, index) => {
+      if (!cells.length || index === headerIndex) return;
+      const location = `CSV row ${index + 1}`;
+      if (cells.length !== headers.length)
+        throw new Error(
+          `${location} has ${cells.length} fields. The header requires ${headers.length}.`,
+        );
+      const id = cells[idIndex] || `q${questions.length + 1}`;
+      const old = published.get(id);
+      if (
+        !cells[idIndex] &&
+        old &&
+        !sameQuestionTask(old, { text: cells[textIndex]! })
+      )
+        throw new Error(
+          `${location} would assign ${id} to a different question. Supply an explicit id column to preserve question identities.`,
+        );
+      add(
+        {
+          id,
+          text: cells[textIndex],
+          expected: parseExpectedAnswer(cells[expectedIndex]!, location),
+          tags: (cells[tagsIndex] ?? "").split("|").filter(Boolean),
+        },
+        location,
+      );
+    });
+  }
+  if (!questions.length) throw new Error("Add at least one question.");
+  return questions;
 }

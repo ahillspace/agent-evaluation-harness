@@ -72,18 +72,28 @@ Reference syntax validation cannot prove that a source query answers the questio
 Decimal comparison preserves numeric strings without binary floating-point conversion.
 Decimal-place comparison rounds half boundaries away from zero and takes precedence over tolerance for that value.
 Use column rules for mixed currency, identifiers, and counts.
-Rounding never determines which source ranking values are tied.
+Secondary sort keys apply only when the preceding keys tie at source precision.
+For example, scores of 12.344 and 12.341 retain their descending order even if both display as 12.34.
 
 Calendar-date comparison preserves the written date and intentionally ignores valid time components.
 Instant comparison requires a known timezone offset and preserves fractional-second precision.
 Neither policy infers locale-specific dates or repairs invalid calendar values.
+When a submission includes column declarations, a temporal rule accepts string, date or datetime columns.
 
 An answer path selects one explicit location in the submitted JSON value.
+When a path selects a cell inside a valid public table, the table format applies to the submitted rows.
+When it selects a table from an external wrapper, the format applies to the selected table.
 Singleton unwrapping removes one array layer only when exactly one item exists.
 It does not search prose, discover wrapper names, or remove extra items.
+Compatible comparison preserves a matching literal string or alias before interpreting it as a one-cell result.
+It decodes JSON text only when all numbers retain their precision and each object has unique field names.
 
-Unordered comparison preserves duplicate counts.
+Unordered comparison preserves duplicate counts by default.
+With distinct rows and an explicit sort or top-k policy, the highest-ranked representative of each distinct row is retained.
+Text sorts by Unicode code point unless you select a language collation.
+The runtime must support the requested locale so that a change of system language cannot change the ordering.
 Ordered tables permit permutations only inside equal reference ranking groups.
+Enter ordering keys as comma-separated names, or use a JSON array such as `["sales, net", "region"]` to preserve commas and spaces within column names.
 Top-k comparison requires every higher-ranked row and accepts boundary members only from the complete pool.
 The pool declaration is an author assertion; the engine cannot infer completeness from the supplied rows.
 Missing hidden ranking keys require a richer reviewed reference or custom evaluator.
@@ -91,11 +101,39 @@ Missing hidden ranking keys require a richer reviewed reference or custom evalua
 ## Public requirements and private evidence
 
 Targets receive public question text, context, and structural answer formats.
-Typed tables expose column names and types; typed scalars expose their value type.
-An empty-table reference exposes a generic list format, never a required empty result.
+Typed tables require a table format with the declared column names and types, even with zero rows.
+Typed scalars expose their value type.
+The separate `empty_table` reference state exposes a generic list format and keeps the expected row count private.
 Null references do not expose a forced-null format.
 Expected values, candidate-pool rows, result counts, and private evaluator rules remain unavailable to the target.
 Public nullability does not turn null into an acceptable substitute for a known value.
+
+Managed launch checks that the public format permits the configured answer path and that selection or singleton unwrapping can still produce the required answer shape.
+For example, a custom evaluator can inspect an integer cell, but Exact comparison cannot match that cell to the full reference table.
+When a string list uses `answerPath: "/0"`, the selected string must contain the full result array encoded as JSON.
+For example, submit `["[\"East\",\"West\"]"]` to select the list `["East","West"]` with compatible JSON comparison.
+Managed prompts describe the extra encoding and any singleton unwrapping without revealing the reference length.
+For a nested selection inside a JSON list, put the exact JSON Pointer in double quotes in the public question, context or evaluation guidance before managed launch.
+For example, write `Place the complete result array at "/0/east".`
+A submitted datetime uses a T separator, a known offset such as Z or +00:00 and at most nine fractional digits.
+Exact and JSON comparison preserve the spelling of strings.
+Text comparison also preserves punctuation, even when configured to trim spaces around a scalar.
+For example, the integer submission format accepts `42` and `"42"`, but it rejects `"42.0"`.
+When a bank is published or revised, a typed integer reference can retain a spelling such as `"42.0"` or `"4.2e1"` if the public format can represent its exact numeric value.
+With an integer reference of `"42.0"`, managed launch rejects Exact, JSON and Text comparison.
+Choose Auto or numeric comparison to accept `42` for that reference.
+External targets can return a wrapper for explicit extraction before grading.
+
+## Custom evaluators
+
+Custom code receives `input.expected` and `input.answer` and returns an object with a boolean `verdict`, an optional string `explanation`, and optional JSON `details`.
+Custom code cannot inspect internal agent activity, even when the run recorded it.
+Choose **Answer evidence** for external targets.
+Questions marked for reference review stay unscorable regardless of their evidence requirements.
+Use dates supplied in the input so the same saved answer can be graded again.
+The evaluator reports an error for `Date.now()`, `Date()`, `new Date()` without arguments, and `Math.random()`.
+Parsing explicit dates with `Date.parse(value)` or `new Date(value)` remains available.
+Previously recorded judgments stay unchanged.
 
 ## Configure policies
 
@@ -148,9 +186,32 @@ Every requested column remains part of row comparison.
 
 Calibration evaluates known answers against expected verdicts without calling a target model.
 Include both accepted equivalents and nearby wrong answers for each policy.
-Calibration records the actual reference revision used.
-Publication checks configured cases against the latest bank revision and rejects disagreements.
+Calibration checks examples against the published answer format using the same rules as saved answer-only evidence.
+The report records the actual reference revision used.
+Creating a bank checks the initial evaluator against its new questions.
+Calibration, publication and activation check the syntax of each applicable custom grader, including overrides without examples.
+Revising a bank repeats this check because a new question can inherit a default grader that no previous question used.
+Before calling a target, launch checks the graders for the selected questions on the requested bank revision, even when that revision predates the evaluator.
+A linked retry checks only the failed slots selected for retry against the original frozen evaluator.
+Saved deterministic scoring, retries and first publication check the custom graders that apply to the captured answers.
+The syntax check compiles the code without running it, so a grader can still fail on a particular answer.
+Publishing a draft checks the latest bank revision and rejects disagreements.
+Activation checks policy compatibility with the latest bank.
 An empty calibration collection provides no evidence of evaluator accuracy.
+
+The editor opens the most recently saved unpublished draft, or the active evaluator when there are no drafts.
+Activating another revision updates an untouched form and preserves selected drafts and unsaved edits.
+Under **Advanced table and question rules**, edit **Column aliases** to change the bank-wide mapping or clear the field to remove it.
+Question-specific alias mappings replace the bank-wide mapping for those questions.
+Use the draft selector to switch saved drafts and the run picker to page through older runs.
+Preview accepts up to 100 selected runs across pages.
+Editing the inputs hides results from earlier checks.
+
+For concurrent CLI edits, pass the draft's `version` as `expectedVersion` when updating it with `evaluators.draft`.
+Use the version returned by that save for `evaluators.calibrate`, `evaluators.preview`, or `evaluators.publish`.
+For older drafts without a version, use zero.
+If a version conflicts, preserve your edits and read the latest draft with `banks.get` before reconciling changes.
+Publication records `publishedRevisionId` on the draft and advances its version.
 
 The browser exposes these operations under deterministic grading and saved-answer rescoring.
 The CLI accepts the same JSON payloads:
@@ -174,7 +235,12 @@ A corrected-reference rescore request contains:
 ```
 
 Omitting the bank revision preserves the run's frozen references.
-Corrected references must belong to the same bank and preserve the evaluated questions' identity.
+Corrected references must belong to the same bank and preserve each evaluated question's ID, text, context, tags, public answer format and authored grading guidance.
+Corrections must also preserve the table ordering rules shown at launch.
+Saved scoring checks that the selected comparison rules work with the chosen references before creating a score.
+A failed-question retry checks only its selected slots, even though its manifest preserves the full original question set.
+A published score covers the answers available when rescoring began.
+Later answers require a new score.
 Rescoring creates another score set with reference provenance and leaves target evidence and original assessments unchanged.
 An original LLM judge remains labeled as original when displayed beside a later deterministic rescore.
 

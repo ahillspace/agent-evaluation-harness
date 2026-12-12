@@ -1,21 +1,23 @@
-import { useState } from "react";
-import type { Control, WorkspaceView } from "../contracts.js";
+import { useEffect, useState } from "react";
+import type {
+  AssessmentPass,
+  CommandResultMap,
+  Control,
+  WorkspaceView,
+} from "../contracts.js";
 import { command, useResource } from "./api.js";
+import { submitAssessment } from "./assessment-submission.js";
 import { useObservation } from "./observation-stream.js";
 import {
   AssessmentScore,
   AssessmentScores,
   AssessmentSelector,
   assessmentLabels,
-  selectedAssessment,
 } from "./assessment-controls.js";
 import { AssessmentDialog } from "./assessment-dialog.js";
 import { ReviewDialog, unansweredReviewResultIds } from "./human-review.js";
 import { RunQuestions } from "./observation-questions.js";
-import {
-  RunPerformanceSummary,
-  RunPerformanceTotals,
-} from "./run-performance.js";
+import { RunMetricsHeadline, RunMetricsSummary } from "./run-performance.js";
 import { RunConfiguration } from "./run-configuration.js";
 import { ResearchPanel } from "./research-observation.js";
 import { RetryFailures } from "./retry-failures.js";
@@ -35,46 +37,80 @@ import {
 export { matchesQuestionFilter } from "./observation-questions.js";
 export function Observe({
   runId,
-  sessionId,
+  initialAttemptId,
   refreshWorkspace,
   workspace,
   initialResultId,
   initialAssessmentId,
 }: {
   runId: string;
-  sessionId?: string;
+  initialAttemptId?: string;
   refreshWorkspace: () => void;
   workspace?: WorkspaceView;
   initialResultId?: string;
   initialAssessmentId?: string;
 }) {
-  const resource = useObservation("runs.get", { runId });
+  const resource = useObservation("runs.get", { runId, includeEvents: false });
   const [section, setSection] = useState("questions");
   const [selectedId, setSelectedId] = useState(initialAssessmentId ?? "");
-  const [selectedResultId, setSelectedResultId] = useState(
-    initialResultId ?? "",
-  );
+  const [selection, setSelection] = useState({
+    result: initialResultId ?? "",
+    attempt: initialAttemptId ?? "",
+  });
+  useEffect(() => {
+    const [path, search] = window.location.hash.split("?");
+    if (path !== `#/observe/${runId}`) return;
+    const params = new URLSearchParams(search);
+    for (const [key, value] of Object.entries({
+      ...selection,
+      score: selectedId,
+    })) {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+    window.history.replaceState(
+      window.history.state,
+      "",
+      params.size ? `${path}?${params}` : path,
+    );
+  }, [runId, selection, selectedId]);
   const [assessing, setAssessing] = useState(false);
   const [review, setReview] = useState<{
+    passId: string;
+    parent?: CommandResultMap["runs.assessment"];
     resultId?: string;
     unansweredOnly?: boolean;
   } | null>(null);
   const [pending, setPending] = useState<string | null>(null);
-  const [exported, setExported] = useState<unknown>(null);
+  const [exported, setExported] = useState<AssessmentPass | null>(null);
   const [error, setError] = useState<unknown>(null);
   const view = resource.data;
-  const currentPass = selectedAssessment(
-    view?.assessmentPasses ?? [],
-    selectedId || view?.selectedAssessmentPassId,
-  );
+  const listed = view?.assessmentPasses ?? [];
+  const requestedId =
+    review?.passId ?? (selectedId || view?.selectedAssessmentPassId);
+  const currentPass = requestedId
+    ? listed.find((item) => item.id === requestedId)
+    : listed[0];
+  // Findings can link to a snapshot that is deliberately absent from the score list.
+  const linkedId = !currentPass && view ? requestedId : undefined;
   const passDetail = useResource(
     "runs.assessment",
-    { runId, passId: currentPass?.id ?? "" },
+    { runId, passId: currentPass?.id ?? linkedId ?? "" },
     undefined,
-    !!currentPass &&
-      currentPass.status !== "running" &&
-      (section === "questions" || !!review),
+    !!linkedId ||
+      (!!currentPass &&
+        currentPass.status !== "running" &&
+        (section === "questions" || !!review)),
+    currentPass?.status === "interrupted"
+      ? view?.run.updatedAt
+      : currentPass?.status,
   );
+  // Keep the reviewed evidence and draft mounted through Resume and later polls.
+  const detail = passDetail.data;
+  useEffect(() => {
+    if (review && !review.parent && detail && detail.status !== "running")
+      setReview({ ...review, parent: detail });
+  }, [review, detail]);
   if (!view)
     return (
       <>
@@ -83,9 +119,24 @@ export function Observe({
       </>
     );
   const { run } = view;
-  const controllingSession = sessionId ?? run.researchSessionId;
-  const passes = view.assessmentPasses ?? [];
+  const controllingSession =
+    view.controllingJob?.kind === "research"
+      ? view.controllingJob.id
+      : run.researchSessionId;
+  const passes =
+    linkedId && passDetail.data ? [...listed, passDetail.data] : listed;
   const pass = passDetail.data ?? currentPass;
+  const unresolvedLink = !!linkedId && !pass;
+  const rejectedLink =
+    unresolvedLink &&
+    passDetail.error &&
+    "code" in passDetail.error &&
+    (passDetail.error.code === "not_found" ||
+      passDetail.error.code === "invalid_input");
+  const openReview = (resultId?: string, unansweredOnly = false) => {
+    if (pass && pass.status !== "running")
+      setReview({ passId: pass.id, resultId, unansweredOnly });
+  };
   const refresh = () => {
     resource.refresh();
     refreshWorkspace();
@@ -94,22 +145,17 @@ export function Observe({
     setSelectedId(id);
     refresh();
   };
-  const saved = (id: string) => {
+  const saved = (id: string, dismissed = false) => {
+    if (dismissed) return refresh();
     setAssessing(false);
     setReview(null);
     select(id);
-    void command("runs.select-assessment", { runId, passId: id })
-      .then(refresh)
-      .catch(setError);
   };
   const control = async (action: string) => {
     setPending(action);
     setError(null);
     try {
-      const uncertain = view.attempts.some(
-        (item) =>
-          item.status === "interrupted" && item.remoteCompletion === "unknown",
-      );
+      const uncertain = view.resumeRequiresAcknowledgment;
       const acknowledgeDuplicateWork =
         action === "resume" && uncertain
           ? window.confirm(
@@ -158,7 +204,23 @@ export function Observe({
             </button>
           )}
       </PageHeading>
-      <ErrorNotice error={error ?? resource.error ?? passDetail.error} />
+      <ErrorNotice error={error ?? resource.error} />
+      <ErrorNotice error={passDetail.error} />
+      {rejectedLink ? (
+        <button className="button secondary" onClick={() => setSelectedId("")}>
+          Open saved score
+        </button>
+      ) : (
+        passDetail.error && (
+          <button className="text-button" onClick={passDetail.refresh}>
+            Retry score details
+          </button>
+        )
+      )}
+      {(run.cleanupPending ||
+        ["halting", "halted", "paused", "failed"].includes(run.status)) && (
+        <ErrorNotice error={run.error} />
+      )}
       {run.retryOf && (
         <p className="notice">
           This run retries {run.retryOf.resultIds.length} failed questions from{" "}
@@ -183,20 +245,28 @@ export function Observe({
               view.progress.failed}{" "}
             unfinished
           </span>
-          <RetryFailures view={view} />
+          <RetryFailures view={view} workspaceId={workspace?.workspaceId} />
         </div>
-        <RunPerformanceTotals performance={view.performance} />
+        <RunMetricsHeadline metrics={view.metrics} pass={pass} />
       </section>
       <AssessmentScores passes={passes} selectedId={pass?.id} />
       <div className="run-score-toolbar">
         <div>
           <span className="field-label">Saved score</span>
-          <AssessmentSelector
-            runId={runId}
-            passes={passes}
-            selectedId={pass?.id}
-            onSaved={select}
-          />
+          {unresolvedLink ? (
+            <p role="status">
+              {passDetail.error
+                ? "Linked score unavailable"
+                : "Opening linked score..."}
+            </p>
+          ) : (
+            <AssessmentSelector
+              runId={runId}
+              passes={passes}
+              selectedId={pass?.id}
+              onSaved={select}
+            />
+          )}
         </div>
         <div className="actions">
           <div className="actions">
@@ -229,7 +299,7 @@ export function Observe({
                     ? "Wait for this assessment to finish."
                     : undefined
               }
-              onClick={() => setReview({})}
+              onClick={() => openReview()}
             >
               Review judgments
             </button>
@@ -245,7 +315,7 @@ export function Observe({
               <button
                 className="button secondary"
                 disabled={!pass || pass.status === "running"}
-                onClick={() => setReview({ unansweredOnly: true })}
+                onClick={() => openReview(undefined, true)}
               >
                 Mark unanswered incorrect
               </button>
@@ -336,11 +406,18 @@ export function Observe({
                       title={pass.retryUnavailableReason}
                       onClick={() => {
                         setPending("retry-assessment");
-                        void command("runs.retry-assessment", {
-                          runId,
-                          passId: pass.id,
-                        })
-                          .then((value) => saved(value.id))
+                        setError(null);
+                        void submitAssessment(
+                          workspace?.workspaceId,
+                          "runs.retry-assessment",
+                          { runId, passId: pass.id },
+                        )
+                          .then(({ id }) => {
+                            setSelectedId((current) =>
+                              current === selectedId ? id : current,
+                            );
+                            refresh();
+                          })
                           .catch(setError)
                           .finally(() => setPending(null));
                       }}
@@ -356,16 +433,19 @@ export function Observe({
                   </div>
                 )}
             </section>
-            <RunPerformanceSummary performance={view.performance} />
+            <RunMetricsSummary metrics={view.metrics} />
           </div>
         )}
         {section === "questions" && (
           <RunQuestions
             view={view}
             pass={pass}
-            selectedResultId={selectedResultId}
-            onSelectResult={setSelectedResultId}
-            onReview={(resultId) => setReview({ resultId })}
+            selectedResultId={selection.result}
+            selectedAttemptId={selection.attempt}
+            onSelectResult={(result, attempt = "") =>
+              setSelection({ result, attempt })
+            }
+            onReview={openReview}
           />
         )}
         {section === "research" && controllingSession && (
@@ -381,26 +461,42 @@ export function Observe({
           onSaved={saved}
         />
       )}
-      {review && pass && passDetail.data && (
+      {review?.parent && (
         <ReviewDialog
           view={view}
-          pass={pass}
+          pass={review.parent}
+          resumed={pass?.status === "running"}
+          onLoadLatest={
+            detail &&
+            detail.status !== "running" &&
+            detail.reviewVersion !== review.parent.reviewVersion
+              ? () => setReview({ ...review, parent: detail })
+              : undefined
+          }
           resultId={review.resultId}
           unansweredOnly={review.unansweredOnly}
           onClose={() => setReview(null)}
           onSaved={saved}
         />
       )}
-      {review && pass && !passDetail.data && (
+      {review && pass && !review.parent && (
         <Modal title="Review judgments" onClose={() => setReview(null)}>
           <ErrorNotice error={passDetail.error} />
-          <p>Loading the saved assessment and reference...</p>
+          {pass.status === "running" ? (
+            <p>
+              This assessment has resumed. Wait for it to finish before
+              reviewing.
+            </p>
+          ) : (
+            <p>Loading the saved assessment and reference...</p>
+          )}
         </Modal>
       )}
       {exported !== null && (
         <Modal title="Export saved score" onClose={() => setExported(null)}>
+          <p>{exported.name}</p>
           <DownloadButton
-            filename={`${runId}-${pass?.id ?? "score"}.json`}
+            filename={`${exported.runId}-${exported.id}.json`}
             value={exported}
           >
             Download score JSON

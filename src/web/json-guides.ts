@@ -1,4 +1,5 @@
 import type { JsonGuide } from "./json-editor.js";
+import { CLAUDE_ENVIRONMENT } from "../contracts/claude-environment.js";
 
 export function modelSettingsGuide(harness: string): JsonGuide {
   return {
@@ -7,7 +8,13 @@ export function modelSettingsGuide(harness: string): JsonGuide {
     example:
       harness === "bedrock"
         ? { maxTurns: 40, maxOutputTokens: 4096 }
-        : { maxTurns: 40, reasoningEffort: "medium" },
+        : harness === "claude"
+          ? {
+              maxTurns: 40,
+              reasoningEffort: "medium",
+              environment: { ENABLE_TOOL_SEARCH: "false" },
+            }
+          : { maxTurns: 40, reasoningEffort: "medium" },
     fields: [
       ...(harness === "codex"
         ? [
@@ -23,7 +30,9 @@ export function modelSettingsGuide(harness: string): JsonGuide {
       {
         key: "maxTurns",
         description:
-          "Maximum agent steps within one question, not the number of questions.",
+          harness === "codex"
+            ? "Limits reported tool calls and MCP helper operations per invocation. Standalone JavaScript in Code Mode falls outside this limit."
+            : "Maximum agent steps within one question, not the number of questions.",
         values: "integer from 1 to 500",
         default: "40",
       },
@@ -49,7 +58,7 @@ export function modelSettingsGuide(harness: string): JsonGuide {
               values:
                 harness === "bedrock"
                   ? "number from 0 to 1"
-                  : "number from 0 to 2",
+                  : "number from 0 to 2, or 0 to 1 for Amazon Bedrock",
               default: "provider default",
             },
             {
@@ -60,13 +69,24 @@ export function modelSettingsGuide(harness: string): JsonGuide {
             },
           ]
         : []),
+      ...(harness === "claude"
+        ? Object.entries(CLAUDE_ENVIRONMENT).map(([name, setting]) => ({
+            key: `environment.${name}`,
+            description: `Claude Code environment variable. ${setting.description} Other names, credentials, and harness-owned variables are rejected.`,
+            values: setting.values,
+            default:
+              name === "ENABLE_TOOL_SEARCH"
+                ? "unset (tools loaded upfront)"
+                : "unset (Claude Code default)",
+          }))
+        : []),
     ],
   };
 }
 
 export const researchGuide: JsonGuide = {
   description:
-    "Choose what the researcher may change and how candidate results are compared. Other research budgets remain in the fields above.",
+    "Choose what the researcher may change and which objectives guide its decisions. The engine requires at least the retained run's eligible outcome and judgment coverage.",
   example: {
     allowedChanges: ["systemPrompt", "settings"],
     searchSpace: {
@@ -107,13 +127,14 @@ export const researchGuide: JsonGuide = {
     {
       key: "objectiveMode",
       description:
-        "Lexicographic compares metrics in order. Weighted combines them using their weights.",
+        "Ask the researcher to consider metrics in order or to weigh their relative importance. The engine does not calculate a weighted score.",
       values: "lexicographic or weighted",
       default: "lexicographic",
     },
     {
       key: "objectiveMetrics",
-      description: "Metrics and directions for comparing candidates.",
+      description:
+        "Guide the researcher with accuracy, total target tokens and elapsed run time. Unreported totals are unavailable.",
       values:
         "array of {metric: accuracy | tokens | duration, direction: maximize | minimize, weight: positive number}",
       default: "maximize accuracy with weight 1",

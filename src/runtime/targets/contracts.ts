@@ -8,7 +8,11 @@ import type {
   PublicQuestion,
 } from "../../contracts.js";
 
-export type TargetInvocation = Parameters<RuntimePort["execute"]>[0];
+export type TargetRequest = Parameters<RuntimePort["execute"]>[0];
+export type TargetInvocation = Omit<TargetRequest, "settleCheckpoint"> & {
+  /** Monotonic expiry of the registry signal, including time waiting for admission. */
+  deadlineAt?: number;
+};
 export type TargetAdapterOutput = TargetOutput & {
   cleanup: "complete" | "unavailable";
   evidenceScope: "answer-only" | "internal-activity";
@@ -22,6 +26,7 @@ export interface TargetRecovery {
 export interface TargetCredentialBinding {
   required: boolean;
   reference?: string;
+  validateCredential?(value: string): void;
   bind(reference: string | undefined): ExternalTargetConfig;
 }
 export interface TargetAdapter {

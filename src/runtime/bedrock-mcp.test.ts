@@ -11,7 +11,13 @@ import type { AgentConfig, Json } from "../contracts.js";
 interface WireRequest {
   system: Array<{ text: string }>;
   toolConfig?: {
-    tools: Array<{ toolSpec: { name: string; inputSchema: { json: Json } } }>;
+    tools: Array<{
+      toolSpec: {
+        name: string;
+        description: string;
+        inputSchema: { json: Json };
+      };
+    }>;
   };
   messages: Array<{
     content: Array<{
@@ -100,7 +106,7 @@ it.each(["tools", "resources", "unsupported-audio"])(
         agent,
         directory,
         prompt: "Inspect the fixture",
-        role: "judge",
+        role: "target",
         mcp: [
           {
             name: "fixture",
@@ -145,6 +151,7 @@ it.each(["tools", "resources", "unsupported-audio"])(
           "fixture_mcp_list_resources",
           "fixture_mcp_list_resource_templates",
           "fixture_mcp_read_resource",
+          "answer_submit_answer",
         ]);
         for (const [index, marker] of [
           [1, "page2"],
@@ -188,6 +195,11 @@ it.each(["tools", "resources", "unsupported-audio"])(
           },
         },
       });
+      const description =
+        requests[0]!.toolConfig!.tools[0]!.toolSpec.description;
+      expect(description).toContain('"readOnlyHint":true');
+      expect(description).toContain('"outputSchema"');
+      expect(description).toContain('"value":{"type":"number"}');
       const error = requests[1]!.messages.at(-1)!.content[0]!.toolResult!;
       expect(error.status).toBe("error");
       expect(JSON.stringify(error)).toContain("FIXTURE_REQUEST_ERROR");

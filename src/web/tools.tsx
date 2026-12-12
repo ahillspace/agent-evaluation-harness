@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Json } from "../contracts.js";
+import { namedTableauTools } from "../contracts/tableau-settings.js";
 import { Help, JsonView } from "./ui.js";
 
 export interface ToolChoice {
@@ -42,6 +43,9 @@ export function ToolCatalog({
   onChange: (names: string[]) => void;
 }) {
   const [query, setQuery] = useState("");
+  const named = namedTableauTools(selected);
+  const all = selected.length > 0 && named.length === 0;
+  const checked = all ? tools.map((tool) => tool.name) : named;
   const matches = tools.filter((tool) =>
     `${tool.name} ${tool.description ?? ""}`
       .toLowerCase()
@@ -57,14 +61,15 @@ export function ToolCatalog({
       />
       <div className="row">
         <span className="subtle">
-          {matches.length} tools · {selected.length} selected
+          {matches.length} tools ·{" "}
+          {all ? "All tools allowed" : `${checked.length} selected`}
         </span>
         <div className="actions">
           <button
             className="text-button"
             onClick={() =>
               onChange([
-                ...new Set([...selected, ...matches.map((tool) => tool.name)]),
+                ...new Set([...checked, ...matches.map((tool) => tool.name)]),
               ])
             }
           >
@@ -75,6 +80,12 @@ export function ToolCatalog({
           </button>
         </div>
       </div>
+      {all && (
+        <p className="subtle">
+          The wildcard allows all tools on every selected connection, including
+          future tools. Editing the selection keeps only the checked names.
+        </p>
+      )}
       <div className="selection-list tool-catalog">
         {matches.map((tool) => (
           <div className="tool-row" key={tool.name}>
@@ -83,12 +94,12 @@ export function ToolCatalog({
                 <input
                   aria-label={`Allow ${tool.name}`}
                   type="checkbox"
-                  checked={selected.includes(tool.name)}
+                  checked={checked.includes(tool.name)}
                   onChange={(event) =>
                     onChange(
                       event.target.checked
-                        ? [...selected, tool.name]
-                        : selected.filter((name) => name !== tool.name),
+                        ? [...checked, tool.name]
+                        : checked.filter((name) => name !== tool.name),
                     )
                   }
                 />

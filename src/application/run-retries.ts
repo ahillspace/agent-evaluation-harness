@@ -1,8 +1,10 @@
 import type {
+  AttemptSummary,
   CommandInput,
   ResultRecord,
   RunRecord,
   RuntimePort,
+  TargetConfig,
   RunView,
 } from "../contracts.js";
 import { savedTarget } from "../contracts/targets.js";
@@ -10,6 +12,28 @@ import { AppError } from "../domain/errors.js";
 import { digest, id, now } from "../domain/identity.js";
 import { isTerminal } from "../domain/lifecycle.js";
 import { Database } from "../storage/database.js";
+import { validateLaunchPolicies } from "./calibration.js";
+import { validateTargetEvidence } from "./evidence-requirements.js";
+
+function slot(result: ResultRecord) {
+  return `${result.repetition}:${result.questionId}`;
+}
+
+function selectFailed(failed: ResultRecord[], resultIds?: string[]) {
+  const invalid = new AppError(
+    "invalid_input",
+    "Select only failed results, without duplicates. Completed answers cannot be retried here.",
+  );
+  if (!failed.length) throw invalid;
+  if (!resultIds) return failed;
+  const byId = new Map(failed.map((result) => [result.id, result]));
+  return resultIds.map((id) => {
+    const result = byId.get(id);
+    if (!result) throw invalid;
+    byId.delete(id);
+    return result;
+  });
+}
 
 /** Creates independent failed-slot runs without changing source evidence or research decisions. */
 export class RunRetries {
@@ -17,13 +41,19 @@ export class RunRetries {
     private readonly db: Database,
     private readonly runtime: RuntimePort,
     private readonly isActive: (runId: string) => boolean,
+    private readonly targetAdmissionError: (
+      kind: TargetConfig["kind"],
+    ) => AppError | undefined,
   ) {}
   async create(input: CommandInput<"runs.retry-failed">): Promise<RunRecord> {
     const key = `retry:${input.idempotencyKey}`,
       requestHash = digest(input);
-    const previous = this.db.idempotent(key, requestHash);
+    const previous = this.db.idempotent(key, requestHash, input);
     if (previous) return this.db.require("run", previous.id);
     const source = this.db.require("run", input.runId);
+    const target = savedTarget(source.manifest);
+    const blocked = this.targetAdmissionError(target.kind);
+    if (blocked) throw blocked;
     if (
       this.isActive(source.id) ||
       !["completed", "failed", "halted", "cancelled", "paused"].includes(
@@ -34,46 +64,57 @@ export class RunRetries {
         "invalid_state",
         "Stop active work before retrying failed questions.",
       );
-    const failed = this.db
-      .list("result", { runId: source.id })
-      .filter((result) => result.status === "failed");
-    const selected = input.resultIds
-      ? input.resultIds.map((resultId) =>
-          failed.find((result) => result.id === resultId),
-        )
-      : failed;
-    if (
-      !selected.length ||
-      selected.some((result) => !result) ||
-      new Set(selected.map((result) => result!.id)).size !== selected.length
-    )
+    const failed = { runId: source.id, status: "failed" };
+    const results = selectFailed(
+      this.db.list("result", failed),
+      input.resultIds,
+    );
+    const resultIds = results.map((r) => r.id);
+    if (input.selectionDigest && input.selectionDigest !== digest(resultIds))
       throw new AppError(
-        "invalid_input",
-        "Select only failed results, without duplicates. Completed answers cannot be retried here.",
+        "invalid_state",
+        "The failed questions changed. Review the current selection before retrying.",
       );
-    const results = selected as ResultRecord[];
-    const target = savedTarget(source.manifest);
-    const requiresAcknowledgment = this.requiresAcknowledgment(source, results);
-    if (requiresAcknowledgment && !input.acknowledgeDuplicateWork)
+    if (
+      !input.acknowledgeDuplicateWork &&
+      this.requiresAcknowledgment(source, results)
+    )
       throw new AppError(
         "duplicate_work_acknowledgment_required",
         "Retrying may duplicate tool or remote work. Acknowledge that risk before continuing.",
       );
-    await this.runtime.resolveTarget(target);
+    const { questions, evaluator, judge } = source.manifest;
+    const questionIds = new Set(results.map((r) => r.questionId));
+    await validateLaunchPolicies(
+      questions.filter((q) => questionIds.has(q.id)),
+      evaluator.settings,
+    );
+    const resolved = await this.runtime.resolveTarget(target);
+    validateTargetEvidence({
+      observation: resolved.capabilities.observation,
+      questionIds: [...questionIds],
+      evaluator: evaluator.settings,
+      judge,
+    });
     if (target.kind === "external")
       await this.runtime.externalTargets.retain(target);
     const retry = this.db.transaction(() => {
+      const existing = this.db.idempotent(key, requestHash, input);
+      if (existing) return this.db.require("run", existing.id);
+      const current = this.db.require("run", source.id);
+      // Failed slots are final. A concurrent Resume can only add failures.
       if (
         this.isActive(source.id) ||
-        (this.db.require("run", source.id).intent === "run" &&
-          !isTerminal(this.db.require("run", source.id).status))
+        (current.intent === "run" && !isTerminal(current.status)) ||
+        (input.selectionDigest &&
+          this.db.count("result", failed) !== results.length)
       )
         throw new AppError(
           "invalid_state",
           "The original run resumed while retry was being prepared.",
         );
-      const existing = this.db.idempotent(key, requestHash);
-      if (existing) return this.db.require("run", existing.id);
+      const blocked = this.targetAdmissionError(target.kind);
+      if (blocked) throw blocked;
       const record = this.db.insert("run", {
         id: id("run"),
         name: `${source.name} - failed question retry`,
@@ -84,7 +125,7 @@ export class RunRetries {
         manifest: source.manifest,
         retryOf: {
           runId: source.id,
-          resultIds: results.map((result) => result.id),
+          resultIds,
         },
       });
       for (const result of results)
@@ -104,7 +145,7 @@ export class RunRetries {
           "Retrying selected failed slots with the original frozen configuration. Original attempts and scores remain unchanged.",
         data: {
           sourceRunId: source.id,
-          resultIds: results.map((result) => result.id),
+          resultIds,
         },
       });
       return record;
@@ -114,6 +155,7 @@ export class RunRetries {
   eligibility(
     run: RunRecord,
     results: ResultRecord[],
+    attempts: AttemptSummary[],
   ): NonNullable<RunView["retryEligibility"]> {
     const failed = results.filter((result) => result.status === "failed");
     const settled =
@@ -121,36 +163,68 @@ export class RunRetries {
       ["completed", "failed", "halted", "cancelled", "paused"].includes(
         run.status,
       );
+    const reason = !settled
+      ? "Stop active work before retrying failed questions."
+      : !failed.length
+        ? "There are no failed question executions. Incorrect answers are not retried."
+        : this.targetAdmissionError(savedTarget(run.manifest).kind)?.message;
+    const resultIds = failed.map((result) => result.id);
     return {
-      available: settled && failed.length > 0,
-      resultIds: failed.map((result) => result.id),
-      requiresAcknowledgment: this.requiresAcknowledgment(run, failed),
-      ...(!settled
-        ? { reason: "Stop active work before retrying failed questions." }
-        : !failed.length
-          ? {
-              reason:
-                "There are no failed question executions. Incorrect answers are not retried.",
-            }
-          : {}),
+      available: !reason,
+      resultIds,
+      selectionDigest: digest(resultIds),
+      requiresAcknowledgment: this.requiresAcknowledgment(
+        run,
+        failed,
+        attempts,
+      ),
+      ...(reason ? { reason } : {}),
     };
   }
   private requiresAcknowledgment(
     run: RunRecord,
     results: ResultRecord[],
+    attempts?: AttemptSummary[],
   ): boolean {
-    return (
-      savedTarget(run.manifest).kind === "external" ||
-      results.some((result) => {
-        const attemptId = result.attemptIds.at(-1);
-        const safety = attemptId
-          ? this.db.require("attempt", attemptId).failure?.classification
-              ?.retrySafety
-          : undefined;
-        return !["not-started", "no-side-effects"].includes(
-          safety ?? "unknown",
-        );
-      })
-    );
+    if (!results.length) return false;
+    const external = savedTarget(run.manifest).kind === "external";
+    const visited = new Set<string>();
+    while (!visited.has(run.id)) {
+      visited.add(run.id);
+      const safe = new Map<string, string>();
+      for (const attempt of attempts ?? this.db.attemptSummaries(run.id)) {
+        const safety = attempt.failure?.classification?.retrySafety;
+        if (
+          external
+            ? attempt.remoteCompletion === "not-dispatched"
+            : safety === "not-started" ||
+              safety === "no-side-effects" ||
+              (attempt.notDispatched && safety !== "unsafe")
+        )
+          safe.set(attempt.id, attempt.resultId);
+      }
+      if (
+        results.some(
+          (r) =>
+            !r.attemptIds.length ||
+            r.attemptIds.some((id) => safe.get(id) !== r.id),
+        )
+      )
+        return true;
+      if (!run.retryOf) return false;
+
+      // Linked runs have fresh IDs and can select or reorder repetitions.
+      const parent = this.db.get("run", run.retryOf.runId);
+      if (!parent) return true;
+      const linked = new Set(run.retryOf.resultIds);
+      const slots = new Set(results.map(slot));
+      results = this.db
+        .list("result", { runId: parent.id, status: "failed" })
+        .filter((r) => linked.has(r.id) && slots.delete(slot(r)));
+      if (slots.size) return true;
+      run = parent;
+      attempts = undefined;
+    }
+    return true;
   }
 }

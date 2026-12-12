@@ -6,7 +6,18 @@ import type { ProcessSupervisor } from "./process-supervisor.js";
 
 const catalogSchema = z
   .object({
-    models: z.array(z.object({ slug: z.string().min(1) }).passthrough()).min(1),
+    models: z
+      .array(
+        z
+          .object({
+            slug: z.string().min(1),
+            supported_reasoning_levels: z
+              .array(z.object({ effort: z.string().min(1) }).passthrough())
+              .optional(),
+          })
+          .passthrough(),
+      )
+      .min(1),
   })
   .passthrough();
 
@@ -16,8 +27,8 @@ type SourceCatalog = {
   sourceSha256: string;
 };
 
-/** Codex model metadata overrides feature flags, so native mode needs an invocation-local catalog. */
-export class CodexNativeCatalog {
+/** Codex model metadata overrides feature flags, so each mode needs an invocation-local catalog. */
+export class CodexModelCatalog {
   private source?: SourceCatalog;
   constructor(
     private readonly supervisor: Pick<ProcessSupervisor, "run">,
@@ -51,11 +62,12 @@ export class CodexNativeCatalog {
           result.exitCode !== 0 ||
           result.interrupted ||
           result.timedOut ||
-          result.outputLimited,
+          result.outputLimited ||
+          result.invalidOutput,
       )
     )
       throw new Error(
-        "Codex native mode requires a complete installed model catalog from codex debug models --bundled.",
+        "Codex requires a complete installed model catalog from codex debug models --bundled.",
       );
     let parsed: unknown;
     try {
@@ -85,28 +97,52 @@ export class CodexNativeCatalog {
 
   async validate(
     model: string,
-    timeoutMs = 15_000,
-    signal?: AbortSignal,
+    {
+      codeMode,
+      reasoningEffort,
+    }: { codeMode?: boolean; reasoningEffort?: string },
   ): Promise<void> {
-    this.selected(await this.load(timeoutMs, signal), model);
+    const source = await this.load(15_000);
+    const metadata =
+      codeMode === false
+        ? this.selected(source, model)
+        : source.catalog.models.find((item) => item.slug === model);
+    const levels = metadata?.supported_reasoning_levels?.map(
+      ({ effort }) => effort,
+    );
+    if (reasoningEffort && levels && !levels.includes(reasoningEffort))
+      throw new Error(
+        `Codex does not support reasoning effort ${reasoningEffort} for ${model}. ${levels.length ? `Choose one of ${levels.join(", ")}.` : "Omit reasoningEffort."}`,
+      );
   }
 
   async prepare(input: {
     model: string;
     directory: string;
+    codeMode: boolean;
     timeoutMs: number;
     signal?: AbortSignal;
   }): Promise<string> {
     const source = await this.load(input.timeoutMs, input.signal);
     const catalog = structuredClone(source.catalog);
-    const selected = this.selected({ ...source, catalog }, input.model);
-    selected.tool_mode = "direct";
-    selected.apply_patch_tool_type = null;
-    selected.experimental_supported_tools = [];
+    // Code Mode accepts provider aliases. Scrub every possible catalog match
+    // without creating metadata for unknown model IDs.
+    const candidates = input.codeMode
+      ? catalog.models
+      : [this.selected({ ...source, catalog }, input.model)];
+    for (const selected of candidates) {
+      selected.tool_mode = input.codeMode ? "code_mode_only" : "direct";
+      selected.apply_patch_tool_type = null;
+      selected.experimental_supported_tools = [];
+    }
     const serialized = JSON.stringify(catalog);
     await mkdir(input.directory, { recursive: true });
-    const file = path.join(input.directory, "native-model-catalog.json");
+    const file = path.join(
+      input.directory,
+      input.codeMode ? "code-model-catalog.json" : "native-model-catalog.json",
+    );
     await writeFile(file, serialized, { mode: 0o600 });
+    if (input.codeMode) return file;
     await writeFile(
       path.join(input.directory, "native-model-catalog-provenance.json"),
       JSON.stringify({

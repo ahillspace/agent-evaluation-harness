@@ -1,9 +1,11 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { promisify } from "node:util";
 import { z } from "zod";
 
 const execute = promisify(execFile);
+const hasProcArguments = existsSync("/proc/self/cmdline");
 const leaseSchema = z
   .object({
     version: z.literal(1),
@@ -82,6 +84,8 @@ export async function processIdentity(
         "-o",
         "uid=",
         "-o",
+        "state=",
+        "-o",
         "lstart=",
         "-o",
         "command=",
@@ -101,14 +105,16 @@ export async function processIdentity(
     throw new Error("Cannot verify process identity.");
   }
   const match =
-    /^\s*(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)$/s.exec(
+    /^(\d+)\s+(\S+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})(?:\s+(.*))?$/s.exec(
       stdout.trim(),
     );
   if (!match) throw new Error("Cannot parse process identity.");
+  // A zombie retains its PID until reaped, but can no longer write a lease.
+  if (match[2]!.startsWith("Z")) return undefined;
   return {
     uid: Number(match[1]),
-    started: match[2]!.replace(/\s+/g, " "),
-    command: match[3]!.trim(),
+    started: match[3]!.replace(/\s+/g, " "),
+    command: match[4]?.trim() ?? "",
   };
 }
 
@@ -121,14 +127,36 @@ export async function verifyOwner(
   const identity = await processIdentity(pid);
   if (!identity) return false;
   if (
-    !started ||
-    identity.started !== started ||
-    identity.uid !== process.getuid?.() ||
-    !identity.command.includes(entry) ||
-    !new RegExp(`(?:^|\\s)${id}(?:\\s|$)`).test(identity.command)
-  )
-    throw new Error(
-      "Process identity changed; recovery requires inspection before new work.",
-    );
-  return true;
+    started &&
+    identity.started === started &&
+    identity.uid === process.getuid?.()
+  ) {
+    let exiting = !identity.command || /^\[.*\]$/s.test(identity.command);
+    if (!exiting && hasProcArguments) {
+      // The C locale stabilizes ps dates but can replace Unicode path bytes.
+      // Compare the original adjacent arguments on systems exposing procfs.
+      const args = await readFile(`/proc/${pid}/cmdline`).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ESRCH")
+            return undefined;
+          throw error;
+        },
+      );
+      if (args?.includes(Buffer.from(`\0${entry}\0${id}\0`))) return true;
+      exiting = !args?.length;
+    } else if (
+      !exiting &&
+      identity.command.includes(entry) &&
+      new RegExp(`(?:^|\\s)${id}(?:\\s|$)`).test(identity.command)
+    )
+      return true;
+    // A second snapshot can confirm exit, never authorize a signal.
+    if (exiting) {
+      await delay(50);
+      if (!(await processIdentity(pid))) return false;
+    }
+  }
+  throw new Error(
+    "Process identity changed; recovery requires inspection before new work.",
+  );
 }

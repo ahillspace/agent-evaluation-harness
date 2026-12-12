@@ -1,7 +1,6 @@
 import {
   useId,
   useState,
-  useEffect,
   useLayoutEffect,
   useRef,
   type ReactNode,
@@ -36,6 +35,10 @@ export function Tabs<T extends string>({
   const id = useId();
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   const selectedIndex = items.findIndex((item) => item.value === value);
+  useLayoutEffect(() => {
+    if (buttons.current.some((button) => button === document.activeElement))
+      buttons.current[selectedIndex]?.focus();
+  }, [selectedIndex]);
   return (
     <>
       <div className="tabs" role="tablist" aria-label={label}>
@@ -53,12 +56,18 @@ export function Tabs<T extends string>({
             tabIndex={item.value === value ? 0 : -1}
             onClick={() => onChange(item.value)}
             onKeyDown={(event) => {
+              if (
+                event.altKey ||
+                event.ctrlKey ||
+                event.metaKey ||
+                event.shiftKey
+              )
+                return;
               const next = tabIndexForKey(event.key, index, items.length);
               const target = next === undefined ? undefined : items[next];
               if (target && next !== undefined) {
                 event.preventDefault();
                 onChange(target.value);
-                buttons.current[next]?.focus();
               }
             }}
           >
@@ -140,6 +149,25 @@ export function Icon({ name, size = 18 }: { name: string; size?: number }) {
   );
 }
 
+export function listenForHelpEscape(trigger: HTMLElement, hide: () => void) {
+  const { ownerDocument } = trigger;
+  const dialog = trigger.closest("dialog");
+  // Hover leaves focus in the editor. A nested dialog owns its own Escape.
+  const dismiss = (event: KeyboardEvent) => {
+    if (
+      event.key === "Escape" &&
+      ownerDocument.activeElement?.closest("dialog") === dialog
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      hide();
+    }
+  };
+  const options = { capture: true };
+  ownerDocument.addEventListener("keydown", dismiss, options);
+  return () => ownerDocument.removeEventListener("keydown", dismiss, options);
+}
+
 export function Help({
   label,
   children,
@@ -156,7 +184,10 @@ export function Help({
   const [position, setPosition] = useState({ left: 12, top: 12 });
   const id = useId();
   useLayoutEffect(() => {
-    if (!visible || open) return;
+    if (!visible || open || !anchor.current) return;
+    const stopListening = listenForHelpEscape(anchor.current, () =>
+      setVisible(false),
+    );
     const place = () => {
       if (!anchor.current || !popup.current) return;
       setPosition(
@@ -171,6 +202,7 @@ export function Help({
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
+      stopListening();
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
@@ -190,9 +222,6 @@ export function Help({
         aria-label={`About ${label}`}
         onFocus={() => setVisible(true)}
         onBlur={() => setVisible(false)}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") setVisible(false);
-        }}
         onClick={() => {
           setVisible(false);
           setOpen(true);
@@ -216,7 +245,7 @@ export function Help({
           >
             {tooltip ?? children}
           </span>,
-          document.body,
+          anchor.current?.closest("dialog") ?? document.body,
         )}
       {open && (
         <Modal title={label} onClose={() => setOpen(false)}>
@@ -426,50 +455,48 @@ export function Modal({
   onClose: () => void;
 }) {
   const id = useId();
-  const ref = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    ref.current
-      ?.querySelector<HTMLElement>(
-        "button, input, select, textarea, [tabindex]",
-      )
-      ?.focus();
-    return () => previous?.focus();
+  const ref = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => dialog.close();
   }, []);
   const content = (
-    <div
+    <dialog
+      ref={ref}
       className="modal-backdrop"
+      aria-labelledby={id}
+      onCancel={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
+      onKeyDown={(event) => {
+        if (event.key !== "Tab") return;
+        event.stopPropagation();
+        // Native dialogs make the background inert but can tab out to browser chrome.
+        const stops = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>(
+            "button, input, select, textarea, a[href], summary, [tabindex]",
+          ),
+        ).filter(
+          (item) =>
+            item.tabIndex >= 0 &&
+            !item.matches(":disabled") &&
+            item.checkVisibility({ visibilityProperty: true }),
+        );
+        const first = stops[0];
+        const last = stops.at(-1);
+        if (document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
+      }}
     >
-      <section
-        ref={ref}
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={id}
-        onKeyDown={(event) => {
-          if (event.key === "Escape") {
-            event.stopPropagation();
-            onClose();
-          }
-          if (event.key === "Tab") {
-            const items = ref.current?.querySelectorAll<HTMLElement>(
-              'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]',
-            );
-            const first = items?.[0],
-              last = items?.[items.length - 1];
-            if (event.shiftKey && document.activeElement === first) {
-              event.preventDefault();
-              last?.focus();
-            } else if (!event.shiftKey && document.activeElement === last) {
-              event.preventDefault();
-              first?.focus();
-            }
-          }
-        }}
-      >
+      <section className="modal">
         <header>
           <h2 id={id}>{heading}</h2>
           <button
@@ -482,7 +509,7 @@ export function Modal({
         </header>
         {children}
       </section>
-    </div>
+    </dialog>
   );
   return typeof document === "undefined"
     ? content

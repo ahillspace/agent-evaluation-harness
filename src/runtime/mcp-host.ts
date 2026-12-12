@@ -1,7 +1,25 @@
+import { once } from "node:events";
+import {
+  invalidMcpOutput,
+  oversizedMcpOutput,
+  mcpLines,
+} from "./mcp-output.js";
+import { JSONRPCResponseSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Readable } from "node:stream";
+import { randomUUID } from "node:crypto";
+import { wireNumber } from "./wire-number.js";
+import {
+  immutableAnswerReceipt,
+  recordedAnswerReceipt,
+} from "./mcp-receipts.js";
+import { createToolAllowance } from "./tool-budget.js";
 import { spawn } from "node:child_process";
-import { access, readFile, writeFile } from "node:fs/promises";
-import { createInterface } from "node:readline";
-import { answerFormatSchema, jsonSchema } from "../contracts.js";
+import { access, link, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  answerFormatSchema,
+  jsonSchema,
+  researchEvidenceSchema,
+} from "../contracts.js";
 import {
   answerFormatJsonSchema,
   validateSubmittedAnswer,
@@ -9,33 +27,137 @@ import {
 
 // This bridge runs inside the target's existing containment scope, never as a separate worker.
 const mode = process.argv[2];
+const takeToolAllowance =
+  process.env.AEH_TOOL_BUDGET === undefined
+    ? () => true
+    : createToolAllowance(JSON.parse(process.env.AEH_TOOL_BUDGET));
 const answerFormat =
   mode === "answer" && process.argv[4]
     ? answerFormatSchema.parse(
         JSON.parse(await readFile(process.argv[4], "utf8")),
       )
     : undefined;
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+// Allow the largest supported run payload plus its JSON-RPC envelope.
+// A bounded margin lets us parse an over-budget frame and reply to its ID.
+// Beyond that margin, terminate the transport without waiting for a newline.
+const requestBytes = 16_000_000 + 64 * 1024;
+let inputFailed = false;
+async function* requestLines() {
+  try {
+    yield* mcpLines(process.stdin, () => 2 * requestBytes, "reject");
+  } catch {
+    if (input.destroyed) return;
+    inputFailed = true;
+    process.stderr.write(
+      "The MCP input stream failed or exceeded its transport limit.\n",
+    );
+    process.exitCode = 1;
+    // The client may be waiting for a reply with its input pipe still open.
+    process.stdin.destroy();
+  }
+}
+const input = Readable.from(requestLines());
+function stopInput() {
+  input.destroy();
+  process.stdin.destroy();
+}
+// Charge the actual bytes the supervisor captures, including local replies
+// and the filtered catalog. Native clients keep only the transport frame cap.
+let remainingOutput = Number(process.env.AEH_MCP_OUTPUT_LIMIT ?? Infinity);
+function writeLine(line: string) {
+  if (remainingOutput !== Infinity)
+    remainingOutput -= Buffer.byteLength(line) + 1;
+  return process.stdout.write(line + "\n");
+}
 const reply = (id: unknown, result: unknown) =>
-  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
+  writeLine(JSON.stringify({ jsonrpc: "2.0", id, result }));
 const failure = (id: unknown, message: string) =>
-  process.stdout.write(
-    `${JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32602, message } })}\n`,
+  writeLine(
+    JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32602, message } }),
   );
-const recordedReceipt = (id: unknown) =>
-  reply(id, {
-    isError: true,
-    content: [
-      {
-        type: "text",
-        text: "An answer is already recorded and cannot be changed. End this attempt without submitting again.",
-      },
-    ],
-  });
+const toolError = (id: unknown, text: string) =>
+  reply(id, { isError: true, content: [{ type: "text", text }] });
+const recordedReceipt = (id: unknown) => toolError(id, immutableAnswerReceipt);
+const limitReceipt = (id: unknown) =>
+  toolError(
+    id,
+    "The configured tool call limit was reached. Stop calling tools.",
+  );
+
+type ClientMessage = {
+  id?: unknown;
+  method?: string;
+  params?: { name?: string; arguments?: Record<string, unknown> };
+};
+function readRequest(line: string): ClientMessage | undefined {
+  let request: ClientMessage;
+  try {
+    request = JSON.parse(line, mode === "answer" ? wireNumber : undefined);
+  } catch {
+    failure(null, "Invalid UTF-8 or JSON request.");
+    return;
+  }
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    failure(null, "Invalid MCP message.");
+    return;
+  }
+  // A local reply or filtered catalog needs an ID the SDK can correlate.
+  // Reject before forwarding and echo the original token without rounding.
+  if (
+    (mode !== "connection" || request.method === "tools/list") &&
+    typeof request.id === "number" &&
+    !Number.isSafeInteger(request.id)
+  ) {
+    failure(
+      JSON.parse(line, exactNumber).id,
+      "Use a string or safe integer MCP request ID.",
+    );
+    return;
+  }
+  if (Buffer.byteLength(line) > requestBytes) {
+    if (request.id !== undefined)
+      failure(request.id, "The MCP request exceeds the size limit.");
+    return;
+  }
+  return request;
+}
+
+// Node 22 provides JSON source tokens and rawJSON beyond the ES2023 type library.
+// Preserve exact numeric limits, defaults and IDs when editing the wire catalog.
+function exactNumber(
+  _key: string,
+  value: unknown,
+  context?: { source: string },
+) {
+  const rawJSON = (JSON as JSON & { rawJSON: (source: string) => unknown })
+    .rawJSON;
+  return typeof value === "number" ? rawJSON(context!.source) : value;
+}
+function filterCatalog(line: string, selected: Set<string>): string {
+  const catalog = JSON.parse(line, exactNumber) as {
+    result: { tools: unknown[] };
+  };
+  catalog.result.tools = catalog.result.tools.filter(
+    (tool) =>
+      tool !== null &&
+      typeof tool === "object" &&
+      "name" in tool &&
+      typeof tool.name === "string" &&
+      selected.has(tool.name),
+  );
+  return JSON.stringify(catalog);
+}
 
 if (mode === "connection") {
-  const key = process.argv[3]!;
-  const binding = JSON.parse(process.env[key] ?? "{}") as {
+  const encoded = process.argv
+    .slice(3)
+    .map((key) => {
+      const part = process.env[key];
+      if (part === undefined) throw new Error("The MCP binding is missing.");
+      return part;
+    })
+    .join("");
+  const binding = JSON.parse(encoded) as {
     command: string;
     args: string[];
     env: Record<string, string>;
@@ -69,41 +191,37 @@ if (mode === "connection") {
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
   });
-  const output = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  output.on("line", (line) => {
+  const filterResponse = (line: string): string => {
     if (selected && pendingToolLists.size) {
+      let raw: unknown;
       try {
-        const response = JSON.parse(line) as {
-          id?: unknown;
-          method?: unknown;
-          result?: { tools?: unknown[] };
-          error?: unknown;
-        } | null;
-        if (
-          response &&
-          !Object.hasOwn(response, "method") &&
-          (Object.hasOwn(response, "result") ||
-            Object.hasOwn(response, "error")) &&
-          pendingToolLists.delete(response.id) &&
-          Array.isArray(response.result?.tools)
-        ) {
-          response.result.tools = response.result.tools.filter(
-            (tool) =>
-              tool !== null &&
-              typeof tool === "object" &&
-              "name" in tool &&
-              typeof tool.name === "string" &&
-              selected.has(tool.name),
-          );
-          process.stdout.write(`${JSON.stringify(response)}\n`);
-          return;
-        }
+        raw = JSON.parse(line);
       } catch {
-        // Preserve malformed provider output for the native client to handle.
+        // Native clients own non-JSON provider diagnostics.
+      }
+      const parsed = JSONRPCResponseSchema.safeParse(raw);
+      if (
+        parsed.success &&
+        pendingToolLists.delete(parsed.data.id) &&
+        "result" in parsed.data &&
+        Array.isArray(parsed.data.result.tools)
+      ) {
+        try {
+          return filterCatalog(line, selected);
+        } catch {
+          return JSON.stringify({
+            jsonrpc: "2.0",
+            id: parsed.data.id,
+            error: {
+              code: -32602,
+              message: "The MCP tool catalog could not be filtered.",
+            },
+          });
+        }
       }
     }
-    process.stdout.write(`${line}\n`);
-  });
+    return line;
+  };
   child.stderr.on("data", () => {
     /* Provider diagnostics can contain credentials. */
   });
@@ -111,46 +229,67 @@ if (mode === "connection") {
   child.once("error", () => {
     process.stderr.write("The connection process could not start.\n");
     process.exitCode = 1;
-    lines.close();
+    stopInput();
   });
   child.once("close", (code) => {
-    process.exitCode = code ?? 1;
-    lines.close();
+    process.exitCode ||= code ?? 1;
+    stopInput();
   });
-  lines.on("line", (line) => {
-    if (line.length > 2_000_000) {
-      child.kill();
-      lines.close();
-      return;
-    }
-    if (selected) {
-      try {
-        const request = JSON.parse(line) as {
-          id?: unknown;
-          method?: string;
-          params?: { name?: string };
-        } | null;
-        if (request?.method === "tools/list" && request.id !== undefined)
-          pendingToolLists.add(request.id);
-        if (
-          request?.method === "tools/call" &&
-          typeof request.params?.name === "string" &&
-          !selected.has(request.params.name)
-        ) {
-          if (request.id !== undefined)
-            failure(
-              request.id,
-              "The requested tool is not enabled for this invocation.",
-            );
-          return;
-        }
-      } catch {
-        // Provider validation owns malformed protocol requests.
+  input.on("data", (line: string) => {
+    const request = readRequest(line);
+    if (!request) return;
+    if (selected && request.method === "tools/list" && request.id !== undefined)
+      pendingToolLists.add(request.id);
+    if (request.method === "tools/call") {
+      if (
+        selected &&
+        (typeof request.params?.name !== "string" ||
+          !selected.has(request.params.name))
+      ) {
+        if (request.id !== undefined)
+          failure(
+            request.id,
+            "The requested tool is not enabled for this invocation.",
+          );
+        return;
+      }
+      if (!takeToolAllowance()) {
+        if (request.id !== undefined) limitReceipt(request.id);
+        return;
       }
     }
-    child.stdin.write(`${line}\n`);
+    child.stdin.write(line + "\n");
   });
-  lines.on("close", () => child.stdin.end());
+  const stopServer = () => {
+    // A broken transport cannot drain pending work. Stop the owned server and
+    // release pipes that may also be held by descendants in the outer scope.
+    child.kill("SIGKILL");
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  };
+  input.once("close", () => {
+    if (inputFailed) stopServer();
+    else child.stdin.end();
+  });
+  const availableBytes = () => Math.min(2 * requestBytes, remainingOutput);
+  try {
+    for await (const line of mcpLines(child.stdout, availableBytes)) {
+      if (!writeLine(filterResponse(line))) await once(process.stdout, "drain");
+    }
+  } catch (error) {
+    if (!inputFailed) {
+      const message =
+        error instanceof Error &&
+        [invalidMcpOutput, oversizedMcpOutput].includes(error.message)
+          ? error.message
+          : "The MCP output stream failed.";
+      process.stderr.write(message + "\n");
+      process.exitCode = 1;
+      stopServer();
+      stopInput();
+    }
+  }
 } else {
   const tool =
     mode === "answer"
@@ -170,141 +309,152 @@ if (mode === "connection") {
       : {
           name: "read_evidence",
           description:
-            "Read saved run evidence. Expected answers require includeGold: true and are audited.",
+            "Read saved run evidence. Expected answers require includeGold: true and are audited. Use an attempt’s nextEventCursor as eventCursor to retrieve subsequent pages for that result.",
           inputSchema: {
             type: "object",
             properties: {
-              runId: { type: "string" },
-              resultId: { type: "string" },
+              runId: { type: "string", minLength: 1, maxLength: 200 },
+              resultId: { type: "string", minLength: 1, maxLength: 200 },
+              eventCursor: {
+                type: "integer",
+                minimum: 0,
+                maximum: Number.MAX_SAFE_INTEGER,
+              },
               includeGold: { type: "boolean", default: false },
             },
             required: ["runId"],
             additionalProperties: false,
           },
         };
-  let serial = Promise.resolve();
-  lines.on("line", (line) => {
-    serial = serial.then(async () => {
-      let request: {
-        id?: unknown;
-        method?: string;
-        params?: { name?: string; arguments?: Record<string, unknown> };
-      };
-      try {
-        if (line.length > 2_000_000) throw new Error();
-        request = JSON.parse(line);
-      } catch {
-        return;
-      }
-      if (request.id === undefined) return;
-      if (request.method === "initialize") {
-        reply(request.id, {
-          protocolVersion: "2024-11-05",
-          capabilities: { tools: {} },
-          serverInfo: { name: `aeh-${mode}`, version: "1.0.0" },
-        });
-        return;
-      }
-      if (request.method === "ping") {
-        reply(request.id, {});
-        return;
-      }
-      if (request.method === "tools/list") {
-        reply(request.id, { tools: [tool] });
-        return;
-      }
-      if (
-        request.method !== "tools/call" ||
-        request.params?.name !== tool.name
-      ) {
-        failure(request.id, "Unknown method or tool.");
-        return;
-      }
-      try {
-        const args = request.params.arguments ?? {};
-        if (mode === "answer") {
-          try {
-            await access(process.argv[3]!);
-            recordedReceipt(request.id);
-            return;
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-          }
-          if (!Object.hasOwn(args, "answer") || Object.keys(args).length !== 1)
-            throw new Error("Provide exactly one answer value.");
-          if (answerFormat) {
-            const validation = validateSubmittedAnswer(
-              answerFormat,
-              jsonSchema.parse(args.answer),
-            );
-            if (!validation.ok) {
-              await writeFile(
-                `${process.argv[3]!}.rejection.json`,
-                JSON.stringify({
-                  error: validation.error,
-                  answer: args.answer,
-                }),
-                "utf8",
-              );
-              reply(request.id, {
-                isError: true,
-                content: [
-                  {
-                    type: "text",
-                    text: `${validation.error ?? "The answer does not match the public format."} Correct the answer format and call submit_answer again. No answer was recorded.`,
-                  },
-                ],
-              });
-              return;
-            }
-          }
-          await writeFile(
-            process.argv[3]!,
-            JSON.stringify({ answer: args.answer }),
-            { flag: "wx" },
-          );
-          reply(request.id, {
-            content: [{ type: "text", text: "Answer recorded." }],
-          });
-        } else {
-          const response = await fetch(process.env.AEH_EVIDENCE_URL!, {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${process.env.AEH_EVIDENCE_TOKEN}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify(args),
-            signal: AbortSignal.timeout(30_000),
-          });
-          if (!response.ok) throw new Error("Evidence request was rejected.");
-          const evidence = await response.text();
-          reply(request.id, { content: [{ type: "text", text: evidence }] });
-        }
-      } catch (error) {
-        if (
-          mode === "answer" &&
-          (error as NodeJS.ErrnoException).code === "EEXIST"
-        ) {
+  async function rejectSubmission(
+    id: unknown,
+    error: string,
+    answer?: unknown,
+  ) {
+    await writeFile(
+      process.argv[3]! + ".rejection.json",
+      JSON.stringify({ error, answer }),
+      "utf8",
+    );
+    toolError(
+      id,
+      error +
+        " Correct the answer format and call submit_answer again. No answer was recorded.",
+    );
+  }
+  for await (const line of input) {
+    const request = readRequest(line);
+    if (request?.id === undefined) continue;
+    if (request.method === "initialize") {
+      reply(request.id, {
+        protocolVersion: "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: `aeh-${mode}`, version: "1.0.0" },
+      });
+      continue;
+    }
+    if (request.method === "ping") {
+      reply(request.id, {});
+      continue;
+    }
+    if (request.method === "tools/list") {
+      reply(request.id, { tools: [tool] });
+      continue;
+    }
+    if (request.method !== "tools/call" || request.params?.name !== tool.name) {
+      failure(request.id, "Unknown method or tool.");
+      continue;
+    }
+    try {
+      const args = request.params.arguments ?? {};
+      if (mode === "answer") {
+        try {
+          await access(process.argv[3]!);
           recordedReceipt(request.id);
-          return;
+          continue;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+      }
+      if (!takeToolAllowance()) {
+        limitReceipt(request.id);
+        continue;
+      }
+      if (mode === "answer") {
+        if (!Object.hasOwn(args, "answer") || Object.keys(args).length !== 1) {
+          await rejectSubmission(
+            request.id,
+            "Provide exactly one answer value.",
+          );
+          continue;
+        }
+        const parsed = jsonSchema.safeParse(args.answer);
+        if (!parsed.success) {
+          await rejectSubmission(
+            request.id,
+            "Provide finite JSON numbers that retain their precision. Quote exact values as strings when supported.",
+          );
+          continue;
+        }
+        if (answerFormat) {
+          const validation = validateSubmittedAnswer(answerFormat, parsed.data);
+          if (!validation.ok) {
+            await rejectSubmission(
+              request.id,
+              validation.error ??
+                "The answer does not match the public format.",
+              parsed.data,
+            );
+            continue;
+          }
+        }
+        // Publish exclusively only after the write completes. A failed write
+        // must never leave a partial file that looks like a sealed answer.
+        const file = process.argv[3]!;
+        const staging = file + "." + randomUUID();
+        try {
+          await writeFile(staging, JSON.stringify({ answer: parsed.data }), {
+            flag: "wx",
+            mode: 0o600,
+          });
+          await link(staging, file);
+        } finally {
+          await rm(staging, { force: true });
         }
         reply(request.id, {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text:
-                error instanceof Error &&
-                error.message === "Provide exactly one answer value."
-                  ? error.message
-                  : "The request could not be completed.",
-            },
-          ],
+          content: [{ type: "text", text: recordedAnswerReceipt }],
         });
+      } else {
+        const query = researchEvidenceSchema.safeParse(args);
+        if (!query.success) {
+          toolError(
+            request.id,
+            "Invalid evidence request. Check runId, resultId, eventCursor and includeGold. Omit resultId to request all results.",
+          );
+          continue;
+        }
+        const response = await fetch(process.env.AEH_EVIDENCE_URL!, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${process.env.AEH_EVIDENCE_TOKEN}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(query.data),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.ok) throw new Error("Evidence request was rejected.");
+        const evidence = await response.text();
+        reply(request.id, { content: [{ type: "text", text: evidence }] });
       }
-    });
-  });
-  lines.on("close", () => {
-    void serial;
-  });
+    } catch (error) {
+      if (
+        mode === "answer" &&
+        (error as NodeJS.ErrnoException).code === "EEXIST"
+      ) {
+        recordedReceipt(request.id);
+        continue;
+      }
+      toolError(request.id, "The request could not be completed.");
+    }
+  }
 }

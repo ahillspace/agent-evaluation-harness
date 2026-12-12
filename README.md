@@ -33,6 +33,8 @@ npm start
 Open [the local workspace](http://127.0.0.1:4381).
 The default workspace directory is `.aeh`.
 Set `AEH_DATA_DIRECTORY` to choose another directory, or `PORT` to choose another server port.
+Keep the workspace outside `web-dist`, which the web build clears.
+If you previously saved a workspace there, stop the engine, move the entire workspace outside the build output and update `AEH_DATA_DIRECTORY` before rebuilding.
 Only one engine can own a workspace at a time.
 
 For a local provider harness, install its CLI separately and make it available on `PATH`.
@@ -60,7 +62,9 @@ An empty tool selection provides no Tableau tools.
 Connected harnesses receive the selected MCP tool definitions, server instructions, results, and available read-only resource context through their native client interfaces.
 Configured execution limits and native client capabilities still apply.
 Built-in Bedrock reports unsupported media as an execution error rather than silently discarding it.
-The agent receives question text, public context, and published answer requirements; expected values remain private.
+Managed agents receive the question, public context and published answer requirements.
+HTTP agents receive only the fields in their request mapping.
+Expected values remain private in both cases.
 
 Each run freezes its selected questions, target configuration, evaluator, and limits.
 A run does not freeze a live datasource, so source changes can affect later comparisons.
@@ -78,7 +82,10 @@ Accuracy means correct answers divided by completed correct-or-incorrect judgmen
 Completion, judgment coverage, execution failures, and unavailable judgments remain separate.
 Research uses a fixed eligible question count and rejects reduced coverage, so failed questions cannot improve selection by shrinking the denominator.
 
-Performance separates **Input tokens (uncached)**, **Output tokens (generated)**, and **Cache tokens (reused input)**.
+Each Run leads with correct answers, input tokens, output tokens, model calls, mean answer time, and tool errors.
+**Input tokens** count every prompt token sent on every model call: new input, cache writes, and cache reads.
+The Summary expands into Tokens, Tools, Time, Reliability, and Researcher and judges sections.
+Token classes appear exactly as each provider reports them, and a class the provider does not report shows as Not reported rather than zero.
 Reported subtotals remain visible while other requests are pending or lack usage reports.
 Repeated conversation context counts each time the provider processes it, so a run can use more tokens than one question's context limit.
 
@@ -133,6 +140,8 @@ Configuration exports use credential placeholders and omit the question bank and
 
 Run `npm run dev` and `npm run dev:web` in separate terminals.
 The development interface uses port 5181 and forwards API requests to port 4381.
+If you use a custom workspace, set the same `AEH_DATA_DIRECTORY` in both terminals so the development server excludes its files.
+Also set it when running `npm run format`, `npm run format:check` or `npm run validate` so Prettier skips that workspace.
 
 Run `npm run validate` for formatting, architecture boundaries, types, lint, tests, and the production build.
 Ordinary tests use local fixtures and do not spend model tokens.

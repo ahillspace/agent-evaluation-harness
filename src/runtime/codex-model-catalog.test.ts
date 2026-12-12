@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { CodexNativeCatalog } from "./codex-model-catalog.js";
+import { CodexModelCatalog } from "./codex-model-catalog.js";
 import type { ProcessSupervisor } from "./process-supervisor.js";
 
 it("copies installed model metadata and changes only native tool exposure, with an isolated catalog per invocation", async () => {
@@ -33,9 +33,10 @@ it("copies installed model metadata and changes only native tool exposure, with 
       timedOut: false,
       outputLimited: false,
     }));
-  const catalogs = new CodexNativeCatalog({ run }, directory);
+  const catalogs = new CodexModelCatalog({ run }, directory);
   try {
     const first = await catalogs.prepare({
+      codeMode: false,
       model: "fixture",
       directory,
       timeoutMs: 1000,
@@ -70,13 +71,19 @@ it("copies installed model metadata and changes only native tool exposure, with 
     expect(provenance.sourceSha256).toMatch(/^[0-9a-f]{64}$/);
     expect(provenance.nativeSha256).toMatch(/^[0-9a-f]{64}$/);
     await catalogs.prepare({
+      codeMode: false,
       model: "fixture",
       directory: path.join(directory, "second"),
       timeoutMs: 1000,
     });
     expect(run).toHaveBeenCalledTimes(2);
     await expect(
-      catalogs.prepare({ model: "unknown", directory, timeoutMs: 1000 }),
+      catalogs.prepare({
+        model: "unknown",
+        codeMode: false,
+        directory,
+        timeoutMs: 1000,
+      }),
     ).rejects.toThrow("No installed Codex model metadata for unknown");
     expect(original.models[0]!.tool_mode).toBe("code_mode_only");
   } finally {
@@ -97,12 +104,62 @@ it("rejects incomplete catalog exports instead of silently leaving Code Mode ena
   const directory = await mkdtemp(path.join(tmpdir(), "aeh-invalid-catalog-"));
   try {
     await expect(
-      new CodexNativeCatalog({ run }, directory).prepare({
+      new CodexModelCatalog({ run }, directory).prepare({
+        codeMode: false,
         model: "fixture",
         directory,
         timeoutMs: 1000,
       }),
     ).rejects.toThrow("invalid bundled model catalog");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("pins Code Mode for direct models and suppresses model-specific host tools without inventing new model IDs", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "aeh-codex-code-"));
+  const source = {
+    models: [
+      {
+        slug: "direct",
+        apply_patch_tool_type: "freeform",
+        experimental_supported_tools: ["clock"],
+        context_window: 128,
+      },
+    ],
+  };
+  const run = vi
+    .fn<ProcessSupervisor["run"]>()
+    .mockImplementation(async (spec) => ({
+      exitCode: 0,
+      durationMs: 1,
+      stdout: spec.args.includes("--version")
+        ? "codex-cli fixture"
+        : JSON.stringify(source),
+      stderr: "",
+      interrupted: false,
+      timedOut: false,
+      outputLimited: false,
+    }));
+  const catalogs = new CodexModelCatalog({ run }, directory);
+  try {
+    for (const model of ["direct", "unbundled"]) {
+      const file = await catalogs.prepare({
+        model,
+        codeMode: true,
+        directory,
+        timeoutMs: 1000,
+      });
+      expect(JSON.parse(await readFile(file, "utf8")).models).toEqual([
+        {
+          slug: "direct",
+          tool_mode: "code_mode_only",
+          apply_patch_tool_type: null,
+          experimental_supported_tools: [],
+          context_window: 128,
+        },
+      ]);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

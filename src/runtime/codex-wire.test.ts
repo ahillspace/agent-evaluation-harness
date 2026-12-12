@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildHarnessCommand, record } from "./harness.js";
 import { createProcessSupervisor } from "./platform.js";
-import { CodexNativeCatalog } from "./codex-model-catalog.js";
+import { CodexModelCatalog } from "./codex-model-catalog.js";
 import type { Json } from "../contracts.js";
 
 // Requires installed Codex; the only model endpoint is a rejecting loopback fixture.
@@ -96,15 +96,17 @@ it.skipIf(process.env.AEH_LOCAL_CODEX_WIRE !== "1").each([true, false])(
           nullable: false,
         }),
       );
-      const codexNativeCatalogPath = !codeMode
-        ? await new CodexNativeCatalog(supervisor, directory).prepare({
-            model: "gpt-6-luna",
-            directory,
-            timeoutMs: 15_000,
-          })
-        : undefined;
+      const codexCatalogPath = await new CodexModelCatalog(
+        supervisor,
+        directory,
+      ).prepare({
+        model: "gpt-6-luna",
+        codeMode,
+        directory,
+        timeoutMs: 15_000,
+      });
       const command = buildHarnessCommand({
-        codexNativeCatalogPath,
+        codexCatalogPath,
         agent: {
           harness: "codex",
           model: "gpt-6-luna",
@@ -148,9 +150,12 @@ it.skipIf(process.env.AEH_LOCAL_CODEX_WIRE !== "1").each([true, false])(
       expect(requests).toHaveLength(codeMode ? 1 : 3);
       const definitions: Record<string, unknown>[] = [];
       const toolNames: unknown[] = [];
+      const descriptions: string[] = [];
       const visit = (value: unknown) => {
         if (Array.isArray(value)) value.forEach(visit);
         else if (record(value)) {
+          if (value.name && typeof value.description === "string")
+            descriptions.push(value.description);
           if (value.name)
             toolNames.push({ type: value.type, name: value.name });
           if (value.type === "function" && value.name === "lookup")
@@ -177,7 +182,16 @@ it.skipIf(process.env.AEH_LOCAL_CODEX_WIRE !== "1").each([true, false])(
       });
       const input = JSON.stringify(requests[0]);
       expect(input).toContain("SERVER_CONTEXT_MARKER");
+      const offered = toolNames
+        .filter(record)
+        .filter((tool) => tool.type !== "namespace")
+        .map((tool) => tool.name)
+        .sort();
       if (codeMode) {
+        expect(offered).toEqual(["exec", "lookup", "wait"]);
+        expect(descriptions.join("\n")).not.toMatch(
+          /apply_patch|spawn_agent|list_agents|request_user_input|send_message_to_user_async/,
+        );
         expect(input).toContain("mcp__answer__submit_answer");
         expect(input).toMatch(/answer:\s*number/);
       } else {
@@ -199,13 +213,7 @@ it.skipIf(process.env.AEH_LOCAL_CODEX_WIRE !== "1").each([true, false])(
           required: ["answer"],
         });
         expect(input).not.toContain("functions.exec");
-        expect(
-          toolNames
-            .filter(record)
-            .filter((tool) => tool.type !== "namespace")
-            .map((tool) => tool.name)
-            .sort(),
-        ).toEqual([
+        expect(offered).toEqual([
           "list_mcp_resource_templates",
           "list_mcp_resources",
           "lookup",

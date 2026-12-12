@@ -5,14 +5,19 @@ import type {
   BankSummary,
   BankDetail,
   EvaluatorRevision,
-  RuntimeCatalog,
   WorkspaceView,
 } from "../contracts.js";
+import { judgeEvidenceRequirement } from "../contracts/answer-only-judge.js";
 import type { SetupDraftProps } from "./setup-types.js";
-import { ModelFields, RoleProvider } from "./model-fields.js";
+import {
+  type ModelCatalog,
+  ModelFields,
+  RoleProvider,
+} from "./model-fields.js";
 import { Field } from "./ui.js";
 import { JevConfiguration } from "./jev-configuration.js";
-import { toggleJev } from "./drafts.js";
+import { judgeSystemPrompt, toggleJev } from "./drafts.js";
+import { JudgeInstructions } from "./judge-instructions.js";
 
 export function EvaluationSettings({
   draft,
@@ -23,15 +28,17 @@ export function EvaluationSettings({
   evaluatorRevisions,
   connections,
   bankDetail,
-  refreshBank,
 }: SetupDraftProps & {
-  catalog?: RuntimeCatalog;
+  catalog?: ModelCatalog;
   bankRecord?: BankSummary;
   evaluatorRevisions: EvaluatorRevision[];
   connections: WorkspaceView["connections"];
   bankDetail?: BankDetail;
-  refreshBank: () => void;
 }) {
+  const canOmitRequirement =
+    draft.judgeEvidenceRequirement === undefined ||
+    (draft.originalJudge &&
+      draft.originalJudge.evidenceRequirement === undefined);
   return (
     <>
       <div className="form-grid">
@@ -76,8 +83,9 @@ export function EvaluationSettings({
           <input
             aria-label="Question timeout"
             type="number"
-            min="1"
-            max="3600"
+            min={draft.targetKind === "external" ? 1 : 0.1}
+            max={draft.targetKind === "external" ? 600 : 3600}
+            step="0.001"
             value={draft.timeoutSeconds}
             onChange={(event) =>
               set("timeoutSeconds", Number(event.target.value))
@@ -138,22 +146,40 @@ export function EvaluationSettings({
       {draft.judge && (
         <Field
           label="Judge evidence requirements"
-          help="External agents provide answers only. Internal actions cannot be inferred from missing traces."
+          help="The judge compares the answer with the reference. It receives no internal activity. External agents require answer-only judging."
         >
           <select
             aria-label="Judge evidence requirements"
-            value={draft.judgeEvidenceRequirement}
+            value={draft.judgeEvidenceRequirement ?? ""}
             onChange={(event) =>
               set(
                 "judgeEvidenceRequirement",
-                event.target.value as typeof draft.judgeEvidenceRequirement,
+                (event.target.value ||
+                  undefined) as typeof draft.judgeEvidenceRequirement,
               )
             }
           >
+            {canOmitRequirement && (
+              <option value="">
+                {judgeEvidenceRequirement({
+                  instructions: draft.judgeInstructions,
+                  agent: {
+                    systemPrompt: judgeSystemPrompt(
+                      draft.originalJudge,
+                      draft.judgeInstructions,
+                    ),
+                  },
+                }) === "answer"
+                  ? "No declaration (answer only)"
+                  : "No declaration (unspecified)"}
+              </option>
+            )}
             <option value="answer">Answer evidence only</option>
-            <option value="internal-activity">
-              Internal activity required
-            </option>
+            {draft.judgeEvidenceRequirement === "internal-activity" && (
+              <option value="internal-activity" disabled>
+                Internal activity unavailable. Choose answer evidence.
+              </option>
+            )}
             <option value="unspecified">Unspecified</option>
           </select>
         </Field>
@@ -168,14 +194,11 @@ export function EvaluationSettings({
             onHarness={(value) => set("judgeHarness", value)}
             onModel={(value) => set("judgeModel", value)}
           />
-          <Field label="Judge instructions">
-            <textarea
-              aria-label="Judge instructions"
-              rows={4}
-              value={draft.judgeInstructions}
-              onChange={(event) => set("judgeInstructions", event.target.value)}
-            />
-          </Field>
+          <JudgeInstructions
+            original={draft.originalJudge}
+            value={draft.judgeInstructions}
+            onChange={(value) => set("judgeInstructions", value)}
+          />
           <RoleProvider
             harness={draft.judgeHarness}
             label="Judge authentication"
@@ -201,7 +224,11 @@ export function EvaluationSettings({
                 onChange={(value) => set("judgeSettings", value)}
                 guide={modelSettingsGuide(draft.judgeHarness)}
                 validate={(value) => {
-                  validateModelSettings(draft.judgeHarness, value);
+                  validateModelSettings(
+                    draft.judgeHarness,
+                    value,
+                    draft.judgeModel,
+                  );
                 }}
               />
             </Field>
@@ -230,7 +257,6 @@ export function EvaluationSettings({
           onChange={(value) => set("jevSelection", value)}
           connections={connections}
           bank={bankDetail}
-          onPublished={refreshBank}
         />
       )}
     </>

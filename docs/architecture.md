@@ -64,25 +64,39 @@ They contain no question bank, expected answers, evaluator golds, or private sec
 ## Storage and schema ownership
 
 `Database` exposes a typed record map and indexed queries scoped by Run, result, bank, session, or status.
-SQLite constraints reject changes to published revisions, manifests, and completed attempt evidence.
-Score publication can change from preview to published; assessment contents remain fixed.
-The database records schema version 5 and rejects a newer unknown version.
+SQLite constraints reject changes to published revisions, manifests, and settled attempt evidence.
+A score set can move from preview to published while its assessments and reference revision remain fixed.
+The database records schema version 7 and rejects a newer unknown version.
 The transactional migration from version 1 preserves existing records and idempotency keys while adding classification records.
 Version 3 extends blueprint immutability to target settings without rewriting existing record bytes.
 Version 4 adds a durable workspace identity used to isolate browser drafts without changing existing Run evidence.
 Version 5 adds named assessment passes and bank findings through a transactional record-table migration.
+Version 6 stores per-judgment checkpoints and seals settled attempts and score sets, including their corrected references.
+Version 7 freezes the attempt linked to a bank finding and stores deeply nested judgment evidence as tagged JSON text when the enclosing pass or score set would exceed SQLite's nesting limit.
+Detailed reads restore the full JSON value, including for checkpoints recovered from version 6.
+New hashes use locale-independent key ordering.
+Updates preserve unchanged legacy fields in their stored order, and historical answer hashes can be checked against the original output bytes.
+Older idempotency records contain only hashes, so replay can check the current and US English collation orders but cannot reconstruct every original locale.
+The browser draft namespace combines the durable catalog identity with its canonical location so an independent copy cannot inherit another workspace's draft.
+On POSIX systems new workspaces, catalogs and answer artifacts use owner-only permissions.
+Existing directories and catalogs retain their permissions.
 Future schema changes require an explicit transactional migration and recovery tests.
 An exclusive SQLite transaction in a separate ownership file provides a crash-released local lock.
 The ownership file contains no product records.
 
 Run startup reconciles unfinished attempts before admitting work.
 It also recovers missing deterministic assessments from sealed completed answers without another target or judge call.
+A terminal Run's original pass stays provisional until the eligible answers have their assessment outcomes.
+Reads reconcile older prematurely sealed originals with recovered grades while preserving their stored bytes and the selected pass.
 Evidence finalization uses a staging file and an atomic rename before saving its hash in SQLite.
 Unreferenced staging files never become grading input.
 
 ## Observation queries
 
 Workspace queries return catalog summaries and paginated Run summaries.
+SQLite returns the latest bank count and revision number without sending reference rows to the application.
+Run lists use frozen pass counts when available and read judgments for active checkpoints or legacy corrections.
+An original judge request remains pending until its attempt appears in the Run's assessed attempts.
 Initial Run reads include the frozen manifest; live observation reads omit that immutable payload.
 SQL projections remove transcripts, custom grading details, and evaluator code before deserializing observation summaries.
 Event previews are bounded and use durable cursors.
@@ -174,6 +188,9 @@ It excludes banks, gold answers, transcripts, and prior configuration history.
 The researcher requests evidence explicitly through a restricted read interface.
 Gold retrieval creates an audit event.
 Each later turn resumes the exact provider conversation ID.
+An empty, settled Bedrock checkpoint receives the initial instructions on that same conversation after interruption.
+An unresolved evidence helper shutdown halts new work while preserving the received decision and usage for recovery.
+Startup finishes a saved session cancellation on its current child after recovering resources.
 Context exhaustion or unavailable continuity stops the session without silently creating another conversation.
 Each provider invocation and its pending input are checkpointed before admission.
 Provider-native cumulative usage is counted once per conversation.
@@ -261,17 +278,23 @@ Score sets and per-request classification records remain detailed evidence behin
 Published deterministic rescoring appears in the same pass list.
 
 Every pass freezes its evaluator, reference revision, optional judge configuration, eligible result slots, exclusions, and source lineage.
-The service checkpoints judgments before further admissions and seals a completed pass against mutation.
+While a pass runs, SQLite stores each changed judgment separately from the frozen configuration and starting judgments.
+Live reads apply these checkpoints, including requests saved before provider admission.
+Each saved Jev request links to its pass slot in the transaction that creates the classification record.
+The service saves each result before further admissions, then seals the assembled pass and clears its checkpoints in one transaction.
 Restart marks unfinished passes interrupted without repeating potentially billable requests.
 Retry creates a new pass, carries successful judgments forward, and evaluates only failed or unfinished judgments with sealed target answers.
 Completed abstentions and failed target executions do not become automatic judge retries.
+Incompatible evidence requires a new assessment with compatible settings.
+Findings can link to a named saved-answer pass once it finishes.
+Automatic Jev reference findings are published in the same transaction that seals a completed or interrupted pass, including during recovery.
 No assessment operation invokes the target agent.
 
 Human derivation copies the entire parent judgment set and records reviewer, note, previous judgment, and timestamp for each edited result.
 Failed executions accept notes, explicit exclusions, or an explicit incorrect human verdict with a reason.
 That verdict assesses the failure to answer, preserves the failed attempt and its error, and never creates a submitted answer or a model judge result.
 Correct verdicts still require completed, sealed answer evidence; pending and active executions cannot receive a correctness override.
-Reviewing a paused original creates an immutable parent snapshot before the derived review.
+Reviewing or retrying a paused original creates an immutable parent snapshot.
 Pass exports include frozen references and judge request, response, error, and evidence-hash provenance when available.
 Observation projections omit raw requests, responses, and reference payloads; deliberate pass reads retrieve them.
 
@@ -293,12 +316,24 @@ Performance queries keep target, researcher, and judge usage separate.
 Each field preserves its reported subtotal and counts pending and unreported invocations separately.
 A field is unknown when invocations exist but none report that field; no invocations produce zero.
 Stored `inputTokens` includes cached input and remains the budget-accounting total.
-Presentation uses explicit uncached input, generated output, and reused cache fields.
-Uncached input is derived per invocation only when both inclusive input and a valid cache count exist.
+Presentation labels inclusive input as input tokens and never derives a merged uncached class.
 Older target attempts recover cache from bounded provider usage events only when normalized input and output exactly match sealed usage.
+For pre-v6 OpenCode targets, research budgets and performance reports use the exact sum of recorded step costs only when those steps reproduce the stored charge under the original calculation and match the sealed token counts.
+Missing costs remain unknown, and the sealed evidence stays unchanged.
 Recovery reads at most 4,096 usage events and 1 MiB per attempt, with a 1,000-entry least-recently-used cache for settled attempts.
+Research admission retains exact historical OpenCode subtotals for up to 128 runs once their pre-v6 attempts have all settled.
+New attempts on a resumed run count separately from that fixed subtotal.
 Missing or inconsistent breakdowns remain unreported, and sealed evidence is never rewritten.
 Strict budget accounting remains separate from partial display totals.
+The run metric catalog is projected only for one Run's detail, through `runs.get` and `runs.observe`, so lists and comparisons never read transcripts.
+The runtime's `summarizeActivity` port reads one sealed provider transcript into provider-neutral token classes, per-call prompt classes, and tool calls; it starts no process.
+Claude model calls are distinct assistant message identifiers, output comes from the result event, and OpenCode steps and built-in Bedrock responses each count as one call.
+Codex reports usage per turn, so its model call count remains unreported.
+When Codex includes a cache write count, the projection subtracts both cache reads and writes from inclusive input to obtain new input.
+The application accepts a transcript's token classes and per-call data only when its prompt classes sum to the sealed input and its output matches the sealed output.
+Tool calls are counted per tool and split into connection tools and harness or client tools by the bridge that served them.
+Connection tool errors are classified as schema validation, authentication, or query errors; harness tool errors stay separate.
+Projected activity for settled attempts is cached in a bounded least-recently-used map of 20,000 attempts.
 Copied judgments share a physical judgment identifier, so a retry does not double-count successful requests.
 Research conversation usage contributes per-turn increments rather than repeatedly counting cumulative totals.
 Bank findings link question revisions to saved Run evidence and preserve explicit accept or dismiss decisions.

@@ -1,9 +1,21 @@
 import type { Json, RuntimeEvent } from "../../contracts.js";
-import { jsonSchema } from "../../contracts/json.js";
 import {
+  fitsJsonDepth,
+  jsonSchema,
+  sqliteJsonDepth,
+} from "../../contracts/json.js";
+import { assertUniqueJsonMembers } from "../../contracts/json-members.js";
+import {
+  JsonNumberError,
+  parseExactJson,
+} from "../../contracts/json-numbers.js";
+import {
+  httpRequestLimit,
   httpTargetSchema,
+  isHttpHeaderValue,
   type HttpTargetConfig,
 } from "../../contracts/http-target.js";
+import { postOnce, readResponse } from "../http-transport.js";
 import {
   buildHttpRequest,
   extractHttpAnswer,
@@ -16,7 +28,7 @@ export class HttpTargetFailure extends Error {
     message: string,
     public readonly remoteCompletion: "not-dispatched" | "unknown",
     public readonly evidence?: {
-      request: Json;
+      request?: Json;
       startedAt: string;
       finishedAt: string;
       httpStatus?: number;
@@ -39,6 +51,7 @@ export interface HttpTargetInput extends HttpPublicInput {
   configuration: HttpTargetConfig;
   credential?: string;
   timeoutMs: number;
+  deadlineAt?: number;
   maxOutputBytes: number;
   signal: AbortSignal;
   onDispatch(): Promise<void>;
@@ -52,29 +65,47 @@ function containsCredential(value: Json, credential: string): boolean {
       key.includes(credential) || containsCredential(item, credential),
   );
 }
+
 export async function executeHttpTarget(
   input: HttpTargetInput,
 ): Promise<HttpTargetResult> {
   let dispatched = false;
-  let request: Json | undefined;
+  let screenedRequest: Json | undefined;
   let httpStatus: number | undefined;
   const startedAt = new Date().toISOString();
-  const timeout = AbortSignal.timeout(input.timeoutMs);
-  const signal = AbortSignal.any([input.signal, timeout]);
-  const failure = (code: string, message: string) =>
-    new HttpTargetFailure(
+  const deadline = input.deadlineAt ?? performance.now() + input.timeoutMs;
+  // Direct invocations supply only a duration. Registry calls already carry a timed signal.
+  const timeout =
+    input.deadlineAt === undefined
+      ? AbortSignal.timeout(input.timeoutMs)
+      : undefined;
+  const signal = timeout
+    ? AbortSignal.any([input.signal, timeout])
+    : input.signal;
+  const failure = (code: string, message: string) => {
+    const summary = {
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+    };
+    const evidence =
+      screenedRequest === undefined
+        ? summary
+        : { ...summary, request: screenedRequest };
+    return new HttpTargetFailure(
       code,
       message,
       dispatched ? "unknown" : "not-dispatched",
-      request === undefined
-        ? undefined
-        : {
-            request,
-            startedAt,
-            finishedAt: new Date().toISOString(),
-            ...(httpStatus === undefined ? {} : { httpStatus }),
-          },
+      Buffer.byteLength(JSON.stringify(evidence)) <= input.maxOutputBytes
+        ? evidence
+        : summary,
     );
+  };
+  const checkDeadline = () => {
+    signal.throwIfAborted();
+    if (performance.now() >= deadline)
+      throw failure("timeout", "The request deadline expired.");
+  };
   try {
     signal.throwIfAborted();
     const configuration = httpTargetSchema.parse(input.configuration);
@@ -86,88 +117,69 @@ export async function executeHttpTarget(
         "credential_leak",
         "Public endpoint configuration contains a configured credential.",
       );
-    request = buildHttpRequest(configuration, input);
+    const request = buildHttpRequest(configuration, input);
     const serialized = JSON.stringify(request);
     if (
-      Buffer.byteLength(serialized) > Math.min(1_048_576, input.maxOutputBytes)
+      Buffer.byteLength(serialized) >
+      Math.min(httpRequestLimit, input.maxOutputBytes)
     )
       throw failure("request_too_large", "The request exceeds its byte limit.");
     if (input.credential && containsCredential(request, input.credential)) {
-      request = undefined;
       throw failure(
         "credential_leak",
         "The request contains a configured credential.",
       );
     }
-    const headers = new Headers({
-      ...configuration.headers,
-      "Content-Type": "application/json",
-    });
+    const headers = { ...configuration.headers };
     if (configuration.authentication.kind !== "none") {
-      if (!input.credential || /[\r\n\0]/u.test(input.credential))
+      if (!input.credential || !isHttpHeaderValue(input.credential))
         throw failure(
           "credentials_unavailable",
           "A valid endpoint credential is required.",
         );
-      headers.set(
-        configuration.authentication.kind === "bearer"
-          ? "Authorization"
-          : configuration.authentication.header,
-        configuration.authentication.kind === "bearer"
-          ? `Bearer ${input.credential}`
-          : input.credential,
-      );
+      if (configuration.authentication.kind === "bearer")
+        headers.Authorization = `Bearer ${input.credential}`;
+      else headers[configuration.authentication.header] = input.credential;
     }
+    screenedRequest = request;
+    checkDeadline();
     await input.onDispatch();
-    signal.throwIfAborted();
+    checkDeadline();
     dispatched = true;
     input.onEvent({
       type: "request.dispatched",
       message: "Request sent. Remote completion is not yet known.",
     });
-    const response = await fetch(configuration.endpoint, {
-      method: "POST",
+    const response = await postOnce(
+      configuration.endpoint,
       headers,
-      body: serialized,
-      redirect: "manual",
-      credentials: "omit",
+      serialized,
       signal,
-    });
-    httpStatus = response.status;
-    if (!response.ok || response.status === 202 || response.status === 204) {
-      await response.body?.cancel();
+    );
+    httpStatus = response.statusCode;
+    if (
+      !httpStatus ||
+      httpStatus < 200 ||
+      httpStatus >= 300 ||
+      httpStatus === 202 ||
+      httpStatus === 204
+    ) {
+      response.destroy();
       throw failure(
-        "http_error",
-        `The endpoint returned unsupported HTTP status ${response.status}.`,
+        httpStatus === 401 ? "authentication_failed" : "http_error",
+        `The endpoint returned unsupported HTTP status ${httpStatus}.`,
       );
     }
-    const reader = response.body?.getReader();
-    const chunks: Uint8Array[] = [];
-    let bytes = 0;
-    try {
-      if (reader)
-        while (true) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          bytes += chunk.value.byteLength;
-          if (bytes > Math.min(4_194_304, input.maxOutputBytes)) {
-            await reader.cancel();
-            throw failure(
-              "response_too_large",
-              "The endpoint response exceeds its byte limit.",
-            );
-          }
-          chunks.push(chunk.value);
-        }
-    } finally {
-      reader?.releaseLock();
-    }
-    signal.throwIfAborted();
+    const body = await readResponse(
+      response,
+      Math.min(4_194_304, input.maxOutputBytes),
+      signal,
+      failure,
+    );
+    checkDeadline();
     let text: string;
     try {
-      text = new TextDecoder("utf-8", { fatal: true }).decode(
-        Buffer.concat(chunks),
-      );
+      text = new TextDecoder("utf-8", { fatal: true }).decode(body);
     } catch {
       throw failure(
         "invalid_json",
@@ -181,13 +193,29 @@ export async function executeHttpTarget(
       );
     let parsed: Json;
     try {
-      parsed = jsonSchema.parse(JSON.parse(text));
-    } catch {
+      parsed = jsonSchema.parse(parseExactJson(text));
+    } catch (error) {
       throw failure(
         "invalid_json",
-        "The endpoint did not return a valid JSON response.",
+        error instanceof JsonNumberError
+          ? "A JSON number would lose precision. Return exact decimal values as strings."
+          : "The endpoint did not return a valid JSON response.",
       );
     }
+    try {
+      assertUniqueJsonMembers(text);
+    } catch {
+      throw failure(
+        "protocol_error",
+        "The endpoint returned duplicate JSON member names.",
+      );
+    }
+    // The response is nested inside the attempt, output and transport objects.
+    if (!fitsJsonDepth(parsed, sqliteJsonDepth - 3))
+      throw failure(
+        "protocol_error",
+        "The endpoint response is too deeply nested to save.",
+      );
     if (input.credential && containsCredential(parsed, input.credential))
       throw failure(
         "credential_leak",
@@ -202,6 +230,7 @@ export async function executeHttpTarget(
         "The configured answer field is missing from the endpoint response.",
       );
     }
+    checkDeadline();
     input.onEvent({
       type: "request.completed",
       message: "Answer received.",
@@ -222,7 +251,7 @@ export async function executeHttpTarget(
         "interrupted",
         "The harness stopped waiting. Dispatched remote work might continue.",
       );
-    if (timeout.aborted)
+    if (timeout?.aborted)
       throw failure(
         "timeout",
         "The request deadline expired. Dispatched remote work might continue.",

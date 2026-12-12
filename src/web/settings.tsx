@@ -1,12 +1,14 @@
 import { HARNESS_LABELS } from "../contracts/harnesses.js";
+import { canonical } from "../contracts/canonical.js";
+import { discoveryExpectation } from "./setup-discovery.js";
 import { ExternalAgentSettings } from "./external-agents.js";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import type {
   ConnectionRecord,
   RuntimeCatalog,
   WorkspaceView,
 } from "../contracts.js";
-import { command } from "./api.js";
+import { command, navigate } from "./api.js";
 import { ConnectionEditor } from "./connection-editor.js";
 import {
   Empty,
@@ -19,68 +21,119 @@ import {
   SectionIntro,
 } from "./ui.js";
 
+function checkKey(connection: ConnectionRecord) {
+  return canonical([
+    connection.hasCredentials,
+    discoveryExpectation(connection),
+  ]);
+}
+
 export function Settings({
   workspace,
   refresh,
+  section: requestedSection,
 }: {
   workspace: WorkspaceView;
   refresh: () => void;
+  section?: string;
 }) {
-  const [section, setSection] = useState<
-    "external" | "connections" | "harnesses"
-  >(() => {
-    const tab =
-      typeof window === "undefined"
-        ? "connections"
-        : window.location.hash.split("/")[2];
-    return tab === "external" || tab === "harnesses" ? tab : "connections";
-  });
+  const section =
+    requestedSection === "external" || requestedSection === "harnesses"
+      ? requestedSection
+      : "connections";
   const [runtime, setRuntime] = useState<RuntimeCatalog | undefined>(
     workspace.runtime,
   );
-  const [editing, setEditing] = useState<ConnectionRecord | "new" | null>(null);
+  // Reopening the same connection starts a distinct draft.
+  const [editing, setEditing] = useState<{
+    connection: ConnectionRecord | "new";
+  } | null>(null);
+  const openEditor = (connection: ConnectionRecord | "new") =>
+    setEditing({ connection });
   const [error, setError] = useState<unknown>(null);
   const [testing, setTesting] = useState("");
-  const [testResults, setTestResults] = useState<Record<string, unknown>>({});
-  const [discovering, setDiscovering] = useState(false);
-  const discover = async () => {
-    setDiscovering(true);
-    try {
-      setRuntime(await command("runtime.discover", {}));
-    } catch (cause) {
-      setError(cause);
-    } finally {
-      setDiscovering(false);
-    }
+  const check = useRef<{
+    id: string;
+    key: string;
+    controller: AbortController;
+  } | null>(null);
+  const [testResults, setTestResults] = useState<
+    Record<string, { key: string; result?: unknown; error?: unknown }>
+  >({});
+  const renderTest = (connection: ConnectionRecord) => {
+    const outcome = testResults[connection.id];
+    if (!outcome || outcome.key !== checkKey(connection)) return null;
+    if (outcome.error) return <ErrorNotice error={outcome.error} />;
+    return (
+      <details open className="disclosure">
+        <summary>Connection discovery</summary>
+        <JsonView value={outcome.result} />
+      </details>
+    );
   };
+  const [discovering, setDiscovering] = useState(false);
+  const [refreshVersion, setRefreshVersion] = useState(0);
   useEffect(() => {
     if (section !== "harnesses") return;
-    let current = true;
+    const controller = new AbortController();
     setDiscovering(true);
-    void command("runtime.discover", {})
+    setError(null);
+    void command("runtime.discover", {}, controller.signal)
       .then((value) => {
-        if (current) setRuntime(value);
+        if (!controller.signal.aborted) setRuntime(value);
       })
       .catch((cause) => {
-        if (current) setError(cause);
+        if (!controller.signal.aborted) setError(cause);
       })
       .finally(() => {
-        if (current) setDiscovering(false);
+        if (!controller.signal.aborted) setDiscovering(false);
       });
-    return () => {
-      current = false;
-    };
-  }, [section]);
-  const test = async (id: string) => {
-    setTesting(id);
-    setError(null);
-    try {
-      const result = await command("connections.test", { connectionId: id });
-      setTestResults((values) => ({ ...values, [id]: result }));
-    } catch (cause) {
-      setError(cause);
-    } finally {
+    return () => controller.abort();
+  }, [section, refreshVersion]);
+  useEffect(() => () => check.current?.controller.abort(), []);
+  const clearTest = (id: string) => {
+    if (check.current?.id === id) {
+      check.current.controller.abort();
+      check.current = null;
       setTesting("");
+    }
+    setTestResults((values) => {
+      const next = { ...values };
+      delete next[id];
+      return next;
+    });
+  };
+  useEffect(() => {
+    const pending = check.current;
+    if (!pending) return;
+    const current = workspace.connections.find(
+      (item) => item.id === pending.id,
+    );
+    if (!current || checkKey(current) !== pending.key) clearTest(pending.id);
+  }, [workspace.connections]);
+  const test = async (connection: ConnectionRecord) => {
+    const { id } = connection;
+    const key = checkKey(connection);
+    clearTest(id);
+    const controller = new AbortController();
+    check.current = { id, key, controller };
+    setTesting(id);
+    try {
+      const result = await command(
+        "connections.test",
+        { connectionId: id, expected: discoveryExpectation(connection) },
+        controller.signal,
+      );
+      if (!controller.signal.aborted)
+        setTestResults((values) => ({ ...values, [id]: { key, result } }));
+    } catch (error) {
+      if (!controller.signal.aborted)
+        setTestResults((values) => ({ ...values, [id]: { key, error } }));
+    } finally {
+      if (check.current?.controller === controller) {
+        check.current = null;
+        setTesting("");
+      }
     }
   };
   return (
@@ -90,7 +143,7 @@ export function Settings({
         description="Manage deployed agents, saved credentials, and local model access."
       >
         {section === "connections" && workspace.connections.length > 0 && (
-          <button className="button primary" onClick={() => setEditing("new")}>
+          <button className="button primary" onClick={() => openEditor("new")}>
             <Icon name="plus" />
             Add connection
           </button>
@@ -104,10 +157,7 @@ export function Settings({
       <Tabs
         label="Settings sections"
         value={section}
-        onChange={(value) => {
-          setSection(value);
-          window.location.hash = `/settings/${value}`;
-        }}
+        onChange={(value) => navigate(`/settings/${value}`)}
         items={[
           { value: "connections", label: "Connections" },
           { value: "harnesses", label: "Subscriptions & harnesses" },
@@ -115,7 +165,7 @@ export function Settings({
         ]}
       >
         {section === "external" && <ExternalAgentSettings />}
-        <ErrorNotice error={error} />
+        {section === "harnesses" && <ErrorNotice error={error} />}
         {section === "connections" && (
           <section className="panel">
             <div className="panel-heading">
@@ -127,6 +177,11 @@ export function Settings({
                 </p>
               </div>
             </div>
+            {workspace.connectionCleanupWarning && (
+              <p className="warning" role="alert">
+                {workspace.connectionCleanupWarning}
+              </p>
+            )}
             {workspace.connections.length ? (
               <div className="connection-grid">
                 {workspace.connections.map((connection) => (
@@ -168,7 +223,7 @@ export function Settings({
                     <span className="credential-note">
                       <Icon name="shield" size={14} />
                       {connection.hasCredentials
-                        ? "Credentials saved"
+                        ? "Credential reference saved. Access is checked on use."
                         : "No credentials saved"}
                     </span>
                     <div className="actions">
@@ -176,7 +231,7 @@ export function Settings({
                         className="button secondary"
                         disabled={!!testing}
                         onClick={() => {
-                          void test(connection.id);
+                          void test(connection);
                         }}
                       >
                         {testing === connection.id
@@ -190,17 +245,12 @@ export function Settings({
                       </button>
                       <button
                         className="text-button"
-                        onClick={() => setEditing(connection)}
+                        onClick={() => openEditor(connection)}
                       >
                         Edit
                       </button>
                     </div>
-                    {testResults[connection.id] !== undefined && (
-                      <details open className="disclosure">
-                        <summary>Connection discovery</summary>
-                        <JsonView value={testResults[connection.id]} />
-                      </details>
-                    )}
+                    {renderTest(connection)}
                   </article>
                 ))}
               </div>
@@ -210,7 +260,7 @@ export function Settings({
                 action={
                   <button
                     className="button primary"
-                    onClick={() => setEditing("new")}
+                    onClick={() => openEditor("new")}
                   >
                     Add connection
                   </button>
@@ -238,7 +288,7 @@ export function Settings({
                 className="button secondary"
                 disabled={discovering}
                 onClick={() => {
-                  void discover();
+                  setRefreshVersion((value) => value + 1);
                 }}
               >
                 {discovering ? "Discovering..." : "Refresh discovery"}
@@ -287,8 +337,11 @@ export function Settings({
                               : "opencode auth login"}
                         </code>{" "}
                         in your terminal for a subscribed account, or save a
-                        provider API key above. Discovery does not guarantee
-                        model entitlement.
+                        provider API key above.{" "}
+                        {harness.id === "claude"
+                          ? "Claude Code can also use a saved Bedrock connection. "
+                          : ""}
+                        Discovery does not guarantee model entitlement.
                       </p>
                     )}
                     {harness.models.length ? (
@@ -322,10 +375,11 @@ export function Settings({
       </Tabs>
       {editing && (
         <ConnectionEditor
-          connection={editing}
+          connection={editing.connection}
           onClose={() => setEditing(null)}
           onSaved={() => {
-            setEditing(null);
+            if (editing.connection !== "new") clearTest(editing.connection.id);
+            setEditing((current) => (current === editing ? null : current));
             refresh();
           }}
         />

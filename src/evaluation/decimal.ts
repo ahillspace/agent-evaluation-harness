@@ -49,23 +49,27 @@ export function compareDecimals(left: Json, right: Json): number {
 }
 
 /** Round exact decimals at half boundaries away from zero. */
+export function roundedDecimal(
+  value: Json,
+  places: number,
+): bigint | undefined {
+  const decimal = parseDecimal(value);
+  if (!decimal) return undefined;
+  if (decimal.scale <= places)
+    return decimal.coefficient * 10n ** BigInt(places - decimal.scale);
+  const divisor = 10n ** BigInt(decimal.scale - places);
+  const magnitude = abs(decimal.coefficient);
+  const rounded =
+    magnitude / divisor + ((magnitude % divisor) * 2n >= divisor ? 1n : 0n);
+  return decimal.coefficient < 0n ? -rounded : rounded;
+}
+
 export function roundedDecimalsMatch(
   left: Json,
   right: Json,
   places: number,
 ): boolean {
-  const round = (value: Json): bigint | undefined => {
-    const decimal = parseDecimal(value);
-    if (!decimal) return undefined;
-    if (decimal.scale <= places)
-      return decimal.coefficient * 10n ** BigInt(places - decimal.scale);
-    const divisor = 10n ** BigInt(decimal.scale - places);
-    const magnitude = abs(decimal.coefficient);
-    const rounded =
-      magnitude / divisor + ((magnitude % divisor) * 2n >= divisor ? 1n : 0n);
-    return decimal.coefficient < 0n ? -rounded : rounded;
-  };
-  const a = round(left),
-    b = round(right);
+  const a = roundedDecimal(left, places),
+    b = roundedDecimal(right, places);
   return a !== undefined && b !== undefined && a === b;
 }

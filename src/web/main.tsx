@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client";
+import { ExternalCatalogProvider } from "./external-catalog.js";
 import { useResource, useRoute } from "./api.js";
 import { Banks } from "./banks.js";
 import { Observe } from "./observe.js";
@@ -28,33 +29,44 @@ function App() {
       connected={!!workspace && !resource.error}
     >
       <ErrorNotice error={resource.error} />
-      {!workspace ? (
-        <div className="loading">Opening your workspace...</div>
-      ) : section === "/banks" ? (
-        <Banks workspace={workspace} refresh={resource.refresh} />
-      ) : pathname.startsWith("/observe/") ? (
-        <Observe
-          key={route}
-          runId={pathname.slice("/observe/".length)}
-          sessionId={params.get("session") ?? undefined}
-          refreshWorkspace={resource.refresh}
-          workspace={workspace}
-          initialResultId={params.get("result") ?? undefined}
-          initialAssessmentId={params.get("score") ?? undefined}
-        />
-      ) : section === "/results" ? (
-        <Results workspace={workspace} refresh={resource.refresh} />
-      ) : section === "/settings" ? (
-        <Settings workspace={workspace} refresh={resource.refresh} />
-      ) : (
-        <Setup
-          key={`${workspace.workspaceId ?? ""}:${route}`}
-          workspace={workspace}
-          refresh={resource.refresh}
-          sourceRunId={params.get("source") ?? undefined}
-          blueprintId={params.get("blueprint") ?? undefined}
-        />
-      )}
+      <ExternalCatalogProvider key={workspace?.workspaceId}>
+        {!workspace ? (
+          <div className="loading">Opening your workspace...</div>
+        ) : section === "/banks" ? (
+          <Banks
+            workspace={workspace}
+            refresh={resource.refresh}
+            selectedBankId={params.get("bank") ?? undefined}
+          />
+        ) : pathname.startsWith("/observe/") ? (
+          <Observe
+            key={route}
+            runId={pathname.slice("/observe/".length)}
+            initialAttemptId={params.get("attempt") ?? undefined}
+            refreshWorkspace={resource.refresh}
+            workspace={workspace}
+            initialResultId={params.get("result") ?? undefined}
+            initialAssessmentId={params.get("score") ?? undefined}
+          />
+        ) : section === "/results" ? (
+          <Results workspace={workspace} refresh={resource.refresh} />
+        ) : section === "/settings" ? (
+          <Settings
+            workspace={workspace}
+            refresh={resource.refresh}
+            section={pathname.split("/")[2]}
+          />
+        ) : (
+          <Setup
+            key={route}
+            workspace={workspace}
+            refresh={resource.refresh}
+            sourceRunId={params.get("source") ?? undefined}
+            blueprintId={params.get("blueprint") ?? undefined}
+            copyId={params.get("copy") ?? undefined}
+          />
+        )}
+      </ExternalCatalogProvider>
     </AppShell>
   );
 }

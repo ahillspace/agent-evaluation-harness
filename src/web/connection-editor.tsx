@@ -3,7 +3,7 @@ import { tableauConnectionGuide } from "./json-guides.js";
 import { useState } from "react";
 import type { ConnectionRecord, Json } from "../contracts.js";
 import { command } from "./api.js";
-import { objectJson } from "./drafts.js";
+import { tableauProcessSettings } from "../contracts/tableau-settings.js";
 import { ErrorNotice, Field, Modal } from "./ui.js";
 
 export function ConnectionEditor({
@@ -58,9 +58,9 @@ export function ConnectionEditor({
     ),
   );
   const [error, setError] = useState<unknown>(null);
-  const [pending, setPending] = useState(false);
+  const [pending, setPending] = useState<"save" | "delete" | null>(null);
   const save = async () => {
-    setPending(true);
+    setPending("save");
     setError(null);
     try {
       const settings: Record<string, Json> =
@@ -68,7 +68,7 @@ export function ConnectionEditor({
           ? {}
           : {
               ...(provider === "tableau"
-                ? objectJson(advanced)
+                ? tableauProcessSettings.parse(JSON.parse(advanced))
                 : {
                     authMode:
                       provider === "amazon-bedrock" ? "bearer" : authMode,
@@ -82,6 +82,7 @@ export function ConnectionEditor({
             };
       const saved = await command("connections.save", {
         id: initial?.id,
+        expectedRevision: initial?.revision,
         name,
         provider,
         settings,
@@ -98,7 +99,7 @@ export function ConnectionEditor({
     } catch (cause) {
       setError(cause);
     } finally {
-      setPending(false);
+      setPending(null);
     }
   };
   return (
@@ -106,7 +107,7 @@ export function ConnectionEditor({
       title={initial ? "Edit connection" : "Add connection"}
       onClose={onClose}
     >
-      <div className="stack">
+      <fieldset className="connection-editor stack" disabled={!!pending}>
         <ErrorNotice error={error} />
         <Field label="Connection name" required>
           <input
@@ -265,6 +266,7 @@ export function ConnectionEditor({
               value={advanced}
               onChange={setAdvanced}
               guide={tableauConnectionGuide}
+              validate={tableauProcessSettings.parse}
             />
           </details>
         )}
@@ -272,29 +274,32 @@ export function ConnectionEditor({
           {initial && (
             <button
               className="button danger"
-              disabled={pending}
               onClick={() => {
-                setPending(true);
-                void command("connections.delete", { connectionId: initial.id })
+                setError(null);
+                setPending("delete");
+                void command("connections.delete", {
+                  connectionId: initial.id,
+                  expectedRevision: initial.revision,
+                })
                   .then(() => onSaved())
                   .catch(setError)
-                  .finally(() => setPending(false));
+                  .finally(() => setPending(null));
               }}
             >
-              Delete connection
+              {pending === "delete" ? "Deleting..." : "Delete connection"}
             </button>
           )}
           <button
             className="button primary"
-            disabled={pending || !name.trim()}
+            disabled={!name.trim()}
             onClick={() => {
               void save();
             }}
           >
-            {pending ? "Saving..." : "Save connection"}
+            {pending === "save" ? "Saving..." : "Save connection"}
           </button>
         </footer>
-      </div>
+      </fieldset>
     </Modal>
   );
 }

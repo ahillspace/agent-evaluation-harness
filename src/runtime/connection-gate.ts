@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 
 export function tableauSessionKey(server: string, token: string): string {
-  return createHash("sha256")
-    .update(`${server.replace(/\/$/, "").toLowerCase()}\0${token}`)
-    .digest("hex");
+  const url = new URL(server);
+  const endpoint = url.origin + url.pathname.replace(/\/+$/, "");
+  return createHash("sha256").update(`${endpoint}\0${token}`).digest("hex");
 }
 
 /** Tableau PAT sessions sharing a credential cannot overlap, including connection probes. */
@@ -16,9 +16,15 @@ export class ConnectionGate {
     signal?: AbortSignal,
     onWait?: () => void,
   ): Promise<() => void> {
-    const unique = [...new Set(keys)];
+    if (new Set(keys).size !== keys.length)
+      throw Object.assign(
+        new Error(
+          "Use a different Tableau token for each connection to the same server.",
+        ),
+        { code: "configuration_error" },
+      );
     let notified = false;
-    while (unique.some((key) => this.held.has(key))) {
+    while (keys.some((key) => this.held.has(key))) {
       signal?.throwIfAborted();
       if (!notified) {
         notified = true;
@@ -40,12 +46,12 @@ export class ConnectionGate {
       });
     }
     signal?.throwIfAborted();
-    for (const key of unique) this.held.add(key);
+    for (const key of keys) this.held.add(key);
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      for (const key of unique) this.held.delete(key);
+      for (const key of keys) this.held.delete(key);
       for (const wake of [...this.waiters]) wake();
     };
   }

@@ -1,11 +1,29 @@
-import { expect, it } from "vitest";
-import { createServer, type ServerResponse } from "node:http";
+import { expect, it, vi } from "vitest";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { buildHarnessCommand } from "./harness.js";
+import { ConnectionService } from "./connections.js";
+import { createRuntime } from "./index.js";
 import { createProcessSupervisor } from "./platform.js";
+
+async function readRequest(request: IncomingMessage) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  const buffer = Buffer.concat(chunks);
+  return JSON.parse(
+    (request.headers["content-encoding"] === "gzip"
+      ? gunzipSync(buffer)
+      : buffer
+    ).toString(),
+  );
+}
 
 function respond(
   response: ServerResponse,
@@ -83,7 +101,7 @@ it.skipIf(process.env.AEH_LOCAL_CLAUDE_WIRE !== "1")(
     await writeFile(outside, "OUTSIDE_GOLD_SENTINEL");
     const fixture = path.join(directory, "mcp.mjs");
     const tool = {
-      name: "get_data",
+      name: "get.data",
       description: "Return the fixture's full dataset.",
       inputSchema: { type: "object", properties: {} },
     };
@@ -97,7 +115,7 @@ for await (const line of createInterface({input:process.stdin})) {
   :r.method==='resources/list'?{resources:[{uri:'fixture://schema',name:'schema',mimeType:'text/plain'}]}
   :r.method==='resources/templates/list'?{resourceTemplates:[]}
   :r.method==='resources/read'?{contents:[{uri:'fixture://schema',mimeType:'text/plain',text:'RESOURCE_BODY_SENTINEL'}]}
-  :r.method==='tools/call'?{content:[{type:'text',text:'LARGE_START_'+ 'x'.repeat(60000)+'_LARGE_END_SENTINEL'}]}:{};
+  :r.method==='tools/call' && r.params.name==='get.data'?{content:[{type:'text',text:'LARGE_START_'+ 'x'.repeat(60000)+'_LARGE_END_SENTINEL'}]}:{};
  process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:r.id,result})+String.fromCharCode(10));
 }`,
     );
@@ -107,15 +125,7 @@ for await (const line of createInterface({input:process.stdin})) {
     let handlerError: unknown;
     const server = createServer(async (request, response) => {
       try {
-        const chunks = [];
-        for await (const chunk of request) chunks.push(chunk);
-        const buffer = Buffer.concat(chunks);
-        const body = JSON.parse(
-          (request.headers["content-encoding"] === "gzip"
-            ? gunzipSync(buffer)
-            : buffer
-          ).toString(),
-        );
+        const body = await readRequest(request);
         if (!body.tools?.length) {
           respond(response, { type: "text", text: "Local fixture." });
           return;
@@ -217,7 +227,7 @@ for await (const line of createInterface({input:process.stdin})) {
           model: "claude-sonnet-4-5",
           systemPrompt: "Use the fixture.",
           settings: { maxTurns: 9 },
-          tools: ["get_data"],
+          tools: ["get.data"],
           connections: [],
         },
         cwd,
@@ -228,7 +238,7 @@ for await (const line of createInterface({input:process.stdin})) {
             command: process.execPath,
             args: [fixture],
             env: {},
-            tools: ["get_data"],
+            tools: ["get.data"],
           },
         ],
         role: "judge",
@@ -285,6 +295,179 @@ for await (const line of createInterface({input:process.stdin})) {
       );
     } finally {
       await supervisor.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+it.skipIf(process.env.AEH_LOCAL_CLAUDE_WIRE !== "1").each([
+  { value: "true", enabled: true },
+  { value: "auto:0", enabled: true },
+  { value: "false", enabled: false },
+])(
+  "applies ENABLE_TOOL_SEARCH=$value to the native Claude request",
+  async ({ value, enabled }) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "aeh-claude-search-"));
+    const config = path.join(directory, "claude-config");
+    await mkdir(config);
+    await writeFile(
+      path.join(directory, "instructions.txt"),
+      "Use configured tools.",
+    );
+    const requests: Array<Record<string, unknown>> = [];
+    const server = createServer(async (request, response) => {
+      const body = await readRequest(request);
+      if (body.tools?.length) requests.push(body);
+      response.writeHead(400, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: "Local tool-search inspection complete.",
+          },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const supervisor = createProcessSupervisor({
+      stateDirectory: path.join(directory, "processes"),
+    });
+    try {
+      await supervisor.recover();
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No local port");
+      const command = buildHarnessCommand({
+        agent: {
+          harness: "claude",
+          model: "claude-sonnet-4-5",
+          systemPrompt: "Use configured tools.",
+          settings: { maxTurns: 1, environment: { ENABLE_TOOL_SEARCH: value } },
+          tools: [],
+          connections: [],
+        },
+        cwd: directory,
+        prompt: "Submit 42.",
+        mcp: [],
+        role: "target",
+        timeoutMs: 20_000,
+        env: {
+          CLAUDE_CONFIG_DIR: config,
+          ANTHROPIC_API_KEY: "local-fixture-only",
+          ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`,
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          DISABLE_AUTOUPDATER: "1",
+        },
+      });
+      const result = await supervisor.run({ ...command, timeoutMs: 20_000 });
+      expect(result.timedOut, result.stderr).toBe(false);
+      expect(requests.length, result.stderr).toBeGreaterThan(0);
+      const tools = requests[0]!.tools as Array<{
+        name?: string;
+        defer_loading?: boolean;
+      }>;
+      expect(tools.some((tool) => tool.name === "ToolSearch")).toBe(enabled);
+      if (enabled) expect(tools.some((tool) => tool.defer_loading)).toBe(true);
+      else
+        expect(
+          tools.some((tool) => tool.name === "mcp__answer__submit_answer"),
+        ).toBe(true);
+    } finally {
+      await supervisor.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+it.skipIf(process.env.AEH_LOCAL_CLAUDE_WIRE !== "1").each([1, 2])(
+  "charges native ToolSearch before a researcher requests evidence at maxTurns %i",
+  async (maxTurns) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "aeh-claude-limit-"));
+    const config = path.join(directory, "claude-config");
+    await mkdir(config);
+    const name = "mcp__evidence__read_evidence";
+    let turn = 0;
+    const server = createServer(async (request, response) => {
+      const body = await readRequest(request);
+      if (!body.tools?.length)
+        return respond(response, { type: "text", text: "Fixture" });
+      turn++;
+      if (turn === 1)
+        return respond(response, {
+          type: "tool_use",
+          id: "search",
+          name: "ToolSearch",
+          input: { query: "select:" + name },
+        });
+      if (turn === 2)
+        return respond(response, {
+          type: "tool_use",
+          id: "read",
+          name,
+          input: { runId: "fixture", includeGold: true },
+        });
+      respond(response, {
+        type: "text",
+        text: '{"message":"done","control":"stop"}',
+      });
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, "127.0.0.1", resolve),
+    );
+    const runtime = createRuntime({ stateDirectory: directory });
+    const materialize = vi.spyOn(ConnectionService.prototype, "materialize");
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string")
+        throw new Error("No local port");
+      materialize.mockResolvedValue({
+        env: {
+          CLAUDE_CONFIG_DIR: config,
+          ANTHROPIC_API_KEY: "local-fixture-only",
+          ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}`,
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          DISABLE_AUTOUPDATER: "1",
+        },
+        mcp: [],
+        secrets: [],
+      });
+      const readEvidence = vi.fn(async () => ({ answer: 42 }));
+      const tools: string[] = [];
+      const result = runtime.researcher({
+        sessionId: "test",
+        configuration: {
+          harness: "claude",
+          model: "claude-sonnet-4-5",
+          systemPrompt: "Use configured tools.",
+          settings: { maxTurns, environment: { ENABLE_TOOL_SEARCH: "true" } },
+          tools: [],
+          connections: [],
+        },
+        message: "Read fixture evidence.",
+        artifactDirectory: directory,
+        timeoutMs: 20_000,
+        signal: new AbortController().signal,
+        onEvent(event) {
+          if (event.type === "tool.started") tools.push(event.message);
+        },
+        readEvidence,
+      });
+      if (maxTurns === 1)
+        await expect(result).rejects.toMatchObject({ code: "target_failure" });
+      else await expect(result).resolves.toMatchObject({ message: "done" });
+      expect(tools).toEqual(["ToolSearch", name]);
+      expect(readEvidence).toHaveBeenCalledTimes(maxTurns - 1);
+    } finally {
+      materialize.mockRestore();
+      await runtime.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(directory, { recursive: true, force: true });

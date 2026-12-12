@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { AssessmentPass, RunView } from "../contracts.js";
 import { ReviewDialog, unansweredReviewResultIds } from "./human-review.js";
 import { RunQuestions } from "./observation-questions.js";
+import { JsonView } from "./ui.js";
 import { useResource } from "./api.js";
 
 vi.mock("./api.js", () => ({
@@ -185,3 +186,36 @@ it("keeps failed execution status when review only adds a note", () => {
   expect(html).toContain('class="queue-dot failed"');
   expect(html).not.toContain('class="queue-dot unjudged"');
 });
+
+it.each([false, 0, null, "", undefined])(
+  "discloses recorded comparison details for %j only when present",
+  (details) => {
+    const result = {
+      ...view.results[0]!,
+      id: "done",
+      status: "completed" as const,
+    };
+    const judgment = {
+      resultId: result.id,
+      status: "correct" as const,
+      explanation: "Custom evaluator verdict.",
+      details,
+    };
+    const html = renderToStaticMarkup(
+      <RunQuestions
+        view={{ ...view, results: [result], attempts: [] }}
+        pass={{ ...pass, judgments: [judgment] }}
+        selectedResultId={result.id}
+        onSelectResult={() => {}}
+        onReview={() => {}}
+      />,
+    );
+    if (details === undefined) expect(html).not.toContain("Comparison details");
+    else {
+      expect(html).toContain("Comparison details");
+      expect(html).toContain(
+        renderToStaticMarkup(<JsonView value={details} />),
+      );
+    }
+  },
+);

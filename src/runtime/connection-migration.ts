@@ -1,5 +1,6 @@
 import { readFile, rm } from "node:fs/promises";
 import { z } from "zod";
+import type { CredentialCleanup } from "../contracts.js";
 import {
   ConnectionStorage,
   storedConnectionSchema,
@@ -20,7 +21,7 @@ export async function migrateConnections(
   directory: string,
   secrets: SecretStore,
   decodeLegacy?: (value: string) => Promise<string>,
-): Promise<void> {
+): Promise<CredentialCleanup> {
   const storage = new ConnectionStorage(directory);
   const raw = await storage.raw();
   const journal = `${storage.filename}.migration`;
@@ -37,12 +38,15 @@ export async function migrateConnections(
     const live = new Set(
       current.records.map((record) => record.secretReference),
     );
-    current.pendingDeletes.push(
-      ...pending.filter((reference) => !live.has(reference)),
-    );
-    await storage.cleanup(current, secrets);
+    const retired = pending.filter((reference) => !live.has(reference));
+    if (retired.length) {
+      current.pendingDeletes = [
+        ...new Set([...current.pendingDeletes, ...retired]),
+      ];
+      await storage.write(current);
+    }
     await rm(journal, { force: true });
-    return;
+    return storage.cleanup(current, secrets);
   }
   for (const reference of pending)
     if (await secrets.owns(reference)) await secrets.delete(reference);
@@ -67,4 +71,5 @@ export async function migrateConnections(
   }
   await storage.write(file);
   await rm(journal, { force: true });
+  return {};
 }

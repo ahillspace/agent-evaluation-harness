@@ -180,6 +180,25 @@ describe("enforced ownership boundaries", () => {
     }
   });
 
+  it("tracks TypeScript import assignments for platform checks", () => {
+    const source = `
+      import os = require("node:os");
+      import env = require("process");
+      os.tmpdir();
+      env.cwd();
+      function read(os: {platform: string}) { return os.platform; }
+    `;
+    expect(inspectSource("src/runtime/harness.ts", source)).toEqual([]);
+    for (const access of ["os.platform()", "os.type()", "env.platform"]) {
+      expect(
+        inspectSource("src/runtime/harness.ts", source + access),
+      ).toContainEqual(expect.stringContaining("Operating system selection"));
+      expect(inspectSource("src/runtime/platform.ts", source + access)).toEqual(
+        [],
+      );
+    }
+  });
+
   it("checks OS selection through awaited imports inside providers", () => {
     for (const source of [
       "const { platform: host } = await import('node:os'); host();",

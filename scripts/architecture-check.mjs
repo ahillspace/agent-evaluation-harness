@@ -112,6 +112,14 @@ function platformChecker(parsed, report) {
   }
   // Resolve module aliases before inspecting uses, including uses above an import.
   for (const node of parsed.statements) {
+    if (
+      ts.isImportEqualsDeclaration(node) &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      const properties = restricted(node.moduleReference.expression);
+      if (properties) bind(node.name, properties);
+      continue;
+    }
     if (!ts.isImportDeclaration(node)) continue;
     const properties = restricted(node.moduleSpecifier);
     if (!properties) continue;

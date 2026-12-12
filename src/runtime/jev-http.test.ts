@@ -329,6 +329,8 @@ it("redacts both occurrences of credentials in ambiguous responses", async () =>
 });
 
 it.each([
+  [{ detail: "Input must be less than 8192 tokens" }, "capacity_exceeded"],
+  [{ detail: "This model accepts up to 8192 tokens" }, "capacity_exceeded"],
   [
     { detail: [{ msg: "Input must be at most 8192 tokens" }] },
     "capacity_exceeded",
@@ -372,6 +374,49 @@ it.each([
   [{ detail: "Missing max_tokens field" }, "invalid_request"],
   [{ detail: "Expected an integer for input_tokens" }, "invalid_request"],
   [{ detail: "You requested 9000 tokens." }, "invalid_request"],
+  ...[
+    "Input must be less than 8192 tokens",
+    "Maximum number of tokens is 8192",
+    "The maximum is 8192 tokens",
+    "This model accepts up to 8192 tokens",
+    "Input exceeds the maximum length of 8192 characters",
+    "Your request exceeded the length limit of 8192 bytes",
+    "The prompt must contain fewer than 8192 tokens",
+    "The request body exceeds 12,000 bytes",
+    "Request entity too large",
+    "Input must be at most 8192 characters",
+  ].map((msg) => [{ detail: [{ msg }] }, "capacity_exceeded"] as const),
+  ...[
+    "Model name exceeds the maximum length of 256 characters",
+    "The request field model name exceeds 256 characters",
+    "Input tokens were 8192",
+    "Maximum number of classes is 8",
+    "The request contains 8192 tokens",
+    "Token count must be greater than 0",
+    "Model name must be less than 256 characters",
+    "The input field classifier is too long",
+  ].map((message) => [{ message }, "invalid_request"] as const),
+  [
+    {
+      detail: [
+        {
+          loc: ["body", "model"],
+          msg: "Input should have at most 256 characters",
+        },
+      ],
+    },
+    "invalid_request",
+  ],
+  [
+    { detail: [{ loc: ["body", "input"], msg: "Input exceeds 8192 bytes" }] },
+    "capacity_exceeded",
+  ],
+  [
+    {
+      message: "Model name exceeds 256 characters. Input contains 8192 tokens.",
+    },
+    "invalid_request",
+  ],
   [{}, "invalid_request"],
   [{ detail: "Missing model field" }, "invalid_request"],
   [{ error: { message: "Unknown classifier" } }, "invalid_request"],

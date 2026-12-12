@@ -143,40 +143,70 @@ function tokenLimitResponse(status: number, response: Json): boolean {
   );
 }
 
-// Metering fields and echoed request values do not explain a rejection.
-function capacityDiagnostic(value: Json | undefined): boolean {
-  if (typeof value === "string") {
-    const message = value.replace(/[_-]/g, " ").replace(/\s+/g, " ");
-    return (
-      /\btoo many tokens?\b/i.test(message) ||
-      /\b(?:request|input|context|prompt|payload|comparison)\b.{0,40}\btoo (?:long|large)\b/i.test(
-        message,
-      ) ||
-      /\b(?:context|tokens?|capacity)\b.{0,60}\bexceed|\bexceed.{0,60}\b(?:context|tokens?|capacity)\b/i.test(
-        message,
-      ) ||
-      /\b(?:at most|limited to|maximum(?: of)?|no more than) \d[\d,]* tokens?\b/i.test(
-        message,
-      ) ||
-      /\b(?:max(?:imum)? context (?:length|window)|token limit)\b(?: is| of|:)? \d[\d,]*\b/i.test(
-        message,
-      )
+const requestSubject = /^(?:request|input|context|prompt|payload|comparison)$/i;
+
+function capacityMessage(message: string, fieldValidation: boolean) {
+  const exceeds = /\bexceed(?:s|ed|ing)?\b/.test(message);
+  if (/\btoo many tokens?\b/.test(message)) return true;
+  if (exceeds && /\b(?:context|tokens?|capacity)\b/.test(message)) return true;
+  if (
+    /\b(?:max(?:imum)? (?:context (?:length|window)|number of tokens)|token limit)(?: is| of|:)? \d/.test(
+      message,
+    )
+  )
+    return true;
+
+  const ceiling =
+    /\b(?:at most|less than|fewer than|no more than|limited to|up to|maximum(?: of| is|:)?) \d[\d,]* (tokens?|characters?|bytes?)\b/.exec(
+      message,
     );
-  }
-  if (Array.isArray(value)) return value.some(capacityDiagnostic);
+  if (ceiling?.[1]?.startsWith("token")) return true;
+
+  // A character or byte cap can also describe a single field, such as the
+  // model name. Require the complete input to be the subject of the limit.
+  if (fieldValidation) return false;
+  const subject =
+    /\b(\w+)(?: body| entity)?(?: size| length)? (?:is|was|must|should|has|too|exceed(?:s|ed)?)\b/.exec(
+      message,
+    );
+  if (!subject?.[1] || !requestSubject.test(subject[1])) return false;
   return (
-    !!value &&
-    typeof value === "object" &&
-    [
-      value.error,
-      value.detail,
-      value.message,
-      value.msg,
-      value.code,
-      value.error_type,
-      value.type,
-    ].some(capacityDiagnostic)
+    !!ceiling ||
+    /\btoo (?:long|large)\b/.test(message) ||
+    (exceeds && /\b(?:length|size|bytes?|characters?)\b/.test(message))
   );
+}
+
+// Metering fields and echoed request values do not explain a rejection.
+function capacityDiagnostic(
+  value: Json | undefined,
+  fieldValidation = false,
+): boolean {
+  if (typeof value === "string")
+    return value
+      .toLowerCase()
+      .replace(/[_-]/g, " ")
+      .replace(/\s+/g, " ")
+      .split(/[.!?;]/)
+      .some((sentence) => capacityMessage(sentence, fieldValidation));
+  if (Array.isArray(value))
+    return value.some((item) => capacityDiagnostic(item, fieldValidation));
+  if (!value || typeof value !== "object") return false;
+  const location = Array.isArray(value.loc) ? value.loc.at(-1) : undefined;
+  const field =
+    fieldValidation ||
+    (typeof location === "string" &&
+      location !== "body" &&
+      !requestSubject.test(location));
+  return [
+    value.error,
+    value.detail,
+    value.message,
+    value.msg,
+    value.code,
+    value.error_type,
+    value.type,
+  ].some((item) => capacityDiagnostic(item, field));
 }
 function rejection(
   status: number,

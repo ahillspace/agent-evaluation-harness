@@ -238,3 +238,37 @@ it("checks each failed judgment a bounded number of times and keeps result order
   ).toEqual(results.map((r) => r.id));
   expect(reads).toBeLessThanOrEqual(results.length * 3);
 });
+
+it("discloses and limits the first review batch, leaving the rest available on the derived score", () => {
+  const results = Array.from({ length: 10100 }, (_, i) => ({
+    ...view.results[0]!,
+    id: "result" + i,
+    questionId: "q" + (i % 101),
+    repetition: Math.floor(i / 101) + 1,
+  }));
+  const judgments = results.map((result) => ({
+    ...pass.judgments[0]!,
+    resultId: result.id,
+  }));
+  const render = () =>
+    renderToStaticMarkup(
+      <ReviewDialog
+        view={{ ...view, results }}
+        pass={{ ...pass, judgments }}
+        unansweredOnly
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+  const first = render();
+  expect(first).toContain("10000 unanswered questions");
+  expect(first).toContain("100 more");
+  expect(first).toContain('value="result9999"');
+  expect(first).not.toContain('value="result10000"');
+  for (const judgment of judgments.slice(0, 10000))
+    judgment.status = "incorrect";
+  const second = render();
+  expect(second).toContain("100 unanswered questions");
+  expect(second).toContain('value="result10000"');
+  expect(second).not.toContain('value="result9999"');
+});

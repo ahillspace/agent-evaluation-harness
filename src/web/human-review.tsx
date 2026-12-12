@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { maxReviewOverrides } from "../contracts.js";
 import type {
   AssessmentPass,
   CommandResultMap,
@@ -44,11 +45,17 @@ export function ReviewDialog({
   onClose: () => void;
   onSaved: (id: string) => void;
 }) {
-  const [resultIds] = useState(() =>
+  const [eligibleIds] = useState(() =>
     unansweredOnly
       ? unansweredReviewResultIds(view, pass)
       : view.results.map((result) => result.id),
   );
+  const resultIds = useMemo(
+    () =>
+      unansweredOnly ? eligibleIds.slice(0, maxReviewOverrides) : eligibleIds,
+    [eligibleIds, unansweredOnly],
+  );
+  const remaining = eligibleIds.length - resultIds.length;
   const reviewResults = useMemo(() => {
     const included = new Set(resultIds);
     return view.results.filter((item) => included.has(item.id));
@@ -138,6 +145,14 @@ export function ReviewDialog({
           {resultIds.length === 1 ? "" : "s"} will count as incorrect in this
           reviewed score. Excluded questions and those already marked incorrect
           stay unchanged. Original attempts and scores remain available.
+          {remaining > 0 && (
+            <>
+              {" "}
+              This batch covers the first {resultIds.length} eligible results.
+              To review {remaining} more, save this score and choose Mark
+              unanswered incorrect again on the new score.
+            </>
+          )}
         </p>
       )}
       <ErrorNotice error={error ?? evidence.error} />

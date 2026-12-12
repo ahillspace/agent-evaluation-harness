@@ -227,6 +227,9 @@ The recorded and expected answers show JSON strings in quotes, including `""` fo
 When submitted table columns and rows disagree, the review shows the full recorded JSON so you can inspect every field.
 The new human score retains unchanged judgments and links to its parent.
 Original computed scores remain available.
+Choose **Mark unanswered incorrect** to apply a reason to up to 10,000 eligible failed executions in result order.
+For a larger run, save the first batch and repeat the action on the new score for the remaining failures.
+Each batch preserves previously reviewed judgments.
 
 For a suspected reference, wording, duplicate, or datasource problem, report a finding from question details.
 Open the bank's **Findings** section to inspect source evidence, accept it, or dismiss it.

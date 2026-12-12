@@ -1409,6 +1409,7 @@ export interface WorkspaceView {
 }
 
 const expectedVersion = z.number().int().nonnegative().optional();
+export const maxReviewOverrides = 10_000;
 export const commandSchemas = {
   "jev.profiles.publish": z
     .object({
@@ -1622,7 +1623,7 @@ export const commandSchemas = {
             .strict(),
         )
         .min(1, "Review at least one result.")
-        .max(10000),
+        .max(maxReviewOverrides),
     })
     .strict(),
   "banks.findings": z.object({ bankId: identifier }).strict(),

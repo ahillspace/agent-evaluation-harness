@@ -67,6 +67,16 @@ export async function retryFailed(
   return result;
 }
 
+export function retryNavigation(
+  button: Pick<HTMLButtonElement, "isConnected">,
+) {
+  const route = window.location.hash;
+  return (result: RunView) => {
+    if (button.isConnected && window.location.hash === route)
+      navigate(`/observe/${result.run.id}`);
+  };
+}
+
 export function RetryFailures({
   view,
   workspaceId,
@@ -163,7 +173,7 @@ function RetrySelection({
             <button
               className="button primary"
               disabled={!settled || pending || (uncertain && !acknowledge)}
-              onClick={() => {
+              onClick={(event) => {
                 if (!workspaceId || !selectionDigest) return;
                 setPending(true);
                 setError(undefined);
@@ -172,7 +182,7 @@ function RetrySelection({
                   selectionDigest,
                   acknowledgeDuplicateWork: uncertain && acknowledge,
                 })
-                  .then((result) => navigate(`/observe/${result.run.id}`))
+                  .then(retryNavigation(event.currentTarget))
                   .catch(setError)
                   .finally(() => setPending(false));
               }}

@@ -285,6 +285,7 @@ Tool activity, uncertain execution, and external HTTP requests prevent automatic
 Permanent authentication or configuration errors stop further admission instead of repeatedly retrying.
 
 After active work settles, **Rerun failed questions** creates a linked run containing only failed question and repetition slots.
+If you leave Observe before the request finishes, the retry remains available in Results and your new page stays open.
 It uses the original frozen configuration and retains the original attempts and scores.
 Observe and comparisons count distinct repetitions included in the retry.
 Question rows keep their original repetition numbers.

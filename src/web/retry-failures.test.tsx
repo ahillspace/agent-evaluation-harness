@@ -2,7 +2,11 @@ import { expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RunView } from "../contracts.js";
 import { requestDigest } from "./pending-requests.js";
-import { RetryFailures, retryFailed } from "./retry-failures.js";
+import {
+  RetryFailures,
+  retryFailed,
+  retryNavigation,
+} from "./retry-failures.js";
 
 function view(status: string, available: boolean) {
   return {
@@ -145,3 +149,24 @@ it.each([false, true])(
     }
   },
 );
+
+it("opens the linked retry only while its originating dialog is current", () => {
+  const location = { hash: "#/observe/run" };
+  vi.stubGlobal("window", { location });
+  try {
+    const button = { isConnected: true };
+    const finish = retryNavigation(button);
+    const child = { run: { id: "child" } } as RunView;
+    location.hash = "#/banks";
+    finish(child);
+    expect(location.hash).toBe("#/banks");
+    location.hash = "#/observe/run";
+    button.isConnected = false;
+    finish(child);
+    expect(location.hash).toBe("#/observe/run");
+    retryNavigation({ isConnected: true })(child);
+    expect(location.hash).toBe("/observe/child");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

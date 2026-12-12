@@ -94,3 +94,41 @@ it.each(["42", "true", "NULL", "", "  ", "line\nbreak", "Not recorded"])(
     );
   },
 );
+
+it("shows full JSON when declared table columns cannot represent every submitted row", () => {
+  const values: {
+    columns: { name: string }[];
+    rows: Record<string, Json>[];
+  }[] = [
+    { columns: [{ name: "amount" }], rows: [{ amount: 2, other: "extra" }] },
+    { columns: [{ name: "amount" }], rows: [{ amount: 2 }, {}] },
+    { columns: [{ name: "constructor" }], rows: [{ other: "extra" }] },
+    {
+      columns: [{ name: "amount" }, { name: "amount" }],
+      rows: [{ amount: 1 }],
+    },
+    { columns: [], rows: [{}] },
+    { columns: [{ name: "" }], rows: [{ "": 1 }] },
+  ];
+  for (const fields of values) {
+    const value = { type: "table", ...fields };
+    const html = renderToStaticMarkup(<Answer value={value} />);
+    expect(html).not.toContain("<table");
+    expect(html).toContain('class="json-view"');
+    expect(html).not.toContain("Not recorded");
+    for (const row of fields.rows) {
+      for (const cell of Object.values(row))
+        expect(html).toContain(String(cell));
+    }
+  }
+});
+
+it("retains own cells named constructor in declared column order", () => {
+  const value = {
+    type: "table",
+    columns: [{ name: "constructor" }, { name: "amount" }],
+    rows: [{ amount: 7, constructor: 3 }],
+  };
+  const html = renderToStaticMarkup(<Answer value={value} />);
+  expect(html).toContain("<td>3</td><td>7</td>");
+});

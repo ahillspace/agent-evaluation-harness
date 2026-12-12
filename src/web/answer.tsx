@@ -18,6 +18,17 @@ function AnswerTable({
   rows: Record<string, Json>[];
   original: Json;
 }) {
+  if (
+    !columns.length ||
+    columns.includes("") ||
+    new Set(columns).size !== columns.length ||
+    !rows.every(
+      (row) =>
+        Object.keys(row).length === columns.length &&
+        columns.every((column) => Object.hasOwn(row, column)),
+    )
+  )
+    return <JsonView value={original} />;
   return (
     <div className="typed-answer">
       <div className="table-scroll">
@@ -64,17 +75,11 @@ export function Answer({
     return <div className="answer-value">{display(value)}</div>;
   if (Array.isArray(value) && value.length > 0 && value.every(record)) {
     const columns = Object.keys(value[0]!);
-    const flat =
-      columns.length > 0 &&
-      value.every(
-        (row) =>
-          Object.keys(row).length === columns.length &&
-          columns.every(
-            (column) =>
-              Object.hasOwn(row, column) &&
-              (row[column] === null || typeof row[column] !== "object"),
-          ),
-      );
+    const flat = value.every((row) =>
+      Object.values(row).every(
+        (cell) => cell === null || typeof cell !== "object",
+      ),
+    );
     if (flat)
       return <AnswerTable columns={columns} rows={value} original={value} />;
   }

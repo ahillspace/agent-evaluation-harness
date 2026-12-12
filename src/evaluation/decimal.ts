@@ -40,6 +40,13 @@ export function compareDecimals(left: Json, right: Json): number {
   return x < y ? -1 : x > y ? 1 : 0;
 }
 
+export function compareNullableDecimals(x: Json, y: Json) {
+  if (x === y) return 0;
+  if (x === null) return -1;
+  if (y === null) return 1;
+  return compareDecimals(x, y);
+}
+
 /** Round exact decimals at half boundaries away from zero. */
 export function roundedDecimal(
   value: Json,

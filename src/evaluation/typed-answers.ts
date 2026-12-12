@@ -6,7 +6,7 @@ import type {
   Verdict,
 } from "../contracts.js";
 import {
-  compareDecimals,
+  compareNullableDecimals,
   matchesNumericPolicy,
   numericExplanation,
   isIntegerDecimal,
@@ -270,13 +270,6 @@ function validateOrderingKeys(
     throw new Error("Ordering keys must name unique declared columns.");
 }
 
-function compareNumericCells(x: Json, y: Json) {
-  if (x === y) return 0;
-  if (x === null) return -1;
-  if (y === null) return 1;
-  return compareDecimals(x, y);
-}
-
 function compareTables(
   expected: ObjectValue,
   gold: ReferenceTable,
@@ -424,7 +417,7 @@ function compareTables(
     // requirement on every submission, so only varying cells affect assignment.
     const changing = tolerant.filter(({ name }) =>
       choices.some(
-        (row) => compareNumericCells(row[name]!, choices[0]![name]!) !== 0,
+        (row) => compareNullableDecimals(row[name]!, choices[0]![name]!) !== 0,
       ),
     );
     const varying = changing[0] ?? tolerant[0]!;
@@ -434,7 +427,7 @@ function compareTables(
         settings.relativeTolerance) === 0
     ) {
       const order = (a: ObjectValue, b: ObjectValue) =>
-        compareNumericCells(a[varying.name]!, b[varying.name]!);
+        compareNullableDecimals(a[varying.name]!, b[varying.name]!);
       // With fixed absolute tolerance the earliest compatible choice is safe:
       // swapping crossed matches preserves both. A cutoff can leave choices unused.
       const candidates = choices.toSorted(order);

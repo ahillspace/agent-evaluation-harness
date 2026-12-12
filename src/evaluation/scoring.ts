@@ -11,7 +11,7 @@ import {
   type ValidatedReference,
 } from "./typed-answers.js";
 import {
-  compareDecimals,
+  compareNullableDecimals,
   decimalsMatch,
   matchesNumericPolicy,
   numericExplanation,
@@ -132,12 +132,10 @@ function numericListMatches(
         );
   if (settings.arrayOrderMatters)
     return expected.every((value, index) => match(value, answer[index]!));
-  const order = (a: Json, b: Json) =>
-    a === b ? 0 : a === null ? -1 : b === null ? 1 : compareDecimals(a, b);
-  const sorted = answer.toSorted(order);
+  const sorted = answer.toSorted(compareNullableDecimals);
   if (
     expected
-      .toSorted(order)
+      .toSorted(compareNullableDecimals)
       .every((value, index) => match(value, sorted[index]!))
   )
     return true;

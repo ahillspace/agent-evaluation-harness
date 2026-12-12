@@ -100,6 +100,7 @@ An original judge request remains pending until its attempt appears in the Run's
 Initial Run reads include the frozen manifest; live observation reads omit that immutable payload.
 SQL projections remove transcripts, custom grading details, and evaluator code before deserializing observation summaries.
 Event previews are bounded and use durable cursors.
+Activity counts extract call identifiers from deeply nested journal events without changing the recorded payload.
 Selected attempt queries return full evidence and assessments, while scoped event queries provide live tool details.
 Research observation omits prior turn inputs and transcripts; a deliberate turn query retrieves full conversation evidence.
 Jev observation includes classifications and status summaries; a deliberate assessment query retrieves the full request, response, and evidence.

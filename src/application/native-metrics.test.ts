@@ -119,3 +119,74 @@ it("retains inclusive Codex tokens but suppresses an inconsistent cache split", 
     normalizeHarnessUsage("codex", { ...usage, cache_write_input_tokens: 16 }),
   ).toEqual({ inputTokens: 20, outputTokens: 10, cachedInputTokens: 4 });
 });
+
+it.each(["codex", "opencode", "claude"] as const)(
+  "reopens listings after a deeply nested %s tool event",
+  async (harness) => {
+    const dataDirectory = await mkdtemp(join(tmpdir(), "native-metrics-"));
+    const nested = JSON.parse(
+      "[".repeat(1001) + "42" + "]".repeat(1001),
+    ) as Json;
+    const runtime = fixtureRuntime({
+      async execute({ onEvent }) {
+        if (harness === "claude")
+          onEvent({
+            type: "tool.started",
+            message: "Start",
+            data: { ...batch, nested },
+          });
+        else {
+          if (harness === "codex")
+            onEvent({
+              type: "tool.started",
+              message: "Start",
+              data: { id: "a" },
+            });
+          for (const id of ["a", "b"])
+            onEvent({
+              type: "tool.completed",
+              message: "Done",
+              data: { id, callID: id, nested },
+            });
+        }
+        return { answer: 42, text: "42" };
+      },
+    });
+    let app = await createApplication({ dataDirectory, runtime });
+    try {
+      const bank = await app.execute("banks.create", {
+        name: "Test",
+        questions: [{ id: "q", text: "?", expected: 42 }],
+      });
+      const { run } = await app.execute("runs.launch", {
+        agent: { ...fixtureAgent, harness },
+        bankRevisionId: bank.id,
+      });
+      await app.waitForIdle();
+      await app.close();
+      app = await createApplication({ dataDirectory, runtime });
+      expect(
+        (await app.execute("workspace.get", {})).runs[0]?.performance?.target
+          .toolCalls,
+      ).toBe(2);
+      expect(
+        (await app.execute("runs.list", {})).runs[0]?.performance?.target
+          .toolCalls,
+      ).toBe(2);
+      const view = await app.execute("runs.get", { runId: run.id });
+      expect(view.performance?.target.toolCalls).toBe(2);
+      const { events } = await app.execute("runs.attempt", {
+        runId: run.id,
+        attemptId: view.attempts[0]!.id,
+      });
+      expect(
+        events.some((e) =>
+          JSON.stringify(e.data)?.includes(JSON.stringify(nested)),
+        ),
+      ).toBe(true);
+    } finally {
+      await app.close();
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  },
+);

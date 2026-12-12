@@ -426,6 +426,31 @@ function settledOriginalJudges(runId: string | string[]) {
   };
 }
 
+// Journal entries can exceed SQLite's JSON nesting limit. Preserve the
+// identifiers used by eventCounts without returning tool payloads to SQL.
+function activityFields(data: SQLInputValue) {
+  if (data === null) return null;
+  const event = JSON.parse(String(data)) as {
+    id?: unknown;
+    callID?: unknown;
+    message?: { content?: unknown };
+  };
+  const identifier = (id: unknown) =>
+    typeof id === "string" || typeof id === "number" ? id : undefined;
+  const content = event.message?.content;
+  return JSON.stringify({
+    id: identifier(event.id),
+    callID: identifier(event.callID),
+    message: Array.isArray(content)
+      ? {
+          content: content
+            .filter((block) => block?.type === "tool_use")
+            .map((block) => ({ type: "tool_use", id: identifier(block.id) })),
+        }
+      : undefined,
+  });
+}
+
 export class Database {
   private readonly db: DatabaseSync;
   private readonly location: string;
@@ -450,6 +475,7 @@ export class Database {
           "schema_version",
           "This catalog requires a newer application version.",
         );
+      this.db.function("activity_fields", activityFields);
       this.initialize(version);
       this.legacyOrdinal = Number(
         this.db
@@ -871,29 +897,33 @@ export class Database {
     // without counting their completion a second time.
     const types =
       "'usage','turn.started','agent.turn','tool.call','tool.started'";
-    let events = `SELECT type FROM events WHERE run_id=? AND type IN (${types})`;
+    let events = `SELECT type FROM counted_events WHERE run_id=? AND type IN (${types})`;
     if (harness === "codex")
       events = `SELECT CASE WHEN type='tool.completed' THEN 'tool.started' ELSE type END AS kind
-        FROM events WHERE run_id=? AND
+        FROM counted_events WHERE run_id=? AND
           (type IN (${types}) OR (type='tool.completed' AND json_type(data,'$.id')='text'))
         GROUP BY attempt_id,kind,CASE WHEN kind='tool.started'
           THEN COALESCE(json_extract(data,'$.id'),sequence) ELSE sequence END`;
     if (harness === "claude")
-      events = `SELECT e.type FROM events e
+      events = `SELECT e.type FROM counted_events e
         LEFT JOIN json_each(CASE WHEN e.type='tool.started' THEN e.data END,'$.message.content') block
           ON CASE WHEN block.type='object' THEN json_extract(block.value,'$.type')='tool_use' END
         WHERE e.run_id=? AND e.type IN (${types})
         GROUP BY e.attempt_id,e.type,COALESCE(json_extract(block.value,'$.id'),e.sequence),
           CASE WHEN json_extract(block.value,'$.id') IS NULL THEN block.key END`;
     if (harness === "opencode")
-      events = `SELECT type FROM events WHERE run_id=? AND type IN ('usage','tool.completed','tool.call','turn.started','agent.turn')
+      events = `SELECT type FROM counted_events WHERE run_id=? AND type IN ('usage','tool.completed','tool.call','turn.started','agent.turn')
         GROUP BY attempt_id,type,CASE type
           WHEN 'usage' THEN COALESCE(json_extract(data,'$.id'),sequence)
           WHEN 'tool.completed' THEN COALESCE(json_extract(data,'$.callID'),json_extract(data,'$.id'),sequence)
           ELSE sequence END`;
     const row = this.db
       .prepare(
-        `WITH activity(kind) AS (${events})
+        `WITH counted_events AS (
+          SELECT type,run_id,attempt_id,sequence,
+            CASE WHEN json_valid(data) THEN data ELSE activity_fields(data) END AS data
+          FROM events
+        ), activity(kind) AS (${events})
          SELECT count(*) FILTER (WHERE kind IN ('tool.started','tool.completed','tool.call')) AS calls,
                 count(*) FILTER (WHERE kind IN ('turn.started','agent.turn','usage')) AS turns
          FROM activity`,

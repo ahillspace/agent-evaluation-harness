@@ -180,3 +180,56 @@ it.each([1, "1.0", "10e-1"])(
     }
   },
 );
+
+it.each([
+  ["cutoff", 600, 1],
+  ["unordered", 601, "1.0"],
+  ["nullable", 601, null],
+] as const)(
+  "grades a constant %s group independently of declaration order",
+  async (_, count, firstScore) => {
+    const rows = Array.from({ length: 601 }, (_, i) => ({
+      score: i === 0 || firstScore === null ? firstScore : 1,
+      amount: 3,
+    }));
+    const submitted = Array.from({ length: count }, () => ({
+      score: firstScore === null ? null : 1,
+      amount: 3.000001,
+    }));
+    const policy = settings({
+      ...(count < rows.length
+        ? { topK: topK(count), tableOrder: "ordered" }
+        : {}),
+      columnRules: { score: { relativeTolerance: 0.1 } },
+    });
+    for (const names of [
+      ["score", "amount"],
+      ["amount", "score"],
+    ]) {
+      const reference = {
+        type: "table",
+        columns: names.map((name) => ({
+          name,
+          type: "decimal",
+          nullable: name === "score",
+        })),
+        rows,
+      };
+      const compare = (answer: Json) =>
+        grade(reference, answer, policy, deriveAnswerFormat(reference));
+      expect((await compare(submitted)).status).toBe("correct");
+      expect(
+        (
+          await compare(
+            submitted.with(-1, { ...submitted[0]!, amount: 3.000002 }),
+          )
+        ).status,
+      ).toBe("incorrect");
+      expect(
+        (await compare(submitted.with(-1, { score: 0.89, amount: 3.000001 })))
+          .status,
+      ).toBe("incorrect");
+      expect((await compare(submitted.slice(1))).status).toBe("incorrect");
+    }
+  },
+);

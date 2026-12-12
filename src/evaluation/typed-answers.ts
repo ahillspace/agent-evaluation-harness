@@ -420,9 +420,14 @@ function compareTables(
         (row) => compareNullableDecimals(row[name]!, choices[0]![name]!) !== 0,
       ),
     );
-    const varying = changing[0] ?? tolerant[0]!;
+    const [varying] = changing;
+    if (!varying)
+      return (
+        submitted.length <= choices.length &&
+        submitted.every((row, index) => matchRow(choices[index]!, row))
+      );
     if (
-      changing.length <= 1 &&
+      changing.length === 1 &&
       (settings.columnRules?.[varying.name]?.relativeTolerance ??
         settings.relativeTolerance) === 0
     ) {

@@ -24,6 +24,7 @@ Discovery does not launch an evaluation.
 Choose one input source: `--file path.json`, `--json JSON`, or `--stdin`.
 Use UTF-8 for files and standard input.
 The engine accepts JSON requests up to 8,000,000 bytes.
+The CLI sends validated JSON within that limit unchanged and tries compact serialization for larger inputs.
 Commands and question imports reject repeated names within one JSON object, including equivalent Unicode escapes.
 The CLI and HTTP API reject numbers that overflow or lose precision when parsed and saved.
 When the schema allows strings, quote exact decimals and large IDs such as `"1.0000000000000001"` and `"9007199254740993"`.

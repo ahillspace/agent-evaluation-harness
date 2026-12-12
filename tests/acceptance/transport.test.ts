@@ -521,3 +521,33 @@ it("prints a saved nested bank as one compact JSON record", async () => {
   expect(stdout).toContain(expected);
   expect(stdout.trimEnd()).not.toContain("\n");
 });
+
+it("sends an in-limit bank without expanding exact exponent notation", async () => {
+  const { server, dataDirectory } = await fixture();
+  const path = join(dataDirectory, "exponents.json");
+  const expected = "1e20,".repeat(363999) + "1e20";
+  const input =
+    '{"name":"bank","questions":[{"id":"q","text":"q","expected":[' +
+    expected +
+    "]}]}";
+  await writeFile(path, input);
+  const result = (await runCli([
+    "banks.create",
+    "--url",
+    server.url,
+    "--file",
+    path,
+  ])) as BankRevision;
+  const values = result.questions[0]!.expected;
+  expect(values).toHaveLength(364000);
+  expect(values).toHaveProperty("363999", 1e20);
+}, 15000);
+
+it("still compacts large whitespace-padded CLI files", async () => {
+  const { server, dataDirectory } = await fixture();
+  const path = join(dataDirectory, "padded.json");
+  await writeFile(path, " ".repeat(8_000_000) + "{}");
+  expect(
+    await runCli(["workspace.get", "--url", server.url, "--file", path]),
+  ).toHaveProperty("banks");
+});

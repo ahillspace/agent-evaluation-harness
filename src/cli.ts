@@ -3,7 +3,11 @@ import { request, type IncomingMessage } from "node:http";
 import { resolve } from "node:path";
 import { buffer, json } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
-import { decodeUtf8, serializeCommand } from "./contracts/command-input.js";
+import {
+  decodeUtf8,
+  MAX_COMMAND_BYTES,
+  serializeCommand,
+} from "./contracts/command-input.js";
 import { ExactJsonError, parseExactJson } from "./contracts/json-numbers.js";
 
 // A saved assessment can legitimately take longer than fetch's header timeout.
@@ -48,7 +52,7 @@ async function callEngine(url: URL, body?: string): Promise<unknown> {
 export async function runCli(args: string[]): Promise<unknown> {
   let operation: string | undefined;
   let endpoint = process.env.AEH_URL ?? "http://127.0.0.1:4381";
-  let input: unknown = {};
+  let body = "{}";
   let inputSet = false;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -74,7 +78,12 @@ export async function runCli(args: string[]): Promise<unknown> {
             : value.replace(/^\uFEFF/, "");
       }
       try {
-        input = parseExactJson(raw);
+        const input = parseExactJson(raw);
+        // Keep compact numeric spellings and still accept larger files that fit after serialization.
+        body =
+          Buffer.byteLength(raw) <= MAX_COMMAND_BYTES
+            ? raw
+            : serializeCommand(input);
       } catch (error) {
         throw new Error(
           error instanceof ExactJsonError
@@ -115,7 +124,7 @@ export async function runCli(args: string[]): Promise<unknown> {
     return callEngine(new URL("/api/discovery", url));
   return callEngine(
     new URL(`/api/commands/${encodeURIComponent(operation)}`, url),
-    serializeCommand(input),
+    body,
   );
 }
 if (

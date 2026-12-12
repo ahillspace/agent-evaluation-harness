@@ -92,7 +92,10 @@ import {
 import { decodeUtf8 } from "../contracts/command-input.js";
 import { parseExactJson } from "../contracts/json-numbers.js";
 import { validateSubmittedAnswer } from "../contracts/answer-format.js";
-import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
+import {
+  duplicateJsonMembers,
+  hasDuplicateJsonMembers,
+} from "../contracts/json-members.js";
 import { TargetRegistry } from "./targets/registry.js";
 import { ManagedTargetAdapter } from "./targets/managed.js";
 import { HttpTargetAdapter } from "./targets/http-adapter.js";
@@ -1156,6 +1159,7 @@ class LocalRuntime implements RuntimePort {
     // Receipt checks need structured controls even when the saved evidence is wire text.
     const claudePackets: Json[] = [];
     let transcriptComplete = true;
+    let conflictingPacket = false;
     let step: "ordinary" | "tool" | "length" = "ordinary";
     let prefix: { text: string; redacted: boolean } | undefined;
     let text = "",
@@ -1234,25 +1238,33 @@ class LocalRuntime implements RuntimePort {
             transcriptComplete = false;
             return;
           }
-          const event = normalizeEvent(input.agent.harness, raw);
-          const conflicts =
-            input.agent.harness === "claude"
-              ? claudeConflicts(line)
-              : undefined;
-          if (conflicts?.controls) transcriptComplete = false;
-          if (conflicts && input.role === "target")
-            claudePackets.push(raw as Json);
+          const conflicts = packetConflicts(
+            input.agent.harness,
+            raw.type,
+            line,
+          );
           const ambiguousMessage =
             "Provider usage unavailable due to duplicate JSON members.";
-          const ambiguousUsage = conflicts
-            ? conflicts.metering ||
-              (conflicts.controls && raw.type === "result")
-            : event?.type === "usage" && hasDuplicateJsonMembers(line);
-          const wireEvidence = ambiguousUsage
-            ? redact(redactJsonStrings(line, secrets), secrets)
-            : undefined;
+          const wireEvidence =
+            conflicts.controls || conflicts.metering
+              ? redact(redactJsonStrings(line, secrets), secrets)
+              : undefined;
           transcript.push(wireEvidence ?? (raw as Json));
-          if (ambiguousUsage) invocationUsage.markUnknown();
+          if (conflicts.metering) invocationUsage.markUnknown();
+          if (conflicts.controls) {
+            // Drain subsequent usage reports without trusting a partial verdict or retry signal.
+            if (
+              raw.type === "result" ||
+              raw.type === "turn.completed" ||
+              raw.type === "step_finish"
+            )
+              invocationUsage.markUnknown();
+            conflictingPacket = true;
+            return;
+          }
+          const event = normalizeEvent(input.agent.harness, raw);
+          if (input.agent.harness === "claude" && input.role === "target")
+            claudePackets.push(raw as Json);
           if (event?.type === "usage" && wireEvidence !== undefined) {
             event.message = ambiguousMessage;
             event.data = wireEvidence;
@@ -1439,6 +1451,13 @@ class LocalRuntime implements RuntimePort {
           : "The provider emitted invalid UTF-8 output.",
         "harness",
       );
+    if (conflictingPacket)
+      throw partialFailure(
+        "target_failure",
+        "The provider returned duplicate JSON fields in a protocol message.",
+        "harness",
+        toolActivity ? "unsafe" : "unknown",
+      );
     const receiptOnlyLimit =
       input.agent.harness === "claude" &&
       input.role === "target" &&
@@ -1502,6 +1521,23 @@ class LocalRuntime implements RuntimePort {
       secrets,
     };
   }
+}
+
+function packetConflicts(harness: string, type: unknown, line: string) {
+  if (harness === "claude") return claudeConflicts(line);
+  let controls = false,
+    metering = false;
+  for (const [root, field] of duplicateJsonMembers(line)) {
+    if (
+      (type === "turn.completed" && root === "usage") ||
+      (type === "step_finish" &&
+        root === "part" &&
+        (field === "tokens" || field === "cost"))
+    )
+      metering = true;
+    else controls = true;
+  }
+  return { controls, metering };
 }
 
 // Filtering can leave valid JSON, and an escaped credential may only appear after decoding.

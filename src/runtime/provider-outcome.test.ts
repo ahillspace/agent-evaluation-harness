@@ -1,3 +1,4 @@
+import { supportedVersion } from "../../tests/fixtures/harness-version.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +19,15 @@ vi.mock("./platform.js", () => ({
   }),
 }));
 
-async function execute(events: unknown[], exitCode = 1, timeoutMs = 2000) {
+async function execute(
+  events: unknown[],
+  exitCode = 1,
+  {
+    timeoutMs = 2000,
+    harness = "codex",
+    judge = false,
+  }: { timeoutMs?: number; harness?: string; judge?: boolean } = {},
+) {
   const directory = await mkdtemp(join(tmpdir(), "aeh-outcome-"));
   const runtime = createRuntime({ stateDirectory: directory });
   try {
@@ -28,10 +37,12 @@ async function execute(events: unknown[], exitCode = 1, timeoutMs = 2000) {
           exitCode: 0,
           stdout: JSON.stringify({ models: [{ slug: fixtureAgent.model }] }),
         };
-      if (spec.args.includes("--version"))
-        return { exitCode: 0, stdout: "codex-cli fixture" };
+      if (spec.args.includes("--version")) return supportedVersion;
       for (const event of events)
-        spec.onLine?.(JSON.stringify(event), () => {});
+        spec.onLine?.(
+          typeof event === "string" ? event : JSON.stringify(event),
+          () => {},
+        );
       if (!events.length) {
         if (!spec.signal?.aborted)
           await new Promise<void>((resolve) =>
@@ -47,8 +58,23 @@ async function execute(events: unknown[], exitCode = 1, timeoutMs = 2000) {
       );
       return { exitCode, stderr: "" };
     });
+    const agent = {
+      ...fixtureAgent,
+      harness,
+      model: harness === "opencode" ? "anthropic/test" : fixtureAgent.model,
+    };
+    if (judge)
+      return await runtime.judge({
+        configuration: { enabled: true, agent, instructions: "Judge." },
+        question: { id: "q", text: "Question", tags: [] },
+        expected: 42,
+        answer: 42,
+        artifactDirectory: directory,
+        timeoutMs,
+        signal: new AbortController().signal,
+      });
     return await runtime.execute({
-      target: { kind: "managed", agent: fixtureAgent },
+      target: { kind: "managed", agent },
       question: { id: "q", text: "Question", tags: [] },
       runId: "run",
       attemptId: "attempt",
@@ -128,7 +154,7 @@ it("retains the provider's structured retry delay", async () => {
 });
 
 it("reports a target deadline as a timeout even when process cleanup returns interruption", async () => {
-  await expect(execute([], 1, 500)).rejects.toMatchObject({
+  await expect(execute([], 1, { timeoutMs: 500 })).rejects.toMatchObject({
     code: "timeout",
     executionFailure: { category: "timeout", transient: false },
   });
@@ -189,3 +215,84 @@ it("does not interpret an array as a trusted Codex capacity code", async () => {
     evidence: { admissionRejected: false },
   });
 });
+
+const yes = JSON.stringify('{"verdict":true}');
+const no = JSON.stringify('{"verdict":false}');
+const claudeReply = {
+  type: "assistant",
+  message: { id: "m", content: [{ type: "text", text: '{"verdict":true}' }] },
+};
+it.each([
+  [
+    "codex",
+    `{"type":"item.completed","item":{"type":"agent_message","text":${no},"text":${yes}}}`,
+  ],
+  [
+    "opencode",
+    `{"type":"text","part":{"messageID":"m","text":${no},"text":${yes}}}`,
+  ],
+  [
+    "claude",
+    `{"type":"assistant","message":{"id":"m","content":[{"type":"text","text":${no}}],"content":[{"type":"text","text":${yes}}]}}`,
+  ],
+  ["claude", '{"type":"result","is_error":true,"is_error":false}'],
+])(
+  "never selects a verdict from conflicting %s packets",
+  async (harness, packet) => {
+    const events = packet.includes("is_error")
+      ? [claudeReply, packet]
+      : [packet];
+    await expect(
+      execute(events, 0, { harness, judge: true }),
+    ).rejects.toMatchObject({
+      executionFailure: { transient: false },
+      evidence: { transcript: events },
+    });
+  },
+);
+
+it.each([
+  [
+    "codex",
+    '{"type":"turn.failed","error":{"statusCode":401,"statusCode":429}}',
+  ],
+  [
+    "opencode",
+    '{"type":"error","error":{"data":{"statusCode":401,"statusCode":429}}}',
+  ],
+  [
+    "claude",
+    '{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":401,"api_error_status":429}',
+  ],
+])(
+  "does not replay a %s failure with conflicting status codes",
+  async (harness, packet) => {
+    await expect(execute([packet], 1, { harness })).rejects.toMatchObject({
+      executionFailure: { transient: false },
+      evidence: { transcript: [packet] },
+    });
+    await expect(
+      execute([packet.replace(/"\w+":401,/, "")], 1, { harness }),
+    ).rejects.toMatchObject({
+      executionFailure: { transient: true, category: "rate-limit" },
+    });
+  },
+);
+
+it.each([
+  [
+    "codex",
+    '{"type":"turn.completed","usage":{"input_tokens":90,"input_tokens":10,"output_tokens":2}}',
+  ],
+  [
+    "opencode",
+    '{"type":"step_finish","part":{"id":"s","messageID":"m","tokens":{"input":90,"input":10,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}}',
+  ],
+])(
+  "preserves a clean %s answer with unknown usage when only counters conflict",
+  async (harness, packet) => {
+    const output = await execute([packet], 0, { harness });
+    expect(output).toMatchObject({ answer: 42, transcript: [packet] });
+    expect(output.usage).toBeUndefined();
+  },
+);

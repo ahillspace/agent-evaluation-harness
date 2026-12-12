@@ -328,6 +328,66 @@ it.each([0, 25])(
   },
 );
 
+it.each(["pause"] as const)(
+  "keeps a queued first researcher turn resumable on %s",
+  async (action) => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "research-queue-"));
+    cleanup.push(() => rm(stateDirectory, { recursive: true, force: true }));
+    const runtime = createRuntime({ stateDirectory });
+    cleanup.push(() => runtime.close());
+    vi.spyOn(ConnectionService.prototype, "materialize").mockResolvedValue({
+      env: {},
+      secrets: [],
+      mcp: [],
+    });
+    let ready!: () => void;
+    const queued = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const dispatch = vi.fn();
+    vi.spyOn(ProcessSupervisor.prototype, "run").mockImplementation(
+      async (spec) => {
+        if (spec.args[0] === "--version") return supportedVersion;
+        ready();
+        await gate;
+        spec.admissionSignal?.throwIfAborted();
+        spec.signal?.throwIfAborted();
+        spec.beforeAdmission?.();
+        dispatch();
+        return { ...supportedVersion, timedOut: true };
+      },
+    );
+    const execute = vi.fn(async () => answer);
+    const { app, sessionId } = await start(
+      {
+        execute,
+        researcher: vi
+          .fn<RuntimePort["researcher"]>(async () => finish)
+          .mockImplementationOnce(runtime.researcher.bind(runtime)),
+      },
+      { researcher: { ...agent, harness: "claude" }, maxResearcherTurns: 1 },
+    );
+    await queued;
+    await app.execute("research.control", { sessionId, action });
+    release();
+    await app.waitForIdle();
+    expect(dispatch).not.toHaveBeenCalled();
+    const view = await app.execute("research.get", { sessionId });
+    expect(view.allowedActions).toContain("resume");
+    expect(view.session.researcherInvocations ?? 0).toBe(0);
+    await app.execute("research.control", { sessionId, action: "resume" });
+    await app.waitForIdle();
+    const { session } = await app.execute("research.get", { sessionId });
+    expect(session.status).toBe("completed");
+    expect(session.turns).toHaveLength(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+  },
+);
+
 it.each(["setup", "queue", "queue timeout", "dispatched"])(
   "accounts for researcher expiry during runtime %s",
   async (stage) => {

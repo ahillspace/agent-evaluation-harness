@@ -890,7 +890,9 @@ class LocalRuntime implements RuntimePort {
         prompt: input.message,
         timeoutMs: remaining(),
         signal: input.signal,
-        admissionSignal: admission.signal,
+        admissionSignal: input.admissionSignal
+          ? AbortSignal.any([admission.signal, input.admissionSignal])
+          : admission.signal,
         beforeAdmission() {
           remaining();
           admitted = true;

@@ -1189,6 +1189,7 @@ export interface RuntimePort {
     /** Absolute session deadline, including runtime setup and capacity waits. */
     deadlineAt?: number;
     signal: AbortSignal;
+    admissionSignal?: AbortSignal;
     onEvent(event: RuntimeEvent): void;
     readEvidence(request: ResearchEvidenceRequest): Promise<Json>;
   }): Promise<ResearchTurn>;

@@ -72,7 +72,10 @@ function retirePendingTurn(
 
 export class ResearchService {
   private readonly jobs = new Map<string, Promise<void>>();
-  private readonly controllers = new Map<string, AbortController>();
+  private readonly controllers = new Map<
+    string,
+    { execution: AbortController; admission: AbortController }
+  >();
   private closing = false;
   constructor(
     private readonly db: Database,
@@ -233,7 +236,9 @@ export class ResearchService {
       data: { action },
     });
     if (action === "halt" || action === "cancel")
-      this.controllers.get(sessionId)?.abort(new Error(action));
+      this.controllers.get(sessionId)?.execution.abort(new Error(action));
+    if (action === "pause")
+      this.controllers.get(sessionId)?.admission.abort(new Error(action));
     if (session.currentRunId) {
       const run = this.db.require("run", session.currentRunId);
       if (allowedActions(run.status).includes(action))
@@ -720,7 +725,8 @@ export class ResearchService {
         updatedAt: now(),
       });
       const controller = new AbortController();
-      this.controllers.set(sessionId, controller);
+      const admission = new AbortController();
+      this.controllers.set(sessionId, { execution: controller, admission });
       this.db.append({
         sessionId,
         type: "research.turn.started",
@@ -760,6 +766,7 @@ export class ResearchService {
         ),
         deadlineAt: researchDeadline(session),
         signal: controller.signal,
+        admissionSignal: admission.signal,
         onEvent: (event) => {
           if (
             event.type === "conversation.created" &&
@@ -790,6 +797,8 @@ export class ResearchService {
           this.evidence(sessionId, request, turnNumber),
       });
       const output = await request.catch((error: unknown) => {
+        if (admission.signal.aborted && error === admission.signal.reason)
+          return undefined;
         if (
           error instanceof Error &&
           "code" in error &&

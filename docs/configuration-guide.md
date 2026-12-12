@@ -327,6 +327,7 @@ Token and cost ceilings are checked between invocations, so an active request ca
 Queued targets check the remaining budget again before provider startup.
 If a queued target is canceled before dispatch, its history remains visible and it consumes no target invocation, tokens or cost.
 Missing usage stops research when the engine cannot evaluate a configured spending ceiling.
+Pause withdraws queued researcher turns without spending a turn and lets an active researcher finish.
 Pause does not reset the duration budget.
 Provider conversation continuity failure stops the session instead of opening another conversation.
 

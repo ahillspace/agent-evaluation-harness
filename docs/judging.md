@@ -10,7 +10,8 @@ Enabling a judge does not replace the deterministic score or change the referenc
 The judge receives the question, reference and submitted answer without an activity trace.
 Setup and saved scoring use the judge instructions as the system prompt unless the saved judge has a separate prompt.
 For new launches and saved scoring, the built-in target prompt counts as the default and the judge uses its grading instructions instead.
-Both forms display and preserve a separate prompt when you edit the instructions.
+When you reuse a run with the old built-in target prompt, both forms submit your edited judge instructions as the system prompt.
+Both forms display and preserve a separate custom prompt when you edit the instructions.
 For an external target, select **Answer evidence only** or set `evidenceRequirement` to `answer` when you supply custom judge instructions or a separate system prompt.
 The built-in instructions need no declaration when the system prompt uses its default or mirrors those instructions.
 Comparisons use the effective evidence requirement, so explicitly declaring the same answer requirement leaves scores comparable.

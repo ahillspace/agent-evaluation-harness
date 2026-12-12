@@ -141,3 +141,42 @@ it("links connection management to Settings while preserving setup drafts", () =
   expect(tools).not.toContain("Add Tableau connection</button>");
   expect(jev).not.toContain("Add Jev connection</button>");
 });
+
+it.each([undefined, "Independent policy."])(
+  "shows only independent judge prompts when editing a restored rubric (%s)",
+  (systemPrompt) => {
+    const agent = { harness: "codex", model: "fixture" };
+    const launch = launchSchema.parse({
+      bankRevisionId: "bank",
+      agent,
+      judge: {
+        enabled: true,
+        instructions: "Original rubric",
+        agent: { ...agent, systemPrompt },
+      },
+    });
+    const original = structuredClone(launch.judge);
+    const draft = {
+      ...restoreSetup({
+        id: "b",
+        name: "Saved",
+        createdAt: "2026-01-01",
+        target: launch.target,
+        judge: launch.judge,
+        limits: launch.limits,
+        repetitions: 1,
+      }),
+      bankRevisionId: "bank",
+      judgeInstructions: "Edited rubric",
+    };
+    const html = renderEvaluation(draft);
+    expect(html.includes('aria-label="Saved judge system prompt"')).toBe(
+      systemPrompt !== undefined,
+    );
+    if (systemPrompt) expect(html).toContain(systemPrompt);
+    expect(createLaunch(draft).judge.agent?.systemPrompt).toBe(
+      systemPrompt ?? "Edited rubric",
+    );
+    expect(launch.judge).toEqual(original);
+  },
+);

@@ -1,3 +1,4 @@
+import { separateJudgePrompt } from "../contracts/answer-only-judge.js";
 import {
   questionSchema,
   launchSchema,
@@ -202,17 +203,13 @@ export function suggestedName(
   return prefix.trimEnd() + " " + suffix;
 }
 
-export function separateJudgePrompt(
-  judge: JudgeConfig | undefined,
-): string | undefined {
-  const prompt = judge?.agent?.systemPrompt;
-  return prompt === judge?.instructions ? undefined : prompt;
-}
-
 export function judgeSystemPrompt(
   original: JudgeConfig | undefined,
   instructions: string,
 ): string {
+  // Preserve the wire value and retry identity of an unchanged saved rubric.
+  if (original?.agent && original.instructions === instructions)
+    return original.agent.systemPrompt;
   return separateJudgePrompt(original) ?? instructions;
 }
 

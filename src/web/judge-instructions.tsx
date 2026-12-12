@@ -1,5 +1,5 @@
 import type { JudgeConfig } from "../contracts.js";
-import { separateJudgePrompt } from "./drafts.js";
+import { separateJudgePrompt } from "../contracts/answer-only-judge.js";
 import { Field } from "./ui.js";
 
 export function JudgeInstructions({

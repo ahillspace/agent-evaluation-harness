@@ -1,5 +1,5 @@
+import { separateJudgePrompt } from "../contracts/answer-only-judge.js";
 import {
-  agentSchema,
   jsonSchema,
   judgeVerdictSchema,
   publicQuestionSchema,
@@ -33,10 +33,7 @@ export async function resolveJudge(
     throw new AppError("invalid_input", "Select an LLM judge configuration.");
   // Normalize after request hashing so replay keys keep their original meaning.
   const modelOnly = modelOnlyAgent(agent);
-  if (
-    modelOnly.systemPrompt === agentSchema.shape.systemPrompt.parse(undefined)
-  )
-    modelOnly.systemPrompt = judge.instructions;
+  modelOnly.systemPrompt = separateJudgePrompt(judge) ?? judge.instructions;
   return {
     ...judge,
     agent: await runtime.resolveAgent(modelOnly),

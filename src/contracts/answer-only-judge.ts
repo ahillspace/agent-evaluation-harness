@@ -15,17 +15,23 @@ export function answerOnlyJevSettings(): JevProfileSettings {
 const defaultJudgeInstructions = judgeSchema.parse({}).instructions;
 const defaultSystemPrompt = agentSchema.shape.systemPrompt.parse(undefined);
 
+type JudgePrompts = Pick<JudgeConfig, "instructions"> & {
+  agent?: Pick<AgentConfig, "systemPrompt">;
+};
+export function separateJudgePrompt(
+  judge: JudgePrompts | undefined,
+): string | undefined {
+  const prompt = judge?.agent?.systemPrompt;
+  return prompt === defaultSystemPrompt || prompt === judge?.instructions
+    ? undefined
+    : prompt;
+}
 export function judgeEvidenceRequirement(
-  judge: Pick<JudgeConfig, "instructions" | "evidenceRequirement"> & {
-    agent?: Pick<AgentConfig, "systemPrompt">;
-  },
+  judge: JudgePrompts & Pick<JudgeConfig, "evidenceRequirement">,
 ) {
   if (judge.evidenceRequirement) return judge.evidenceRequirement;
-  const prompt = judge.agent?.systemPrompt;
   return judge.instructions === defaultJudgeInstructions &&
-    (!prompt?.trim() ||
-      prompt === defaultSystemPrompt ||
-      prompt === judge.instructions)
+    !separateJudgePrompt(judge)?.trim()
     ? "answer"
     : "unspecified";
 }

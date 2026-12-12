@@ -14,6 +14,15 @@ it("mirrors the visible rubric unless the original judge has a separate prompt",
       instructions: "Old",
       agent: { model: "m", harness: "codex", systemPrompt },
     });
+  const inherited = judgeSchema.parse({
+    enabled: true,
+    instructions: "Old",
+    agent: { model: "m", harness: "codex" },
+  });
+  expect(judgeSystemPrompt(inherited, "Old")).toBe(
+    inherited.agent!.systemPrompt,
+  );
+  expect(judgeSystemPrompt(inherited, "New")).toBe("New");
   expect(judgeSystemPrompt(saved("Old"), "New")).toBe("New");
   expect(judgeSystemPrompt(saved("Independent"), "New")).toBe("Independent");
 });

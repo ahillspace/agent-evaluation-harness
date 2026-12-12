@@ -498,6 +498,7 @@ export class Database {
       this.db.exec("DROP TRIGGER IF EXISTS immutable_bankFinding_fields;");
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS records_run ON records(kind,run_id,ordinal);
+      CREATE INDEX IF NOT EXISTS retry_parent ON records(json_extract(value,'$.retryOf.runId'),id) WHERE kind='run';
       CREATE INDEX IF NOT EXISTS run_intent ON records(id,json_extract(value,'$.intent')) WHERE kind='run';
       CREATE INDEX IF NOT EXISTS attempt_owner ON records(id,run_id) WHERE kind='attempt';
       CREATE INDEX IF NOT EXISTS research_attempts ON records(run_id,status) WHERE kind='attempt' AND ${reservedAttempt};
@@ -1560,6 +1561,23 @@ export class Database {
     if (!row)
       throw new AppError("not_found", `attempt ${attemptId} was not found.`);
     return row.run_id as string;
+  }
+  linkedRetryIds(runId: string): string[] {
+    return this.db
+      .prepare(
+        `
+      WITH RECURSIVE linked(id) AS (
+        SELECT ?
+        UNION
+        SELECT r.id FROM linked JOIN records r INDEXED BY retry_parent
+          ON json_extract(r.value,'$.retryOf.runId')=linked.id
+        WHERE r.kind='run'
+      )
+      SELECT id FROM linked WHERE id<>?
+    `,
+      )
+      .all(runId, runId)
+      .map((row) => String(row.id));
   }
   retryWait(attemptId: string) {
     const row = this.db

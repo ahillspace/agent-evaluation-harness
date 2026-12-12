@@ -75,14 +75,17 @@ export class RunRetries {
         "invalid_state",
         "The failed questions changed. Review the current selection before retrying.",
       );
-    if (
-      !input.acknowledgeDuplicateWork &&
-      this.requiresAcknowledgment(source, results)
-    )
-      throw new AppError(
-        "duplicate_work_acknowledgment_required",
-        "Retrying may duplicate tool or remote work. Acknowledge that risk before continuing.",
-      );
+    const checkAcknowledgment = () => {
+      if (
+        !input.acknowledgeDuplicateWork &&
+        this.requiresAcknowledgment(source, results)
+      )
+        throw new AppError(
+          "duplicate_work_acknowledgment_required",
+          "Retrying may duplicate tool or remote work. Acknowledge that risk before continuing.",
+        );
+    };
+    checkAcknowledgment();
     const { questions, evaluator, judge } = source.manifest;
     const questionIds = new Set(results.map((r) => r.questionId));
     await validateLaunchPolicies(
@@ -115,6 +118,8 @@ export class RunRetries {
         );
       const blocked = this.targetAdmissionError(target.kind);
       if (blocked) throw blocked;
+      // Another retry may have started while resolving the target.
+      checkAcknowledgment();
       const record = this.db.insert("run", {
         id: id("run"),
         name: `${source.name} - failed question retry`,
@@ -188,11 +193,9 @@ export class RunRetries {
   ): boolean {
     if (!results.length) return false;
     const external = savedTarget(run.manifest).kind === "external";
-    const visited = new Set<string>();
-    while (!visited.has(run.id)) {
-      visited.add(run.id);
+    function unsafe(results: ResultRecord[], attempts: AttemptSummary[]) {
       const safe = new Map<string, string>();
-      for (const attempt of attempts ?? this.db.attemptSummaries(run.id)) {
+      for (const attempt of attempts) {
         const safety = attempt.failure?.classification?.retrySafety;
         if (
           external
@@ -203,15 +206,36 @@ export class RunRetries {
         )
           safe.set(attempt.id, attempt.resultId);
       }
-      if (
-        results.some(
-          (r) =>
-            !r.attemptIds.length ||
-            r.attemptIds.some((id) => safe.get(id) !== r.id),
-        )
-      )
+      return results.some(
+        (r) =>
+          !r.attemptIds.length ||
+          r.attemptIds.some((id) => safe.get(id) !== r.id),
+      );
+    }
+    const visited = new Set<string>();
+    while (!visited.has(run.id)) {
+      visited.add(run.id);
+      if (unsafe(results, attempts ?? this.db.attemptSummaries(run.id)))
         return true;
-      if (!run.retryOf) return false;
+      if (!run.retryOf) {
+        // The same slot can be retried from any branch of this family.
+        const selected = new Set(results.map(slot));
+        for (const id of this.db.linkedRetryIds(run.id)) {
+          if (visited.has(id)) continue;
+          const related = this.db
+            .list("result", { runId: id })
+            .filter((r) => selected.has(slot(r)));
+          if (!related.length) continue;
+          if (
+            related.some(
+              (r) => r.status === "running" || r.status === "pending",
+            ) ||
+            unsafe(related, this.db.attemptSummaries(id))
+          )
+            return true;
+        }
+        return false;
+      }
 
       // Linked runs have fresh IDs and can select or reorder repetitions.
       const parent = this.db.get("run", run.retryOf.runId);

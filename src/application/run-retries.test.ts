@@ -306,3 +306,64 @@ it.each(["pause", "halt"] as const)(
     }
   },
 );
+
+it("checks later external dispatches before retrying the original slot again", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-retry-"));
+  let calls = 0;
+  const runtime = fixtureRuntime({
+    async execute({ checkpoint }) {
+      if (++calls === 3) await checkpoint({ dispatched: true });
+      throw Object.assign(new Error("Timeout"), { code: "timeout" });
+    },
+  });
+  const app = await createApplication({ dataDirectory, runtime });
+  try {
+    const bank = await app.execute("banks.create", {
+      name: "Bank",
+      questions: [{ id: "q", text: "Test?", expected: 42 }],
+    });
+    const { run } = await app.execute("runs.launch", {
+      target: {
+        kind: "external",
+        adapterId: "test",
+        adapterVersion: 1,
+        name: "Example",
+        configuration: {},
+      },
+      bankRevisionId: bank.id,
+      repetitions: 2,
+    });
+    await app.waitForIdle();
+    const runId = run.id;
+    const original = await app.execute("runs.get", { runId });
+    expect(original.retryEligibility?.requiresAcknowledgment).toBe(false);
+    const retrySecondSlot = (idempotencyKey: string) =>
+      app.execute("runs.retry-failed", {
+        runId,
+        resultIds: [original.results[1]!.id],
+        idempotencyKey,
+      });
+    const retry = await retrySecondSlot("first");
+    await app.waitForIdle();
+    const linked = await app.execute("runs.get", { runId: retry.run.id });
+    expect(linked.attempts[0]?.remoteCompletion).toBe("unknown");
+    expect(
+      (await app.execute("runs.observe", { runId })).retryEligibility
+        ?.requiresAcknowledgment,
+    ).toBe(true);
+    expect((await retrySecondSlot("first")).run.id).toBe(retry.run.id);
+    await expect(retrySecondSlot("second")).rejects.toMatchObject({
+      code: "duplicate_work_acknowledgment_required",
+    });
+    await app.execute("runs.retry-failed", {
+      runId,
+      resultIds: [original.results[0]!.id],
+      idempotencyKey: "other",
+    });
+    await app.waitForIdle();
+    expect(calls).toBe(4);
+  } finally {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});

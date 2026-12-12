@@ -12,7 +12,13 @@ import {
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { ignoreOverride, zodToJsonSchema } from "zod-to-json-schema";
-import { commandSchemas, evaluatorColumnKey, jsonSchema } from "./contracts.js";
+import {
+  commandSchemas,
+  evaluatorColumnKey,
+  jsonSchema,
+  canonicalLaunchSchema,
+  externalTimeoutSchema,
+} from "./contracts.js";
 import { ExactJsonError, parseExactJson } from "./contracts/json-numbers.js";
 import { decodeUtf8, MAX_COMMAND_BYTES } from "./contracts/command-input.js";
 import {
@@ -40,6 +46,31 @@ const discovery = {
       $refStrategy: "none",
       postProcess: (result, def) => {
         if (!result) return result;
+        // Project the application launch checks only onto the explicit target branch.
+        if (def === canonicalLaunchSchema._def) {
+          const external = {
+            properties: {
+              target: { properties: { kind: { const: "external" } } },
+            },
+          };
+          if (name === "research.launch") return { ...result, not: external };
+          return {
+            ...result,
+            if: external,
+            then: {
+              properties: {
+                limits: {
+                  properties: {
+                    timeoutMs: {
+                      minimum: externalTimeoutSchema.minValue!,
+                      maximum: externalTimeoutSchema.maxValue!,
+                    },
+                  },
+                },
+              },
+            },
+          };
+        }
         // The converter cannot infer comparison constraints from Zod refinements.
         if (
           def === commandSchemas["runs.compare"]._def &&

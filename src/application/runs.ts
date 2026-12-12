@@ -8,6 +8,7 @@ import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   targetOutputSchema,
+  externalTimeoutSchema,
   type AgentConfig,
   type AttemptRecord,
   type TargetOutput,
@@ -282,7 +283,7 @@ export class RunService {
     const resolvedTarget = await this.runtime.resolveTarget(input.target);
     if (
       input.target.kind === "external" &&
-      (input.limits.timeoutMs < 1000 || input.limits.timeoutMs > 600_000)
+      !externalTimeoutSchema.safeParse(input.limits.timeoutMs).success
     )
       throw new AppError(
         "invalid_input",

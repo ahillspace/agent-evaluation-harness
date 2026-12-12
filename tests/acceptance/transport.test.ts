@@ -589,3 +589,48 @@ it("publishes the comparison ID and score selection constraints", async () => {
     expect.soft(validate(input).valid).toBe(false);
   }
 });
+
+it("publishes external deadlines and managed-only research without narrowing managed launches", async () => {
+  const { server, application, request, executions } = await fixture();
+  const { id: bankRevisionId } = await application.execute("banks.create", {
+    name: "Targets",
+    questions: [{ id: "q", text: "Q", expected: 1 }],
+  });
+  const external = {
+    bankRevisionId,
+    target: {
+      kind: "external",
+      adapterId: "fixture",
+      adapterVersion: 1,
+      name: "Fixture",
+      configuration: {},
+    },
+  };
+  const launch = await discoveredValidator(server.url, "runs.launch");
+  const research = await discoveredValidator(server.url, "research.launch");
+  const session = { researcher: agent, objective: "Improve" };
+  expect(launch(external).valid).toBe(true);
+  for (const timeoutMs of [1000, 600000]) {
+    expect(launch({ ...external, limits: { timeoutMs } }).valid).toBe(true);
+  }
+  for (const timeoutMs of [500, 600001]) {
+    const input = { ...external, limits: { timeoutMs } };
+    expect((await request("runs.launch", input)).body).toHaveProperty(
+      "error.code",
+      "invalid_input",
+    );
+    expect.soft(launch(input).valid).toBe(false);
+  }
+  const invalid = { ...session, baseline: external };
+  expect((await request("research.launch", invalid)).body).toHaveProperty(
+    "error.code",
+    "invalid_input",
+  );
+  expect.soft(research(invalid).valid).toBe(false);
+  for (const target of [{ agent }, { target: { kind: "managed", agent } }]) {
+    const baseline = { bankRevisionId, ...target, limits: { timeoutMs: 500 } };
+    expect(launch(baseline).valid).toBe(true);
+    expect(research({ ...session, baseline }).valid).toBe(true);
+  }
+  expect(executions()).toBe(0);
+});

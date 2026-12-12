@@ -764,6 +764,7 @@ export type JevAssessmentSummary = Pick<
   profileName: string;
   confidenceThreshold: number;
 };
+export const externalTimeoutSchema = z.number().int().min(1_000).max(600_000);
 export const limitsSchema = z
   .object({
     concurrency: z.number().int().min(1).max(8).default(1),
@@ -1575,7 +1576,7 @@ export const commandSchemas = {
     .object({
       target: targetSchema.options[1],
       question: publicQuestionSchema,
-      timeoutMs: z.number().int().min(1000).max(600000).default(120000),
+      timeoutMs: externalTimeoutSchema.default(120000),
     })
     .strict(),
   "runs.assess": z

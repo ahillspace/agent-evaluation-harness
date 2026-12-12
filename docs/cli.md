@@ -112,6 +112,7 @@ This example uses local Codex authentication and no external tools.
 Launching invokes your provider and consumes its quota or paid usage.
 For analytics questions, configure the required connections and tool allowlist through the discovered schemas or web setup.
 Agent `settings` appear in discovery as a JSON object; the engine validates their per-harness rules when a run launches.
+For [external targets](http-targets.md), `limits.timeoutMs` ranges from 1,000 to 600,000 milliseconds and defaults to 120,000.
 See [Claude Code environment settings](configuration-guide.md#claude-code-environment-settings) for the `environment` setting.
 Enabling `ENABLE_TOOL_SEARCH` there adds only the `ToolSearch` built-in to a Claude Code agent; `false` or unset adds no built-in tool.
 
@@ -295,7 +296,7 @@ If another decision or publication conflicts, refresh the finding and bank befor
 
 ## Automate research
 
-`research.launch` takes a baseline launch configuration, researcher configuration, objective, permitted changes, and budgets.
+`research.launch` takes a managed baseline launch configuration, researcher configuration, objective, permitted changes, and budgets.
 Set `idempotencyKey` at the top level to replay the entire session, including its baseline.
 If you copy a keyed Run request into `baseline`, move the key to the top level.
 A baseline key alone is rejected.

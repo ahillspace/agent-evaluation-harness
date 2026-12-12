@@ -1,3 +1,4 @@
+import { AgentSettings } from "./agent-settings.js";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
@@ -261,4 +262,35 @@ it("uses agent defaults only until a timeout is chosen and preserves a pending r
   expect(createLaunch(switched).limits.timeoutMs).toBe(5000);
   const restored = createLaunch({ ...switched, targetKind: "managed" });
   expect(reserveLaunchKey("w", await launchDigest(restored, ""))).toBe(key);
+});
+
+const duplicateTurns = '{"maxTurns":1,"max\\u0054urns":500}';
+it("flags duplicate agent settings and disables Code Mode edits that would erase them", () => {
+  const html = renderToStaticMarkup(
+    <AgentSettings
+      draft={{ ...draft, settings: duplicateTurns }}
+      set={() => {}}
+      connections={[]}
+    />,
+  );
+  expect(html).toContain("Duplicate JSON");
+  expect(html).toMatch(/aria-label="Use Code Mode"[^>]*disabled/);
+});
+it.each([
+  { settings: duplicateTurns },
+  { judge: true, judgeModel: "judge", judgeSettings: duplicateTurns },
+  { researcherSettings: duplicateTurns },
+  {
+    researchSettings: '{"allowedChanges":["tools"],"allowedChanges":["model"]}',
+  },
+  { researchSettings: '{"searchSpace":{"tools":[]},"searchSpace":{}}' },
+  {
+    researchSettings:
+      '{"searchSpace":{"settings":{"maxTurns":[1],"maxTurns":[500]}}}',
+  },
+])("rejects ambiguous active launch options %o", (options) => {
+  const setup = { ...draft, researcherModel: "researcher", ...options };
+  expect(() => createResearchLaunch(setup, createLaunch(setup))).toThrow(
+    /Duplicate JSON/,
+  );
 });

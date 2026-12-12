@@ -100,6 +100,7 @@ Use **Select filtered**, **Deselect filtered**, or individual checkboxes to chan
 A repetition evaluates every selected question again.
 Concurrency controls simultaneous admissions; provider and connection limits can reduce actual parallel work.
 Advanced JSON editors describe supported settings and validate input.
+Enter each key only once per object in agent, judge, researcher and mutation settings.
 Put credentials in **Connections**, not advanced JSON or prompts.
 
 ### Claude Code environment settings

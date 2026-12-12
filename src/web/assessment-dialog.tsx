@@ -20,7 +20,12 @@ import { ErrorNotice, Field, Modal } from "./ui.js";
 import { JsonEditor } from "./json-editor.js";
 import { modelSettingsGuide } from "./json-guides.js";
 import { validateModelSettings } from "../contracts/model-settings.js";
-import { hasConnection, judgeSystemPrompt, roleSettings } from "./drafts.js";
+import {
+  objectJson,
+  hasConnection,
+  judgeSystemPrompt,
+  roleSettings,
+} from "./drafts.js";
 import { JudgeInstructions } from "./judge-instructions.js";
 import {
   useRoleCatalog,
@@ -291,6 +296,7 @@ export function AssessmentDialog({
             <details className="disclosure">
               <summary>Advanced judge settings</summary>
               <JsonEditor
+                parse={objectJson}
                 label="Judge model settings"
                 value={settings}
                 onChange={setSettings}

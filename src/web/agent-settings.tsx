@@ -1,3 +1,4 @@
+import { objectJson } from "./drafts.js";
 import { JsonEditor } from "./json-editor.js";
 import { modelSettingsGuide } from "./json-guides.js";
 import { validateModelSettings } from "../contracts/model-settings.js";
@@ -24,10 +25,8 @@ export function AgentSettings({
   let settings: ReturnType<typeof validateModelSettings> | undefined;
   let draftSettings: Record<string, Json> | undefined;
   try {
-    const value: unknown = JSON.parse(draft.settings);
-    if (value && typeof value === "object" && !Array.isArray(value))
-      draftSettings = value as Record<string, Json>;
-    settings = validateModelSettings(draft.harness, value, draft.model);
+    draftSettings = objectJson(draft.settings);
+    settings = validateModelSettings(draft.harness, draftSettings, draft.model);
   } catch {
     // The JSON editor shows the error; keep the invalid draft untouched.
   }
@@ -110,6 +109,7 @@ export function AgentSettings({
       <details className="disclosure">
         <summary>Advanced agent settings</summary>
         <JsonEditor
+          parse={objectJson}
           label="Advanced agent settings"
           value={draft.settings}
           onChange={(value) => set("settings", value)}

@@ -1,3 +1,4 @@
+import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import { separateJudgePrompt } from "../contracts/answer-only-judge.js";
 import {
   questionSchema,
@@ -157,6 +158,10 @@ export function initialSetup(): SetupDraft {
 }
 export function objectJson(source: string): Record<string, Json> {
   const value: unknown = JSON.parse(source);
+  if (hasDuplicateJsonMembers(source))
+    throw new Error(
+      "Duplicate JSON member name. Enter each setting only once per object.",
+    );
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Enter a JSON object for advanced settings.");
   return value as Record<string, Json>;

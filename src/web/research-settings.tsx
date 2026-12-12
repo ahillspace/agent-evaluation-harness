@@ -3,7 +3,12 @@ import { modelSettingsGuide, researchGuide } from "./json-guides.js";
 import { validateModelSettings } from "../contracts/model-settings.js";
 import type { Dispatch, SetStateAction } from "react";
 import type { WorkspaceView } from "../contracts.js";
-import { initialSetup, researchOptions, type SetupDraft } from "./drafts.js";
+import {
+  objectJson,
+  initialSetup,
+  researchOptions,
+  type SetupDraft,
+} from "./drafts.js";
 import {
   type ModelCatalog,
   ModelFields,
@@ -260,6 +265,7 @@ export function ResearchSettings({
               </div>
               <Field label="Researcher model settings">
                 <JsonEditor
+                  parse={objectJson}
                   label="Researcher model settings"
                   value={draft.researcherSettings}
                   onChange={(value) => set("researcherSettings", value)}
@@ -278,6 +284,7 @@ export function ResearchSettings({
                 help="Use allowedChanges and searchSpace to limit changes. Use objectiveMetrics and objectiveMode to guide the researcher with accuracy, target tokens or duration. The engine still enforces eligible outcome and judgment coverage."
               >
                 <JsonEditor
+                  parse={objectJson}
                   label="Research mutation and objective settings"
                   value={draft.researchSettings}
                   onChange={(value) => set("researchSettings", value)}

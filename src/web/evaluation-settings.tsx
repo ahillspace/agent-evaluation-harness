@@ -16,7 +16,7 @@ import {
 } from "./model-fields.js";
 import { Field } from "./ui.js";
 import { JevConfiguration } from "./jev-configuration.js";
-import { judgeSystemPrompt, toggleJev } from "./drafts.js";
+import { objectJson, judgeSystemPrompt, toggleJev } from "./drafts.js";
 import { JudgeInstructions } from "./judge-instructions.js";
 
 export function EvaluationSettings({
@@ -222,6 +222,7 @@ export function EvaluationSettings({
               help="These settings belong to the judge independently of the target agent. The judge receives no target tools."
             >
               <JsonEditor
+                parse={objectJson}
                 label="Judge model settings"
                 value={draft.judgeSettings}
                 onChange={(value) => set("judgeSettings", value)}

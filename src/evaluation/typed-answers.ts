@@ -415,10 +415,9 @@ function compareTables(
           (type === "integer" && rule.absoluteTolerance < 1)))
     );
   });
-  const varying =
-    gold.columns.length === fixedColumns.length + 1
-      ? gold.columns.find((column) => !fixedColumns.includes(column))
-      : undefined;
+  const tolerant = gold.columns.filter(
+    (column) => !fixedColumns.includes(column),
+  );
   const matchCandidates = (
     choices: ObjectValue[],
     submitted: ObjectValue[],
@@ -428,11 +427,14 @@ function compareTables(
     // Never consume partial exact assignments when tolerances can overlap.
     if (matchesByKey(choices, submitted, gold.columns, settings)) return true;
     if (fixedColumns.length === gold.columns.length) return false;
-    // Within one equality group, a fixed absolute bound permits uncrossing
-    // matched pairs. Partial cutoff groups still need a subset assignment.
+    // Constant reference cells (including tied ranks) impose the same
+    // requirement on every submission, so only varying cells affect assignment.
+    const changing = tolerant.filter(({ name }) =>
+      choices.some((row) => row[name] !== choices[0]![name]),
+    );
+    const varying = changing[0] ?? tolerant[0]!;
     if (
-      varying &&
-      choices.length === submitted.length &&
+      changing.length <= 1 &&
       (settings.columnRules?.[varying.name]?.relativeTolerance ??
         settings.relativeTolerance) === 0
     ) {
@@ -444,10 +446,20 @@ function compareTables(
         if (y === null) return 1;
         return compareDecimals(x, y);
       };
-      const sorted = submitted.toSorted(order);
-      return choices
-        .toSorted(order)
-        .every((row, i) => matchRow(row, sorted[i]!));
+      // With fixed absolute tolerance the earliest compatible choice is safe:
+      // swapping crossed matches preserves both. A cutoff can leave choices unused.
+      const candidates = choices.toSorted(order);
+      let cursor = 0;
+      for (const row of submitted.toSorted(order)) {
+        while (
+          cursor < candidates.length &&
+          !matchRow(candidates[cursor]!, row)
+        )
+          cursor++;
+        if (cursor === candidates.length) return false;
+        cursor++;
+      }
+      return true;
     }
     return rowsMatch(
       submitted.length,

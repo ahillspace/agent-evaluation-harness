@@ -272,3 +272,46 @@ it("discloses and limits the first review batch, leaving the rest available on t
   expect(second).toContain('value="result10000"');
   expect(second).not.toContain('value="result9999"');
 });
+
+it.each([true, false])(
+  "shows launch context and guidance beside the selected reference (bulk %s)",
+  (unansweredOnly) => {
+    const question = {
+      ...view.run.manifest.questions[0]!,
+      context: "Exclude transfers.",
+      evaluationGuidance: "Round to two decimals.",
+    };
+    const reviewed = {
+      ...view,
+      run: {
+        ...view.run,
+        manifest: { ...view.run.manifest, questions: [question] },
+      },
+    };
+    const referenceBank = {
+      ...view.run.manifest.bank,
+      questions: [
+        {
+          ...question,
+          context: "Other context",
+          evaluationGuidance: "Other guidance",
+          expected: 819,
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <ReviewDialog
+        view={reviewed}
+        pass={{ ...pass, configuration: { referenceBank } }}
+        unansweredOnly={unansweredOnly}
+        onClose={() => {}}
+        onSaved={() => {}}
+      />,
+    );
+    expect(html).toContain("Exclude transfers.");
+    expect(html).toContain("Round to two decimals.");
+    expect(html).not.toContain("Other context");
+    expect(html).not.toContain("Other guidance");
+    expect(html).toContain("819");
+  },
+);

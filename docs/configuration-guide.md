@@ -223,6 +223,8 @@ Use **Retry missing scores** after resolving judge failures; this creates anothe
 ## Review judgments and reference issues
 
 Choose **Review judgments** on the selected score to record human decisions and notes.
+The question, public context and evaluation guidance come from the frozen run.
+The expected answer comes from the selected score, including any corrected reference.
 The recorded and expected answers show JSON strings in quotes, including `""` for an empty string.
 When submitted table columns and rows disagree, the review shows the full recorded JSON so you can inspect every field.
 The new human score retains unchanged judgments and links to its parent.

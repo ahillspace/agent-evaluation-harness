@@ -91,6 +91,9 @@ export function ReviewDialog({
     !!attemptId,
   );
   const attempt = evidence.data?.attempt ?? attemptSummary;
+  const task = view.run.manifest.questions.find(
+    (item) => item.id === result?.questionId,
+  );
   const question = (
     pass.configuration.referenceBank ?? view.run.manifest.bank
   ).questions.find((item) => item.id === result?.questionId);
@@ -203,13 +206,19 @@ export function ReviewDialog({
             ))}
           </select>
         </Field>
-        <p>
-          {
-            view.run.manifest.questions.find(
-              (item) => item.id === result?.questionId,
-            )?.text
-          }
-        </p>
+        <div className="review-task">
+          <p>{task?.text}</p>
+          {task?.context && (
+            <p>
+              <strong>Public context</strong> {task.context}
+            </p>
+          )}
+          {task?.evaluationGuidance && (
+            <p>
+              <strong>Evaluation guidance</strong> {task.evaluationGuidance}
+            </p>
+          )}
+        </div>
         <details className="disclosure">
           <summary>Recorded answer and reference</summary>
           <h3>Recorded answer</h3>

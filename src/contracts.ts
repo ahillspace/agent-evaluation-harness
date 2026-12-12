@@ -196,8 +196,12 @@ export type AnswerFormat = z.infer<typeof answerFormatSchema>;
 export type TableAnswerFormat = Extract<AnswerFormat, { type: "table" }>;
 export const questionSchema = z
   .object({
-    id: identifier,
-    text: z.string().min(1).max(100_000),
+    id: identifier.regex(/\S/, "Question ID cannot be blank."),
+    text: z
+      .string()
+      .min(1)
+      .max(100_000)
+      .regex(/\S/, "Question text cannot be blank."),
     expected: jsonSchema,
     tags: z.array(z.string()).default([]),
     context: z.string().max(100_000).optional(),

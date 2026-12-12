@@ -798,3 +798,29 @@ it("rejects array-valued numeric declarations before publication", async () => {
     questions: [{ answerFormat: { valueType: "decimal" } }],
   });
 });
+
+it.each(["id", "text"] as const)(
+  "rejects blank question %s without trimming authored content",
+  async (field) => {
+    const app = await setup();
+    const question = { id: " q ", text: " Count?\n", expected: "" };
+    const invalid = {
+      name: "Orders",
+      questions: [{ ...question, [field]: " \t\n\u00a0" }],
+    };
+    await expect(app.execute("banks.create", invalid)).rejects.toMatchObject({
+      issues: [{ path: ["questions", 0, field] }],
+    });
+    const valid = await app.execute<"banks.create">("banks.create", {
+      name: "Orders",
+      questions: [question],
+    });
+    expect(valid.questions[0]).toMatchObject(question);
+    await expect(
+      app.execute("banks.revise", { ...invalid, bankId: valid.bankId }),
+    ).rejects.toMatchObject({ issues: [{ path: ["questions", 0, field] }] });
+    expect(
+      (await app.execute("banks.get", { bankId: valid.bankId })).revisions,
+    ).toHaveLength(1);
+  },
+);

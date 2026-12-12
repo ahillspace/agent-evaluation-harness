@@ -56,6 +56,7 @@ Requests sharing a Tableau session credential can wait for that connection even 
 Open **Question banks** to create a bank or import validated JSON or CSV.
 Publishing closes the editor and preserves any bank selection you made with browser navigation while editing.
 Give each question a stable ID, clear text, and an expected answer.
+Both the ID and text must include at least one non-whitespace character.
 Use tags to organize subsets and public context to supply information the agent needs.
 Use UTF-8 for imports.
 CSV files need a `question` or `text` column and an `expected` column.

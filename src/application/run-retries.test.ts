@@ -367,3 +367,80 @@ it("checks later external dispatches before retrying the original slot again", a
     await rm(dataDirectory, { recursive: true, force: true });
   }
 });
+
+it("requires acknowledgment on Resume only for matching external retries across restart", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-retry-"));
+  let calls = 0;
+  const runtime = fixtureRuntime({
+    async execute({ checkpoint, signal }) {
+      if (++calls <= 2)
+        throw Object.assign(new Error("Timeout"), { code: "timeout" });
+      if (calls === 3) {
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        signal.throwIfAborted();
+      }
+      await checkpoint({ dispatched: true });
+      return { answer: 42, text: "42" };
+    },
+  });
+  let app = await createApplication({ dataDirectory, runtime });
+  try {
+    const bank = await app.execute("banks.create", {
+      name: "Bank",
+      questions: [{ id: "q", text: "Test?", expected: 42 }],
+    });
+    const { run } = await app.execute("runs.launch", {
+      target: {
+        kind: "external",
+        adapterId: "test",
+        adapterVersion: 1,
+        name: "Example",
+        configuration: {},
+      },
+      bankRevisionId: bank.id,
+      repetitions: 2,
+    });
+    await app.waitForIdle();
+    const original = await app.execute("runs.get", { runId: run.id });
+    const retry = (index: number, idempotencyKey: string) =>
+      app.execute("runs.retry-failed", {
+        runId: run.id,
+        resultIds: [original.results[index]!.id],
+        idempotencyKey,
+      });
+    const halted = await retry(0, "unsent");
+    const runId = halted.run.id;
+    await vi.waitFor(() => expect(calls).toBe(3));
+    await app.execute("runs.control", { runId, action: "halt" });
+    await app.waitForIdle();
+    await retry(1, "different");
+    await app.waitForIdle();
+    const before = await app.execute("runs.get", { runId });
+    expect(before.attempts[0]?.remoteCompletion).toBe("not-dispatched");
+    expect(before.resumeRequiresAcknowledgment).toBe(false);
+    await retry(0, "same");
+    await app.waitForIdle();
+    await app.close();
+    app = await createApplication({ dataDirectory, runtime });
+    expect(
+      (await app.execute("runs.observe", { runId }))
+        .resumeRequiresAcknowledgment,
+    ).toBe(true);
+    await expect(
+      app.execute("runs.control", { runId, action: "resume" }),
+    ).rejects.toMatchObject({ code: "duplicate_work_acknowledgment_required" });
+    expect(calls).toBe(5);
+    await app.execute("runs.control", {
+      runId,
+      action: "resume",
+      acknowledgeDuplicateWork: true,
+    });
+    await app.waitForIdle();
+    expect(calls).toBe(6);
+  } finally {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});

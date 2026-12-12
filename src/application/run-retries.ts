@@ -186,10 +186,35 @@ export class RunRetries {
       ...(reason ? { reason } : {}),
     };
   }
+  requiresResumeAcknowledgment(
+    run: RunRecord,
+    results: ResultRecord[],
+    attempts: AttemptSummary[],
+  ): boolean {
+    const unfinished = results.filter(
+      (r) => r.status === "interrupted" || r.status === "pending",
+    );
+    const slots = new Set(unfinished.map((r) => r.id));
+    if (
+      attempts.some(
+        (a) =>
+          slots.has(a.resultId) &&
+          a.status === "interrupted" &&
+          (a.remoteCompletion === "observed" ||
+            a.remoteCompletion === "unknown"),
+      )
+    )
+      return true;
+    return (
+      !!run.retryOf &&
+      this.requiresAcknowledgment(run, unfinished, attempts, "resume")
+    );
+  }
   private requiresAcknowledgment(
     run: RunRecord,
     results: ResultRecord[],
     attempts?: AttemptSummary[],
+    operation: "retry" | "resume" = "retry",
   ): boolean {
     if (!results.length) return false;
     const external = savedTarget(run.manifest).kind === "external";
@@ -208,14 +233,19 @@ export class RunRetries {
       }
       return results.some(
         (r) =>
-          !r.attemptIds.length ||
+          (!r.attemptIds.length &&
+            (r.status === "failed" || r.status === "completed")) ||
           r.attemptIds.some((id) => safe.get(id) !== r.id),
       );
     }
     const visited = new Set<string>();
     while (!visited.has(run.id)) {
       visited.add(run.id);
-      if (unsafe(results, attempts ?? this.db.attemptSummaries(run.id)))
+      // Resume already accounted for this branch when the linked run was created.
+      if (
+        operation === "retry" &&
+        unsafe(results, attempts ?? this.db.attemptSummaries(run.id))
+      )
         return true;
       if (!run.retryOf) {
         // The same slot can be retried from any branch of this family.
@@ -227,9 +257,11 @@ export class RunRetries {
             .filter((r) => selected.has(slot(r)));
           if (!related.length) continue;
           if (
-            related.some(
-              (r) => r.status === "running" || r.status === "pending",
-            ) ||
+            related.some((r) => r.status === "running") ||
+            (this.isActive(id) &&
+              related.some(
+                (r) => r.status === "pending" || r.status === "interrupted",
+              )) ||
             unsafe(related, this.db.attemptSummaries(id))
           )
             return true;

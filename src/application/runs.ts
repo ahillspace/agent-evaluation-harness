@@ -10,7 +10,6 @@ import {
   targetOutputSchema,
   type AgentConfig,
   type AttemptRecord,
-  type AttemptSummary,
   type TargetOutput,
   type TargetConfig,
   type Control,
@@ -69,22 +68,6 @@ function reportedCompletion(
     const value = error.remoteCompletion;
     if (value === "not-dispatched" || value === "unknown") return value;
   }
-}
-
-function requiresResumeAcknowledgment(
-  results: ResultRecord[],
-  attempts: AttemptSummary[],
-): boolean {
-  const interrupted = new Set(
-    results.filter((r) => r.status === "interrupted").map((r) => r.id),
-  );
-  return attempts.some(
-    (attempt) =>
-      interrupted.has(attempt.resultId) &&
-      attempt.status === "interrupted" &&
-      (attempt.remoteCompletion === "unknown" ||
-        attempt.remoteCompletion === "observed"),
-  );
 }
 
 /** Shared by the projections of one synchronous read, never cached across commands. */
@@ -404,7 +387,7 @@ export class RunService {
       resumeRequiresAcknowledgment:
         actions.includes("resume") &&
         savedTarget(run.manifest).kind === "external" &&
-        requiresResumeAcknowledgment(results, attempts),
+        this.retries.requiresResumeAcknowledgment(run, results, attempts),
       retryEligibility,
       scoreSets,
       reviews: this.db.list("review", { runId }),
@@ -476,8 +459,9 @@ export class RunService {
       action === "resume" &&
       !acknowledgeDuplicateWork &&
       savedTarget(run.manifest).kind === "external" &&
-      requiresResumeAcknowledgment(
-        this.db.list("result", { runId, status: "interrupted" }),
+      this.retries.requiresResumeAcknowledgment(
+        run,
+        this.db.list("result", { runId, status: ["pending", "interrupted"] }),
         this.db.attemptSummaries(runId),
       )
     )

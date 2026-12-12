@@ -1674,7 +1674,14 @@ export const commandSchemas = {
     .strict(),
   "runs.compare": z
     .object({
-      runIds: z.array(identifier).min(2).max(100),
+      runIds: z
+        .array(identifier)
+        .min(2)
+        .max(100)
+        .refine(
+          (ids) => new Set(ids).size === ids.length,
+          "Comparison run IDs must be unique.",
+        ),
       evaluatorRevisionId: identifier.optional(),
       expectedPassIds: z.record(identifier, identifier.nullable()).optional(),
     })

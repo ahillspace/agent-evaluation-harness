@@ -310,7 +310,7 @@ See [bounded research behavior](configuration-guide.md#run-bounded-research) bef
 
 ## Compare saved runs
 
-Use `runs.compare` with a `runIds` array to compare two or more runs using their current saved scores.
+Use `runs.compare` with a `runIds` array of 2 to 100 unique IDs to compare runs using their current saved scores.
 To check that the scores match what you saw in `runs.list`, include an optional `expectedPassIds` object mapping each run ID to its `selectedAssessmentPassId`.
 Use `null` to expect the original deterministic score.
 If a selection has changed, the command returns an `invalid_state` error.

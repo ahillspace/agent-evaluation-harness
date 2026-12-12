@@ -384,3 +384,15 @@ it("chooses the newest created published score after delayed publication and res
     accuracy: 1,
   });
 });
+
+it("rejects repeated run IDs even when the comparison includes distinct runs", async () => {
+  const { app, launch, compare } = await setup();
+  const first = await launch();
+  const second = await launch();
+  await app.waitForIdle();
+  await expect(compare([first, first])).rejects.toThrow(/unique/i);
+  await expect(compare([first, second, first])).rejects.toThrow(/unique/i);
+  const comparison = await compare([second, first]);
+  expect(comparison.rows.map((row) => row.runId)).toEqual([second, first]);
+  expect(comparison.comparable).toBe(true);
+});

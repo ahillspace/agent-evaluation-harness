@@ -1,3 +1,4 @@
+import { agentSchema } from "../contracts.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -594,4 +595,59 @@ it("waits for the halted child's unresolved cleanup before settling cancellation
   expect((await f.run(baselineRunId)).run.status).toBe("cancelled");
   expect((await f.settled(id)).error).toBeUndefined();
   expect((await f.settled(id)).status).toBe("cancelled");
+});
+
+it("keeps the historical baseline judge when a paused proposal resumes after upgrade", async () => {
+  const historical = agentSchema.shape.systemPrompt.parse(undefined);
+  const gate = signal(),
+    ready = signal();
+  const runtime = fixtureRuntime();
+  const prompts: string[] = [];
+  let turns = 0;
+  const f = await fixture({
+    // Simulate the earlier resolver at publication, without editing any sealed data.
+    resolveAgent: async (value) =>
+      value.model === "judge" ? { ...value, systemPrompt: historical } : value,
+    async resolveTarget(target) {
+      if (
+        target.kind === "managed" &&
+        target.agent.systemPrompt === "Candidate"
+      ) {
+        ready.resolve();
+        await gate.promise;
+      }
+      return runtime.resolveTarget(target);
+    },
+    async judge({ configuration }) {
+      const prompt = configuration.agent!.systemPrompt;
+      prompts.push(prompt);
+      return { verdict: prompt === historical };
+    },
+    researcher: async () => (++turns === 1 ? next : stop),
+  });
+  const { id, baselineRunId } = await f.launch({
+    selectionMetric: "llm",
+    baseline: {
+      ...f.baseline,
+      judge: { enabled: true, agent: { ...agent, model: "judge" } },
+    },
+  });
+  await ready.promise;
+  await f.control(id, "pause");
+  gate.resolve();
+  const paused = await f.settled(id);
+  expect(paused.status).toBe("paused");
+  expect(paused.runIds).toEqual([baselineRunId]);
+  const baseline = (await f.run(baselineRunId)).run.manifest;
+  f.runtime.resolveAgent = runtime.resolveAgent;
+  await f.restart();
+  await f.control(id, "resume");
+  const finished = await f.settled(id);
+  expect(finished.status).toBe("completed");
+  expect(prompts).toEqual([historical, historical]);
+  expect(finished.bestRunId).toBe(finished.runIds[1]);
+  expect((await f.run(finished.runIds[1]!)).run.manifest.judge).toEqual(
+    baseline.judge,
+  );
+  expect((await f.run(baselineRunId)).run.manifest).toEqual(baseline);
 });

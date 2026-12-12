@@ -601,14 +601,13 @@ export class ResearchService {
             bankRevisionId: baseline.manifest.bank.id,
             evaluatorRevisionId: baseline.manifest.evaluator.id,
             questionIds: baseline.manifest.questions.map((q) => q.id),
-            judge: baseline.manifest.judge,
             limits: baseline.manifest.limits,
             repetitions: baseline.manifest.repetitions,
             name: `${session.name}: candidate ${session.runIds.length}`,
             target: { kind: "managed", agent: session.pendingProposal },
           },
           session.id,
-          baseline.manifest.jevJudge,
+          baseline.manifest,
         );
         // Preparation may yield to a control or consume the remaining duration.
         session = this.db.require("research", sessionId);

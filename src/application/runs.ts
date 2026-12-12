@@ -20,7 +20,6 @@ import {
   type RuntimePort,
   type RunView,
   type AttemptDetail,
-  type FrozenJevJudge,
   type CommandInput,
   publicQuestionSchema,
   jsonSchema,
@@ -228,7 +227,7 @@ export class RunService {
   async prepareLaunch(
     input: LaunchInput,
     researchSessionId?: string,
-    frozenJevJudge?: FrozenJevJudge,
+    baseline?: Pick<RunRecord["manifest"], "judge" | "jevJudge">,
   ): Promise<RunRecord> {
     this.requireTargetAdmission(input.target.kind);
     const bank = this.db.require("bankRevision", input.bankRevisionId);
@@ -290,11 +289,12 @@ export class RunService {
         "External request timeout must be between 1 second and 10 minutes.",
       );
     const jevJudge =
-      frozenJevJudge ??
+      baseline?.jevJudge ??
       (input.jevJudge
         ? await this.jev.resolve(bank.bankId, input.jevJudge)
         : undefined);
-    const judge = await resolveJudge(this.runtime, input.judge);
+    const judge =
+      baseline?.judge ?? (await resolveJudge(this.runtime, input.judge));
     validateTargetEvidence({
       observation: resolvedTarget.capabilities.observation,
       questionIds: questions.map((question) => question.id),

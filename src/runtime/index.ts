@@ -989,13 +989,33 @@ class LocalRuntime implements RuntimePort {
     await this.checkHarnessVersion(input.agent.harness, admission);
     const codexCatalogPath =
       input.agent.harness === "codex"
-        ? await this.codexModelCatalog.prepare({
-            model: input.agent.model,
-            codeMode: usesCodeMode(input.agent.settings),
-            directory: input.directory,
-            timeoutMs: input.timeoutMs,
-            signal: admission,
-          })
+        ? await this.codexModelCatalog
+            .prepare({
+              model: input.agent.model,
+              codeMode: usesCodeMode(input.agent.settings),
+              directory: input.directory,
+              timeoutMs: input.timeoutMs,
+              signal: admission,
+            })
+            .catch((error: unknown) => {
+              if (
+                input.role !== "target" ||
+                (record(error) && error.code === "cleanup_failed")
+              )
+                throw error;
+              admission.throwIfAborted();
+              throw new RuntimeFailure(
+                "configuration_error",
+                error instanceof Error
+                  ? error.message
+                  : "Codex model catalog preparation failed.",
+                {
+                  category: "configuration",
+                  transient: false,
+                  retrySafety: "not-started",
+                },
+              );
+            })
         : undefined;
     if (codexCatalogPath && !usesCodeMode(input.agent.settings))
       input.onEvent?.({

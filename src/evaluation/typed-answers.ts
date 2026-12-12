@@ -494,7 +494,9 @@ function compareTables(
   if (!sort && !ordered)
     return verdict(
       matchGroup(gold.rows, actual.rows),
-      "Compared the full table as an unordered collection, preserving duplicate rows.",
+      settings.duplicateRows === "distinct"
+        ? "Compared distinct rows in any order, ignoring repeated copies."
+        : "Compared the full table as an unordered collection, preserving duplicate rows.",
       {
         reason: "row_membership",
         path: "",

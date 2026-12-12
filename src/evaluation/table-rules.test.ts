@@ -185,3 +185,21 @@ it("uses Unicode code points when no language collation is configured", async ()
     "incorrect",
   );
 });
+
+it("explains distinct row comparisons separately from duplicate-preserving grades", async () => {
+  const table = names(["A", "A", "B"]);
+  const policy = { duplicateRows: "distinct" };
+  for (const [answer, status] of [
+    [["B", "A"], "correct"],
+    [["C", "A"], "incorrect"],
+  ] as const)
+    expect(await gradeRows(table, [...answer], policy)).toMatchObject({
+      status,
+      explanation: expect.stringMatching(/distinct rows/i),
+    });
+  expect((await gradeRows(table, ["B", "A"], {})).status).toBe("incorrect");
+  expect(await gradeRows(table, ["B", "A", "A"], {})).toMatchObject({
+    status: "correct",
+    explanation: expect.stringContaining("preserving duplicate rows"),
+  });
+});

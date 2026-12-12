@@ -71,3 +71,18 @@ it("opens the exact assessment displayed in comparison even after a preference c
   const html = renderToStaticMarkup(<Comparison value={comparison} />);
   expect(html).toContain('href="#/observe/first?score=rules%2B1"');
 });
+
+it.each([
+  "Some selected runs or assessments are incomplete.",
+  "Some runs have missing answers or unavailable deterministic assessments.",
+  "Selected assessment sources, settings, judge policies, reference answers, or eligible question slots differ.",
+])("explains a blocked comparison using the actual warning: %s", (warning) => {
+  const html = renderToStaticMarkup(
+    <Comparison
+      value={{ ...comparison, comparable: false, warnings: [warning] }}
+    />,
+  );
+  expect(html).toContain(warning);
+  expect(html).not.toContain("different evaluation bases");
+  expect(html).not.toContain("share a compatible comparison basis");
+});

@@ -487,7 +487,7 @@ export function Comparison({ value }: { value: RunComparison }) {
       <div className={`notice ${value.comparable ? "" : "error"}`}>
         {value.comparable
           ? "These runs share a compatible comparison basis."
-          : "These runs have different evaluation bases."}
+          : "These scores are not directly comparable."}
       </div>
       {value.warnings.map((warning) => (
         <p className="warning" key={warning}>

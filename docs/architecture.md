@@ -74,6 +74,8 @@ Version 5 adds named assessment passes and bank findings through a transactional
 Version 6 stores per-judgment checkpoints and seals settled attempts and score sets, including their corrected references.
 Version 7 freezes the attempt linked to a bank finding and stores deeply nested judgment evidence as tagged JSON text when the enclosing pass or score set would exceed SQLite's nesting limit.
 Detailed reads restore the full JSON value, including for checkpoints recovered from version 6.
+Jev also stores deeply nested provider responses and HTTP attempt lists as tagged JSON text when the receipt would exceed the SQLite limit.
+Usage and status stay queryable, and detailed reads restore the original response and attempts.
 New hashes use locale-independent key ordering.
 Updates preserve unchanged legacy fields in their stored order, and historical answer hashes can be checked against the original output bytes.
 Older idempotency records contain only hashes, so replay can check the current and US English collation orders but cannot reconstruct every original locale.

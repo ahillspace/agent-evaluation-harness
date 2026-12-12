@@ -807,3 +807,46 @@ it.each([
     }
   },
 );
+
+it("seals deeply nested Jev rejections and preserves preview publication, usage and export after restart", async () => {
+  const { app, launch, http, open } = await setup();
+  const input = await launch();
+  const detail = "[".repeat(997) + "42" + "]".repeat(997);
+  http.mockImplementation(async () =>
+    Response.json(
+      { model, usage: charge, detail: JSON.parse(detail) },
+      { status: 422 },
+    ),
+  );
+  const { runId } = input;
+  const pass = await app.execute<"runs.assess">("runs.assess", {
+    runId,
+    name: "Rejection",
+    source: "jev",
+    jevJudge: judge,
+  });
+  const view = await app.execute("runs.get", { runId });
+  expect(view.jevAssessments[0]).toMatchObject({
+    status: "error",
+    usage: { inputTokens: 97 },
+  });
+  expect(JSON.stringify(view.jevAssessments)).not.toContain(detail);
+  expect(view.jevAssessments[0]).not.toHaveProperty("encodedEvidence");
+  const preview = await app.execute<"jev.preview">("jev.preview", input);
+  expect(preview.status).toBe("error");
+  await app.close();
+  const reopened = await open();
+  const published = await reopened.execute<"jev.publish">("jev.publish", {
+    assessmentId: preview.id,
+  });
+  const exported = await reopened.execute("runs.export-assessment", {
+    runId,
+    passId: pass.id,
+  });
+  for (const record of [published, exported.judgments[0]!]) {
+    expect(JSON.stringify(record.response)).toContain(detail);
+    expect(JSON.stringify(record.attempts)).toContain(detail);
+    expect(record.usage?.inputTokens).toBe(97);
+  }
+  expect(http).toHaveBeenCalledTimes(2);
+});

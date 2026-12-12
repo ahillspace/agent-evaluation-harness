@@ -211,11 +211,17 @@ END`;
 // Checkpoints and original assessments each gain two containers at sealing:
 // a pass or score set, then its array. Keep queryable metadata in place and
 // store raw evidence as JSON text only for entries that would exceed SQLite's limit.
-type Grade = PassJudgment | Assessment;
+type Grade = PassJudgment | Assessment | JevAssessmentRecord;
 function mapEvidence<T extends Grade>(
   grade: T,
   convert: (value: Json | undefined) => Json | undefined,
 ): T {
+  if ("kind" in grade)
+    return {
+      ...grade,
+      response: convert(grade.response),
+      attempts: convert(grade.attempts),
+    };
   if ("deterministic" in grade)
     return {
       ...grade,
@@ -238,7 +244,13 @@ function mapEvidence<T extends Grade>(
   };
 }
 function storeGrade<T extends Grade>(grade: T): T {
-  if (fitsJsonDepth(grade, sqliteJsonDepth - 2)) return grade;
+  // Jev receipts live directly in their own record and can use the full depth.
+  const fits =
+    "kind" in grade
+      ? fitsJsonDepth(grade.response, sqliteJsonDepth - 1) &&
+        fitsJsonDepth(grade.attempts, sqliteJsonDepth - 1)
+      : fitsJsonDepth(grade, sqliteJsonDepth - 2);
+  if (fits) return grade;
   return {
     ...mapEvidence(grade, (value) =>
       value === undefined ? undefined : canonical(value),
@@ -258,6 +270,8 @@ function mapGrades<K extends RecordKind>(
   record: RecordMap[K],
   transform: <T extends Grade>(grade: T) => T,
 ): RecordMap[K] {
+  if (kind === "jevAssessment")
+    return transform(record as JevAssessmentRecord) as RecordMap[K];
   if (kind === "assessment")
     return transform(record as RecordMap["assessment"]) as RecordMap[K];
   if (kind === "assessmentPass")
@@ -655,7 +669,7 @@ export class Database {
   jevSummaries(runId: string): JevAssessmentSummary[] {
     return this.db
       .prepare(
-        `SELECT json_set(json_remove(value,'$.evidence','$.criteria','$.request','$.response','$.attempts','$.configuration','$.configurationHash','$.evidenceHash','$.attemptEvidenceHash','$.bankRevisionId','$.evaluatorRevisionId','$.httpStatus','$.requestId'),
+        `SELECT json_set(json_remove(value,'$.encodedEvidence','$.evidence','$.criteria','$.request','$.response','$.attempts','$.configuration','$.configurationHash','$.evidenceHash','$.attemptEvidenceHash','$.bankRevisionId','$.evaluatorRevisionId','$.httpStatus','$.requestId'),
       '$.profileRevisionId',json_extract(value,'$.configuration.profile.id'),
       '$.profileRevisionNumber',json_extract(value,'$.configuration.profile.number'),
       '$.profileName',json_extract(value,'$.configuration.profile.name'),

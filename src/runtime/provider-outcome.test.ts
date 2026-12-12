@@ -359,3 +359,51 @@ it("keeps complete usage after an unrelated ambiguous diagnostic", async () => {
     },
   });
 });
+
+it.each([
+  [
+    "codex",
+    (text: string) => ({
+      type: "item.completed",
+      item: { type: "agent_message", text },
+    }),
+    { type: "turn.completed", usage: { input_tokens: 12, output_tokens: 4 } },
+  ],
+  [
+    "claude",
+    (text: string) => ({
+      type: "assistant",
+      message: { id: text, content: [{ type: "text", text }] },
+    }),
+    {
+      type: "result",
+      is_error: false,
+      result: '{"verdict":false}',
+      usage: { input_tokens: 12, output_tokens: 4 },
+    },
+  ],
+  [
+    "opencode",
+    (text: string) => ({ type: "text", part: { messageID: "m", text } }),
+    { type: "step_finish", part: { messageID: "m", reason: "stop" } },
+  ],
+] as const)(
+  "rejects a damaged %s judge stream instead of reusing an earlier verdict",
+  async (harness, reply, finish) => {
+    const first = reply('{"verdict":true}');
+    const last = reply('{"verdict":false}');
+    const options = { harness, judge: true };
+    await expect(execute([last, finish], 0, options)).resolves.toMatchObject({
+      verdict: false,
+    });
+    for (const damaged of [JSON.stringify(last).slice(0, -1), null]) {
+      await expect(
+        execute([first, damaged, finish], 0, options),
+      ).rejects.toMatchObject({
+        code: "invalid_judge_response",
+        executionFailure: { transient: false },
+        evidence: { transcript: [first, finish] },
+      });
+    }
+  },
+);

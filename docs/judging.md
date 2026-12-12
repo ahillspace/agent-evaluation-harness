@@ -15,6 +15,7 @@ Both forms display and preserve a separate custom prompt when you edit the instr
 For an external target, select **Answer evidence only** or set `evidenceRequirement` to `answer` when you supply custom judge instructions or a separate system prompt.
 The built-in instructions need no declaration when the system prompt uses its default or mirrors those instructions.
 Comparisons use the effective evidence requirement, so explicitly declaring the same answer requirement leaves scores comparable.
+If a native judge emits malformed JSON or a non-object packet, the harness records an error because a later verdict may have been lost.
 The judge returns `true` for correct, `false` for incorrect or `null` to abstain.
 The harness rejects repeated field names within the same JSON object in judge responses and researcher decisions.
 

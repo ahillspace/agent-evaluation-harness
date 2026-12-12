@@ -1537,6 +1537,12 @@ class LocalRuntime implements RuntimePort {
         },
       );
     }
+    if (input.role === "judge" && !transcriptComplete)
+      throw partialFailure(
+        "invalid_judge_response",
+        "The judge returned a malformed protocol message. Its verdict cannot be verified.",
+        "harness",
+      );
     const final = assembled();
     const response = evidence(final.text);
     return {

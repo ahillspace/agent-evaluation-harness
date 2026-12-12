@@ -1,3 +1,4 @@
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { targetFixture } from "../fixtures/runtime-targets.js";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -550,4 +551,41 @@ it("still compacts large whitespace-padded CLI files", async () => {
   expect(
     await runCli(["workspace.get", "--url", server.url, "--file", path]),
   ).toHaveProperty("banks");
+});
+
+async function discoveredValidator(
+  url: string,
+  name: keyof typeof commandSchemas,
+) {
+  const { operations } = (await runCli(["discover", "--url", url])) as {
+    operations: { name: string; inputSchema: object }[];
+  };
+  return new AjvJsonSchemaValidator().getValidator(
+    operations.find((entry) => entry.name === name)!.inputSchema,
+  );
+}
+
+it("publishes the comparison ID and score selection constraints", async () => {
+  const { server, request } = await fixture();
+  const validate = await discoveredValidator(server.url, "runs.compare");
+  const runIds = ["one", "two"];
+  const expectedPassIds = { one: null, two: "pass" };
+  const evaluatorRevisionId = "evaluator";
+  for (const input of [
+    { runIds },
+    { runIds, expectedPassIds },
+    { runIds, evaluatorRevisionId },
+  ]) {
+    expect(validate(input).valid).toBe(true);
+  }
+  for (const input of [
+    { runIds: ["one", "one"] },
+    { runIds, expectedPassIds, evaluatorRevisionId },
+  ]) {
+    expect((await request("runs.compare", input)).body).toHaveProperty(
+      "error.code",
+      "invalid_input",
+    );
+    expect.soft(validate(input).valid).toBe(false);
+  }
 });

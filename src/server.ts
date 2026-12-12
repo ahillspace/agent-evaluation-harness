@@ -40,6 +40,19 @@ const discovery = {
       $refStrategy: "none",
       postProcess: (result, def) => {
         if (!result) return result;
+        // The converter cannot infer comparison constraints from Zod refinements.
+        if (
+          def === commandSchemas["runs.compare"]._def &&
+          "properties" in result
+        )
+          return {
+            ...result,
+            properties: {
+              ...result.properties,
+              runIds: { ...result.properties.runIds!, uniqueItems: true },
+            },
+            not: { required: ["expectedPassIds", "evaluatorRevisionId"] },
+          };
         // An outer optional skips its inner default when an override is omitted.
         if (
           "typeName" in def &&

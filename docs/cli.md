@@ -322,6 +322,8 @@ Use `null` to expect the original deterministic score.
 If a selection has changed, the command returns an `invalid_state` error.
 Read `runs.list` again and verify the selected scores before retrying.
 Omit `expectedPassIds` when comparing an explicit `evaluatorRevisionId`.
+The discovery schema requires unique IDs and permits only one score selection method.
+The engine also checks that the expected scores cover exactly the requested runs.
 An explicit revision uses the most recently created score among published scores for that evaluator in each run.
 Publishing an older preview later does not change its place in that order.
 If a run has no such score, its score ID and accuracy are null and the comparison includes a warning.

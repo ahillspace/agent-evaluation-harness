@@ -1262,6 +1262,7 @@ class LocalRuntime implements RuntimePort {
             if (
               raw.type === "result" ||
               raw.type === "turn.completed" ||
+              raw.type === "step_start" ||
               raw.type === "step_finish"
             )
               invocationUsage.markUnknown();
@@ -1530,6 +1531,9 @@ function packetConflicts(harness: string, type: unknown, line: string) {
   let controls = false,
     metering = false;
   for (const [root, field] of duplicateJsonMembers(line)) {
+    // A repeated packet type can conceal a usage report.
+    if (root === "type" && field === undefined)
+      return { controls: true, metering: true };
     if (
       (type === "turn.completed" && root === "usage") ||
       (type === "step_finish" &&

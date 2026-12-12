@@ -296,3 +296,66 @@ it.each([
     expect(output.usage).toBeUndefined();
   },
 );
+
+const completedStep = {
+  type: "step_finish",
+  part: {
+    id: "step",
+    messageID: "first",
+    tokens: {
+      input: 10,
+      output: 3,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    },
+    cost: 0.3,
+  },
+};
+const turnUsage = { input_tokens: 10, output_tokens: 3 };
+it.each([
+  {
+    harness: "opencode",
+    completed: completedStep,
+    packet:
+      '{"type":"step_start","part":{"messageID":"second","messageID":"third"}}',
+  },
+  {
+    harness: "opencode",
+    completed: completedStep,
+    packet: '{"type":"step_finish","type":"diagnostic"}',
+  },
+  {
+    harness: "codex",
+    completed: { type: "turn.completed", usage: turnUsage },
+    packet: '{"type":"turn.completed","type":"diagnostic"}',
+  },
+  {
+    harness: "claude",
+    completed: { type: "result", usage: turnUsage },
+    packet: '{"type":"result","type":"diagnostic"}',
+  },
+])(
+  "withholds the $harness subtotal when $packet obscures a usage boundary",
+  async ({ harness, completed, packet }) => {
+    const events = [completed, packet];
+    await expect(execute(events, 1, { harness })).rejects.toMatchObject({
+      executionFailure: { transient: false, usage: undefined },
+      evidence: { transcript: events },
+    });
+  },
+);
+
+it("keeps complete usage after an unrelated ambiguous diagnostic", async () => {
+  await expect(
+    execute(
+      ['{"type":"diagnostic","message":"a","message":"b"}', completedStep],
+      1,
+      { harness: "opencode" },
+    ),
+  ).rejects.toMatchObject({
+    executionFailure: {
+      transient: false,
+      usage: { inputTokens: 10, outputTokens: 3, costUsd: 0.3 },
+    },
+  });
+});

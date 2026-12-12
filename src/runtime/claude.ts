@@ -143,6 +143,9 @@ export function claudeConflicts(line: string) {
   let metering = false,
     controls = false;
   for (const [root, field] of duplicateJsonMembers(line)) {
+    // A repeated packet type can conceal a usage report.
+    if (root === "type" && field === undefined)
+      return { controls: true, metering: true };
     if (
       root === "usage" ||
       root === "modelUsage" ||

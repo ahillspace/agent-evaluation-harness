@@ -116,6 +116,7 @@ Malformed UTF-8 in protocol output fails the invocation, while valid usage event
 Codex, Claude and OpenCode packets with duplicate control or message fields fail the invocation without authorizing a retry or a judgment.
 The transcript preserves the redacted packet as text.
 Conflicts confined to metering leave usage unknown while allowing an otherwise valid reply.
+Repeated packet types and conflicting OpenCode step starts can hide work, so the harness withholds the invocation total while retaining the individual reports.
 Managed process groups do not provide a hard descendant limit or containment of processes that deliberately detach.
 Invocation capacity is shared scheduling policy; only Windows enforces a hard per-scope descendant ceiling.
 Bedrock reserves capacity for all selected connection bridges and its answer server together.

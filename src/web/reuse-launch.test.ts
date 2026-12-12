@@ -259,3 +259,42 @@ it("retains only selected model authentication on the researcher, independently 
     ]),
   ).toEqual([]);
 });
+
+it.each(
+  [
+    [" * "],
+    ["one,two", "line\nbreak", " ", "\r", "other", "other"],
+    ["*"],
+    ['["literal"]'],
+  ].map((tools) => ({ tools })),
+)("preserves exact tool names $tools through reuse and reload", ({ tools }) => {
+  const target = launchSchema.parse({
+    ...launch,
+    target: {
+      kind: "managed",
+      agent: { ...agent, tools, connections: [{ connectionId: "west" }] },
+    },
+  }).target;
+  const restored = decodeSetupDraft(
+    encodeSetupDraft(copy({ target }), "tools", "blueprint:copy"),
+  )!.draft;
+  expect(managedAgent(createLaunch(restored).target).tools).toEqual(tools);
+});
+it("retains manual comma and line separators", () => {
+  const input = createLaunch({
+    ...copy(),
+    connectionId: "west",
+    tools: " a,b \nc ",
+  });
+  expect(managedAgent(input.target).tools).toEqual(["a", "b", "c"]);
+});
+it("never interprets an incomplete exact list as ordinary names", () => {
+  expect(() =>
+    createLaunch({
+      ...copy(),
+      connectionId: "west",
+      toolsAsJson: true,
+      tools: '[" * ", ',
+    }),
+  ).toThrow(/JSON array/);
+});

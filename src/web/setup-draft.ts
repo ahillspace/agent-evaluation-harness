@@ -48,6 +48,7 @@ for (const [key, value] of Object.entries(defaults)) {
 const draftSchema = z.object({
   ...primitiveFields,
   targetKind: z.enum(["managed", "external"]),
+  toolsAsJson: z.boolean().optional(),
   timeoutSeconds: z.number().finite().optional(),
   judgeEvidenceRequirement: z
     .enum(["answer", "internal-activity", "unspecified"])

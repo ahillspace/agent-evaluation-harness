@@ -45,6 +45,7 @@ export interface SetupDraft {
   prompt: string;
   settings: string;
   tools: string;
+  toolsAsJson?: boolean;
   connectionId: string;
   resourceId: string;
   providerConnectionId: string;
@@ -377,6 +378,39 @@ export function createResearchLaunch(
   });
 }
 
+export function toolFields(names: string[]) {
+  const toolsAsJson = names.some(
+    (name) => name.trim() !== name || /[,\r\n]/u.test(name),
+  );
+  return {
+    toolsAsJson,
+    tools: toolsAsJson ? JSON.stringify(names, null, 2) : names.join("\n"),
+  };
+}
+
+export function selectedTools({
+  tools,
+  toolsAsJson,
+}: SetupDraft): string[] | undefined {
+  if (!tools.trim()) return [];
+  if (!toolsAsJson)
+    return tools
+      .split(/[\n,]/)
+      .map((value) => value.trim())
+      .filter(Boolean);
+  try {
+    const names: unknown = JSON.parse(tools);
+    if (
+      Array.isArray(names) &&
+      names.every((name) => typeof name === "string" && name.length)
+    )
+      return names;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return undefined;
+}
+
 export function createLaunch(
   draft: SetupDraft,
   available?: ConnectionRecord[],
@@ -405,10 +439,9 @@ export function createLaunch(
     throw new Error(
       "A saved Tableau connection is unavailable. Replace or remove it in Tools.",
     );
-  const tools = draft.tools
-    .split(/[\n,]/)
-    .map((value) => value.trim())
-    .filter(Boolean);
+  const tools = draft.targetKind === "managed" ? selectedTools(draft) : [];
+  if (!tools)
+    throw new Error("In Tools, enter a JSON array of nonempty tool names.");
   if (draft.targetKind === "managed" && tools.length && !draft.connectionId)
     throw new Error(
       "Choose a Tableau connection or clear the tool allowlist in Tools.",
@@ -494,7 +527,7 @@ export function restoreSetup(source: Blueprint | RunRecord): SetupDraft {
     model: agent?.model ?? "",
     prompt: agent?.systemPrompt ?? initialSetup().prompt,
     settings: JSON.stringify(agent?.settings ?? {}, null, 2),
-    tools: agent?.tools.join("\n") ?? "",
+    ...toolFields(agent?.tools ?? []),
     connectionId:
       agent?.connections.find((item) => item.provider === "tableau")
         ?.connectionId ?? "",

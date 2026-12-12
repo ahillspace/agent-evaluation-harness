@@ -1,5 +1,10 @@
 import type { WorkspaceView } from "../contracts.js";
-import { additionalTableau, hasConnection } from "./drafts.js";
+import {
+  additionalTableau,
+  hasConnection,
+  selectedTools,
+  toolFields,
+} from "./drafts.js";
 import type { SetupDraftProps } from "./setup-types.js";
 import { ToolCatalog, type ToolChoice } from "./tools.js";
 import { Field } from "./ui.js";
@@ -19,6 +24,7 @@ export function RunTools({
   discoverTools: () => void;
   reviewRequired?: boolean;
 }) {
+  const selected = selectedTools(draft);
   const connections = workspace.connections.filter(
     (item) => item.provider === "tableau" && item.hasCredentials,
   );
@@ -126,34 +132,52 @@ export function RunTools({
         </button>
       </div>
       {!draft.connectionId && (
-        <p className={draft.tools.trim() ? "warning" : "subtle"}>
-          {draft.tools.trim()
+        <p className={selected?.length ? "warning" : "subtle"}>
+          {selected?.length
             ? "Choose a Tableau connection or clear the tool allowlist before starting a run."
             : "Choose a connection above to discover its tools."}
         </p>
       )}
-      {discoveredTools.length > 0 && (
+      {selected && discoveredTools.length > 0 && (
         <ToolCatalog
           tools={discoveredTools}
-          selected={draft.tools
-            .split(/[\n,]/)
-            .map((value) => value.trim())
-            .filter(Boolean)}
-          onChange={(names) => set("tools", names.join("\n"))}
+          selected={selected}
+          onChange={(names) => {
+            const fields = toolFields(names);
+            set("tools", fields.tools);
+            set("toolsAsJson", fields.toolsAsJson);
+          }}
         />
       )}
-      <details className="disclosure" open={!discoveredTools.length}>
+      <details
+        className="disclosure"
+        open={!discoveredTools.length || !!draft.toolsAsJson}
+      >
         <summary>Edit tool names manually</summary>
+        {draft.toolsAsJson && (
+          <p className={selected ? "subtle" : "warning"}>
+            Enter a JSON array of nonempty tool names to preserve punctuation
+            and whitespace. Clear the field to remove all tools.
+          </p>
+        )}
         <Field
           label="Tool allowlist"
-          help="Enter tool names, one per line or separated by commas. Tools outside the allowlist stay unavailable. Empty means no tools."
+          help={
+            draft.toolsAsJson
+              ? "Use one JSON string per tool. Spaces inside quotes are part of the name."
+              : "Enter tool names, one per line or separated by commas. Tools outside the allowlist stay unavailable. Empty means no tools."
+          }
         >
           <textarea
             aria-label="Tool allowlist"
             rows={9}
             className="code-input"
             value={draft.tools}
-            onChange={(event) => set("tools", event.target.value)}
+            aria-invalid={!selected}
+            onChange={(event) => {
+              set("tools", event.target.value);
+              if (!event.target.value) set("toolsAsJson", false);
+            }}
             placeholder="Enter the exact tool names from connection discovery"
           />
         </Field>

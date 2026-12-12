@@ -46,6 +46,8 @@ An empty selection exposes no Tableau tools.
 Entering `*` or `tableau.*` alone allows every tool on each selected connection, including future tools.
 If you mix a wildcard with tool names, only the named tools are available.
 Editing the checklist removes the wildcard and keeps the selected names.
+Tool names with commas, line breaks or surrounding spaces appear in a JSON array so reuse and checklist edits preserve exact names.
+Clear the field to return to comma-separated or one-per-line entry.
 
 Keep datasource references consistent across the question context, system prompt, and datasource setting.
 A datasource ID provides prompt guidance; it does not restrict the account's underlying access.

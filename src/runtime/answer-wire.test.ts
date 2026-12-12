@@ -97,3 +97,25 @@ it.runIf(process.platform === "linux")(
   },
   20_000,
 );
+
+it("allows correction of duplicate answer fields before sealing", async () => {
+  const { file, run } = await answerHost();
+  const repeated = '{"amount":41,"\\u0061mount":42}';
+  const replies = run(
+    submission(1, repeated) +
+      submission(2, '41,"answer":42') +
+      submission(3, '{"amount":43}') +
+      submission(4, repeated),
+  );
+  for (const { result } of replies.slice(0, 2)) {
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(
+      /duplicate.*No answer was recorded/i,
+    );
+  }
+  expect(replies[2].result.content[0].text).toMatch(/Answer recorded/);
+  expect(replies[3].result.content[0].text).toMatch(/already recorded/);
+  expect(JSON.parse(await readFile(file, "utf8")).answer).toEqual({
+    amount: 43,
+  });
+}, 20_000);

@@ -41,6 +41,7 @@ The model ID is passed to `--model` as saved, so Bedrock model IDs, inference pr
 Claude's `environment` setting adds only documented non-secret variables, validated by the shared settings contract.
 Connection and harness variables take precedence over it.
 Managed harnesses deny default host tools and expose only the selected MCP tools and `submit_answer`.
+The answer helper rejects duplicate JSON field names anywhere in a submission and lets the agent correct the request before sealing an answer.
 An empty Tableau selection disables the connection bridge.
 Selecting only `*` or `tableau.*` grants all tools on that connection.
 If the selection also includes named tools, only those exact names are enabled.

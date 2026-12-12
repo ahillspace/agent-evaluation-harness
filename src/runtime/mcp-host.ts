@@ -1,3 +1,4 @@
+import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import { once } from "node:events";
 import {
   invalidMcpOutput,
@@ -381,6 +382,13 @@ if (mode === "connection") {
         continue;
       }
       if (mode === "answer") {
+        if (hasDuplicateJsonMembers(line)) {
+          await rejectSubmission(
+            request.id,
+            "Remove duplicate JSON fields from the submission.",
+          );
+          continue;
+        }
         if (!Object.hasOwn(args, "answer") || Object.keys(args).length !== 1) {
           await rejectSubmission(
             request.id,

@@ -645,12 +645,13 @@ export function parseQuestions(
       value = parseExactJson(trimmed);
     } catch (error) {
       if (!(error instanceof ExactJsonError)) throw error;
-      const [index, field] =
+      const [index, ...fields] =
         error.path[0] === "questions" ? error.path.slice(1) : error.path;
       if (typeof index !== "number") throw error;
       const location = `JSON question ${index + 1}`;
+      if (fields[0] === "expected") fields[0] = "expected answer";
       throw new ExactJsonError(
-        `${location}${field === "expected" ? ", expected answer" : ""} - ${error.message}`,
+        `${location}${fields.length ? ", " + fields.join(".") : ""} - ${error.message}`,
       );
     }
     const records = Array.isArray(value)

@@ -1,4 +1,4 @@
-import { hasDuplicateJsonMembers } from "./json-members.js";
+import { duplicateJsonPaths } from "./json-members.js";
 
 // Compare valid JSON tokens by significant digits and scale. Never expand an
 // exponent or impose the evaluator's numeric-string limits on wire numbers.
@@ -62,7 +62,11 @@ export function parseExactJson(text: string): unknown {
       "JSON numbers must be finite and retain their precision. Quote exact values as strings where supported.",
       issue.path.slice(0, -1).reverse(), // Omit the reviver's synthetic root key.
     );
-  if (hasDuplicateJsonMembers(text))
-    throw new DuplicateJsonMemberError("Duplicate JSON member name.");
+  const duplicate = duplicateJsonPaths(text).next();
+  if (!duplicate.done)
+    throw new DuplicateJsonMemberError(
+      "Duplicate JSON member name.",
+      duplicate.value,
+    );
   return result;
 }

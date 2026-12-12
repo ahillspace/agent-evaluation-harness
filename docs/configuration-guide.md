@@ -62,6 +62,8 @@ Give each question a stable ID, clear text, and an expected answer.
 Both the ID and text must include at least one non-whitespace character.
 Use tags to organize subsets and public context to supply information the agent needs.
 Use UTF-8 for imports.
+For duplicate fields in a JSON question, the editor reports the question number and field path.
+Question numbers start at 1 and nested array indices start at 0.
 CSV files need a `question` or `text` column and an `expected` column.
 Use unique, nonempty column names and the same number of fields in every row.
 You can include an `id` column and separate entries in the `tags` column with `|`.

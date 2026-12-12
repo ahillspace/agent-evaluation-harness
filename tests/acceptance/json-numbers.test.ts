@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { createApplication } from "../../src/application/application.js";
 import { runCli } from "../../src/cli.js";
+import { duplicateJsonMembers } from "../../src/contracts/json-members.js";
 import { startServer } from "../../src/server.js";
 import { parseExpectedAnswer, parseQuestions } from "../../src/web/drafts.js";
 import { fixtureRuntime } from "../fixtures/application.js";
@@ -34,6 +35,30 @@ it.each(['{"id":1,"id":2}', '{"id":9007199254740993,"\\u0069d":2}'])(
     expect(parseExpectedAnswer(JSON.stringify(value))).toBe(value);
   },
 );
+
+it.each([
+  ['"expected":1,"expected":2', "expected answer"],
+  ['"text":"B","text":"C"', "text"],
+  ['"expected":[0,{"x":1,"\\u0078":2}]', "expected answer.1.x"],
+])(
+  "locates duplicate fields in question arrays and exports: %s",
+  (fields, path) => {
+    const questions = `[{"id":"a","text":"A","expected":[1,2,"[,],"]},{"id":"b",${fields}}]`;
+    for (const source of [questions, `{"questions":${questions}}`])
+      expect(() => parseQuestions(source)).toThrow(
+        `JSON question 2, ${path} - Duplicate JSON member name.`,
+      );
+  },
+);
+
+it("keeps array indices out of provider conflict paths", () => {
+  const line =
+    '{"message":[{"usage":{"count":1,"count":2}}],"type":1,"type":2}';
+  expect([...duplicateJsonMembers(line)]).toEqual([
+    ["message", "usage", "count"],
+    ["type"],
+  ]);
+});
 
 it("locates precision loss in a nested answer without disclosing its value", () => {
   const input =

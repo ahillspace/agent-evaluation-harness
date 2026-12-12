@@ -1,4 +1,5 @@
 import {
+  agentSchema,
   jsonSchema,
   judgeVerdictSchema,
   publicQuestionSchema,
@@ -30,9 +31,15 @@ export async function resolveJudge(
   const { agent } = judge;
   if (!agent)
     throw new AppError("invalid_input", "Select an LLM judge configuration.");
+  // Normalize after request hashing so replay keys keep their original meaning.
+  const modelOnly = modelOnlyAgent(agent);
+  if (
+    modelOnly.systemPrompt === agentSchema.shape.systemPrompt.parse(undefined)
+  )
+    modelOnly.systemPrompt = judge.instructions;
   return {
     ...judge,
-    agent: await runtime.resolveAgent(modelOnlyAgent(agent)),
+    agent: await runtime.resolveAgent(modelOnly),
   };
 }
 

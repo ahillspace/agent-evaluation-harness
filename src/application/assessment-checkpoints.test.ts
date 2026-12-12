@@ -609,3 +609,43 @@ it("reopens both pending and completed Jev checkpoints without replaying a saved
   expect(calls).toEqual(["a", "b", "b"]);
   expect(await findings()).toEqual(flagged);
 });
+
+it("uses judge instructions for a minimal judge and preserves an independent prompt", async () => {
+  const prompts: string[] = [];
+  runtime.judge = async ({ configuration }) => {
+    prompts.push(configuration.agent!.systemPrompt);
+    return { verdict: true };
+  };
+  const minimal = { harness: "codex", model: "fixture" };
+  const { run } = await app.execute<"runs.launch">("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+    judge: { enabled: true, agent: minimal },
+  });
+  await app.waitForIdle();
+  const score = (name: string, systemPrompt?: string) =>
+    app.execute<"runs.assess">("runs.assess", {
+      runId: run.id,
+      source: "llm",
+      name,
+      judge: {
+        agent: { ...minimal, systemPrompt },
+        instructions: "Grade equivalence.",
+      },
+    });
+  const saved = await score("Updated");
+  await score("Independent", "Separate policy.");
+  const original = run.manifest.judge.instructions;
+  expect(prompts).toEqual([
+    original,
+    original,
+    "Grade equivalence.",
+    "Grade equivalence.",
+    "Separate policy.",
+    "Separate policy.",
+  ]);
+  expect(run.manifest.judge.agent?.systemPrompt).toBe(original);
+  expect(saved.configuration.judge?.agent?.systemPrompt).toBe(
+    "Grade equivalence.",
+  );
+});

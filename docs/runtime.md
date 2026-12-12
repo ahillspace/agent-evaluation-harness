@@ -194,6 +194,7 @@ The runtime rejects a researcher decision if credential filtering changed the re
 It preserves reported usage and never launches a candidate from the rejected decision.
 The application authorizes each evidence request and audits explicit gold retrieval.
 Bedrock tool results omit client-only MCP metadata when the researcher reads saved events and transcripts.
+When Bedrock forwards structured tool results, it preserves ordinary data columns, including those named `__proto__` or `_meta`.
 The original records and user data fields named `_meta` remain unchanged.
 Research conversations persist in the provider's own session storage.
 

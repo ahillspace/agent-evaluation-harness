@@ -168,7 +168,9 @@ for await (const line of createInterface({ input: process.stdin })) {
                   },
                 },
               ],
-          structuredContent: { value: 42 },
+          structuredContent: process.argv.includes("--columns")
+            ? { ["__proto__"]: "North", value: 42 }
+            : { value: 42 },
           _meta: { clientOnly: "PRIVATE_COMPONENT_CONTEXT" },
         },
       });

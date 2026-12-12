@@ -943,8 +943,9 @@ function toolResultContent(result: Json): Array<Record<string, Json>> {
       content.push({ json: value });
     }
   }
-  if (response.structuredContent !== undefined)
-    content.push({ json: jsonSchema.parse(response.structuredContent) });
+  // The SDK validates the envelope but drops columns named __proto__ when copying records.
+  if (record(result) && result.structuredContent !== undefined)
+    content.push({ json: jsonSchema.parse(result.structuredContent) });
   return content.length ? content : [{ text: "Tool returned no content." }];
 }
 

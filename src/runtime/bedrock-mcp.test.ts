@@ -116,6 +116,7 @@ it.each(["tools", "resources", "unsupported-audio", "duplicate-fields"])(
                 new URL("./fixtures/mcp-context.mjs", import.meta.url),
               ),
               ...(resourcesOnly ? ["--resources-only"] : []),
+              ...(scenario === "tools" ? ["--columns"] : []),
               ...(scenario === "unsupported-audio" ? ["--audio"] : []),
               ...(scenario === "duplicate-fields" ? ["--duplicate"] : []),
             ],
@@ -217,7 +218,14 @@ it.each(["tools", "resources", "unsupported-audio", "duplicate-fields"])(
       const rich = requests[2]!.messages.at(-1)!.content[0]!.toolResult!;
       expect(rich.status).toBe("success");
       expect(rich.content).toContainEqual({ text: "PUBLIC_TOOL_TEXT" });
-      expect(rich.content).toContainEqual({ json: { value: 42 } });
+      const row = { ["__proto__"]: "North", value: 42 };
+      expect(result.transcript).toContainEqual(
+        expect.objectContaining({
+          type: "tool.completed",
+          data: expect.objectContaining({ structuredContent: row }),
+        }),
+      );
+      expect(rich.content).toContainEqual({ json: row });
       expect(
         rich.content.some((block: Record<string, Json>) => block.image),
       ).toBe(true);

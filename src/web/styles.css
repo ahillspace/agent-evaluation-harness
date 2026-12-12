@@ -1047,11 +1047,12 @@ tr:last-child td {
 }
 .connection-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   gap: 18px;
   padding: 23px;
 }
 .connection-card {
+  overflow-wrap: anywhere;
   padding: 21px;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -1068,7 +1069,6 @@ tr:last-child td {
 .connection-card > p {
   font-size: 11px;
   color: var(--muted);
-  overflow-wrap: anywhere;
 }
 .credential-note {
   display: flex;

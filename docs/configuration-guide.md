@@ -40,6 +40,7 @@ Connection discovery does not prove that a gateway accepts every model or invoca
 ### Connect Tableau tools
 
 Create a Tableau connection for the intended server and site, then test it from **Settings**.
+Saved connection cards wrap long server addresses so you can check the full endpoint on narrow screens.
 In **Run**, select the connection and allowed actions under **Tools**.
 The engine manages the Tableau MCP process.
 An empty selection exposes no Tableau tools.

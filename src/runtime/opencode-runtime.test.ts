@@ -479,3 +479,29 @@ it("preserves a recorded answer on a duplicate immutable receipt at the limit", 
     f.events.filter((event) => event.type === "tool.completed"),
   ).toHaveLength(3);
 });
+
+it.each(["1", "2"])(
+  "checks duplicate OpenCode step identity for message %s",
+  async (messageID) => {
+    const repeated = finish(messageID);
+    repeated.part.id = finish("1").part.id;
+    const f = await fixture(
+      [start("1"), finish("1"), start(messageID), repeated],
+      {
+        async inspect(spec) {
+          await writeFile(join(spec.cwd, "answer.json"), '{"answer":42}');
+        },
+      },
+    );
+    const output = await f.execute();
+    expect(output.answer).toBe(42);
+    expect(f.events.filter((event) => event.type === "usage")).toHaveLength(2);
+    if (messageID === "1")
+      expect(output.usage).toMatchObject({
+        inputTokens: 26,
+        outputTokens: 3,
+        costUsd: 0.1,
+      });
+    else expect(output.usage).toBeUndefined();
+  },
+);

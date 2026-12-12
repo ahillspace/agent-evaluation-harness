@@ -168,6 +168,7 @@ export class HarnessUsage {
       // Compare validated disjoint counts. Equal inclusive totals can hide a
       // different cache or reasoning split, and object key order is irrelevant.
       const fingerprint = JSON.stringify([
+        typeof data.messageID === "string" ? data.messageID : null,
         data.tokens.input,
         data.tokens.output,
         data.tokens.reasoning,

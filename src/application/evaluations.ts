@@ -394,38 +394,41 @@ export class EvaluationService {
         );
       const referenceBank = this.referenceBasis(run, bankRevisionId);
       const assessments = await this.assessSaved(run, evaluator, referenceBank);
-      const previous = this.original(runId).assessments;
+      const previous = new Map(
+        this.original(runId).assessments.map(({ resultId, deterministic }) => [
+          resultId,
+          deterministic,
+        ]),
+      );
+      const questions = new Map(
+        (referenceBank?.questions ?? run.manifest.questions).map((question) => [
+          question.id,
+          question,
+        ]),
+      );
+      const rows = assessments.map(({ resultId, deterministic: after }) => {
+        const result = this.db.require("result", resultId);
+        const question = questions.get(result.questionId)!;
+        const before = previous.get(resultId);
+        return {
+          resultId,
+          questionId: question.id,
+          question: question.text,
+          expected: question.expected,
+          repetition: result.repetition,
+          before,
+          after,
+          changed: digest(before) !== digest(after),
+        };
+      });
       runs.push({
         runId,
         name: run.name,
         assessments,
-        rows: assessments.map((assessment) => {
-          const result = this.db.require("result", assessment.resultId);
-          const question = (
-            referenceBank?.questions ?? run.manifest.questions
-          ).find((item) => item.id === result.questionId)!;
-          const before = previous.find(
-            (item) => item.resultId === assessment.resultId,
-          )?.deterministic;
-          return {
-            resultId: result.id,
-            questionId: question.id,
-            question: question.text,
-            expected: question.expected,
-            repetition: result.repetition,
-            before,
-            after: assessment.deterministic,
-            changed: digest(before) !== digest(assessment.deterministic),
-          };
-        }),
-        changes: assessments
-          .map((assessment) => ({
-            resultId: assessment.resultId,
-            before: previous.find((a) => a.resultId === assessment.resultId)
-              ?.deterministic,
-            after: assessment.deterministic,
-          }))
-          .filter((change) => digest(change.before) !== digest(change.after)),
+        rows,
+        changes: rows
+          .filter((row) => row.changed)
+          .map(({ resultId, before, after }) => ({ resultId, before, after })),
       });
     }
     const calibration = await calibrateSettings(reference, draft.settings);

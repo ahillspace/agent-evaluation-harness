@@ -10,6 +10,7 @@ import {
 import type { BankRevision, RuntimePort } from "../contracts.js";
 import { Database } from "../storage/database.js";
 import { AssessmentSelector } from "../web/assessment-controls.js";
+import { EvaluationService } from "./evaluations.js";
 import { createApplication, type Application } from "./application.js";
 
 let app: Application,
@@ -334,4 +335,54 @@ it("avoids full attempt reads while building passes and raw score reads after ma
       ([kind]) => kind === "scoreSet",
     ),
   ).toEqual([]);
+});
+
+it("compares repeated results without rescanning all original judgments per row", async () => {
+  const repetitions = 12;
+  const { run } = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+    repetitions,
+  });
+  await app.waitForIdle();
+  const draft = await app.execute<"evaluators.draft">("evaluators.draft", {
+    bankId: bank.bankId,
+    name: "Tolerance",
+    settings: {
+      questionOverrides: { a: { mode: "numeric", absoluteTolerance: 1 } },
+    },
+  });
+  // Count reads on real stored records rather than relying on machine timing.
+  const readOriginal = EvaluationService.prototype.original;
+  let reads = 0;
+  vi.spyOn(EvaluationService.prototype, "original").mockImplementation(
+    function (this: EvaluationService, input) {
+      const score = readOriginal.call(this, input);
+      score.assessments = score.assessments.toReversed().map((item) => ({
+        ...item,
+        get resultId() {
+          reads++;
+          return item.resultId;
+        },
+      }));
+      return score;
+    },
+  );
+  const preview = await app.execute("evaluators.preview", {
+    runIds: [run.id],
+    draftId: draft.id,
+  });
+  const { rows, changes } = preview.runs[0]!;
+  expect(rows).toHaveLength(2 * repetitions);
+  expect(rows.filter((row) => row.changed)).toHaveLength(repetitions);
+  expect(changes).toEqual(
+    rows
+      .filter((row) => row.questionId === "a")
+      .map(({ resultId, before, after }) => ({ resultId, before, after })),
+  );
+  for (const change of changes) {
+    expect(change.before?.status).toBe("incorrect");
+    expect(change.after.status).toBe("correct");
+  }
+  expect(reads).toBeLessThanOrEqual(4 * rows.length);
 });

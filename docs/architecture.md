@@ -207,6 +207,7 @@ Shared numeric and temporal parsers keep public submission validation consistent
 The evaluation module applies explicit policies without provider calls or reference mutation.
 The application validates policies against bank revisions, gates evaluator publication on labeled calibration cases, and freezes corrected references in new score sets.
 The web app and CLI use the same calibration, preview, publication, and rescore commands.
+Draft previews index original judgments by result ID and derive the change list from the same rows displayed for review.
 Unscorable references remain distinct from incorrect answers, grading errors, and failed target execution.
 Optional judges can abstain and never replace deterministic assessments automatically.
 

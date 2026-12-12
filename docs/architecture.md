@@ -307,6 +307,8 @@ Research selection separately uses `eligibleOutcome`, correct answers divided by
 Answered, judged, unjudged, failed, and excluded coverage remain visible independently.
 Comparisons require equivalent selected sources, settings, reference answers, and eligible slots.
 An empty eligible basis is not comparable.
+A deterministic score still requires a verdict for each eligible slot after human review.
+A note alone leaves a missing verdict unresolved.
 Selecting a pass persists a Run preference without changing its manifest or historical research decisions.
 
 Run duration is elapsed wall time and includes pauses.

@@ -396,3 +396,34 @@ it("rejects repeated run IDs even when the comparison includes distinct runs", a
   expect(comparison.rows.map((row) => row.runId)).toEqual([second, first]);
   expect(comparison.comparable).toBe(true);
 });
+
+it("keeps incomplete deterministic verdict coverage visible after adding review notes", async () => {
+  let fail = true;
+  const { app, launch, compare, note } = await setup({
+    execute: async ({ question }) => {
+      if (fail && question.id === "b")
+        throw Object.assign(new Error("No answer"), { code: "target_failure" });
+      return { answer: 42, text: "42" };
+    },
+  });
+  const left = await launch();
+  await app.waitForIdle();
+  fail = false;
+  const ids = [left, await launch()];
+  await app.waitForIdle();
+  expect((await compare(ids)).comparable).toBe(false);
+  for (const runId of ids) {
+    const { selectedAssessmentPassId } = await app.execute("runs.get", {
+      runId,
+    });
+    await note(
+      await app.execute("runs.assessment", {
+        runId,
+        passId: selectedAssessmentPassId!,
+      }),
+    );
+  }
+  const reviewed = await compare(ids);
+  expect(reviewed.rows.map((row) => row.graded)).toEqual([1, 2]);
+  expect(reviewed.comparable).toBe(false);
+});

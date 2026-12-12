@@ -79,7 +79,8 @@ export function compareRuns(
         "No eligible question slots remain under the selected assessment policy.",
       );
     else if (
-      pass.source === "deterministic" &&
+      !configuration.judge &&
+      !configuration.jevJudge &&
       coverage.judged !== coverage.eligible
     )
       warnings.add(

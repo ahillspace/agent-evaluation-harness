@@ -346,3 +346,61 @@ it("reopens Claude tool calls and errors independently of ambiguous metering", a
     await rm(dataDirectory, { recursive: true, force: true });
   }
 });
+
+it("counts OpenCode calls separately when a later message reuses a call ID", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "opencode-activity-"));
+  const shared = { type: "tool", callID: "shared" };
+  const lookup = {
+    type: "tool_use",
+    part: {
+      ...shared,
+      id: "p1",
+      messageID: "m1",
+      tool: "tableau_lookup",
+      state: { status: "completed" },
+    },
+  };
+  const query = {
+    type: "tool_use",
+    part: {
+      ...shared,
+      id: "p2",
+      messageID: "m2",
+      tool: "tableau_query",
+      state: { status: "error", error: "Query failed" },
+    },
+  };
+  const transcript = [lookup, lookup, query];
+  const app = await createApplication({
+    dataDirectory,
+    runtime: fixtureRuntime({
+      summarizeActivity: (name, lines) =>
+        summarizeProviderActivity(name, lines, ["tableau"]),
+      async execute({ onEvent }) {
+        for (const line of transcript)
+          onEvent(normalizeEvent("opencode", line)!);
+        return { answer: 42, text: "42", transcript };
+      },
+    }),
+  });
+  try {
+    const bank = await app.execute("banks.create", {
+      name: "Fixture",
+      questions: [{ id: "q", text: "?", expected: 42 }],
+    });
+    const { run } = await app.execute("runs.launch", {
+      bankRevisionId: bank.id,
+      agent: { ...fixtureAgent, harness: "opencode" },
+    });
+    await app.waitForIdle();
+    const view = await app.execute("runs.observe", { runId: run.id });
+    expect.soft(view.performance?.target.toolCalls).toBe(2);
+    expect(view.metrics?.tools.byTool).toMatchObject([
+      { name: "lookup", calls: 1, errors: { query: 0 } },
+      { name: "query", calls: 1, errors: { query: 1 } },
+    ]);
+  } finally {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  }
+});

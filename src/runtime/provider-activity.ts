@@ -254,14 +254,19 @@ function opencode(
         }),
       );
     }
-    const id = typeof part.callID === "string" ? part.callID : part.id;
+    const partId = typeof part.id === "string" ? part.id : part.callID;
     if (
       line.type !== "tool_use" ||
       part.type !== "tool" ||
-      typeof id !== "string" ||
+      typeof partId !== "string" ||
       typeof part.tool !== "string"
     )
       continue;
+    // OpenCode can reuse a provider call ID across messages. Match eventCounts.
+    const id = JSON.stringify([
+      typeof part.messageID === "string" ? part.messageID : null,
+      partId,
+    ]);
     // Bridge names never contain an underscore, so the first one ends the server.
     const separator = part.tool.indexOf("_");
     const server = separator > 0 ? part.tool.slice(0, separator) : undefined;

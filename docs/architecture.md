@@ -334,6 +334,8 @@ Stored `inputTokens` includes cached input and remains the budget-accounting tot
 Presentation labels inclusive input as input tokens and never derives a merged uncached class.
 Older target attempts recover cache from bounded provider usage events only when normalized input and output exactly match sealed usage.
 OpenCode step completions that reuse an ID across different messages leave invocation usage unknown, even when their token counts match.
+OpenCode tool counts use the message and part IDs, falling back to the provider call ID when the part ID is missing.
+A provider call ID reused in a later message cannot transfer an error to an earlier tool.
 For pre-v6 OpenCode targets, research budgets and performance reports use the exact sum of recorded step costs only when those steps reproduce the stored charge under the original calculation and match the sealed token counts.
 Missing costs remain unknown, and the sealed evidence stays unchanged.
 Recovery reads at most 4,096 usage events and 1 MiB per attempt, with a 1,000-entry least-recently-used cache for settled attempts.

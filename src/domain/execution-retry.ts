@@ -10,6 +10,12 @@ export function classifyExecutionFailure(error: unknown): ExecutionFailure {
   const declared = executionFailureSchema.safeParse(object.executionFailure);
   if (declared.success) return declared.data;
   const code = String(object.code ?? "unknown");
+  if (code === "credentials_unavailable")
+    return {
+      category: "authentication",
+      transient: false,
+      retrySafety: "not-started",
+    };
   const category =
     code === "timeout"
       ? "timeout"

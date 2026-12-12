@@ -1119,9 +1119,12 @@ export class RunService {
       if (received?.usage) classification.usage = received.usage;
       if (toolActivity) classification.retrySafety = "unsafe";
       const configurationBeforeDispatch =
-        target.kind === "managed" &&
-        classification.category === "configuration" &&
-        classification.retrySafety === "not-started";
+        classification.retrySafety === "not-started" &&
+        ((target.kind === "managed" &&
+          classification.category === "configuration") ||
+          (target.kind === "external" &&
+            classification.category === "authentication" &&
+            reportedCompletion(error) === "not-dispatched"));
       const status =
         interrupted || configurationBeforeDispatch ? "interrupted" : "failed";
       const transport = received

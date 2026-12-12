@@ -1,3 +1,4 @@
+import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -12,12 +13,13 @@ import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { createApplication } from "../../src/application/application.js";
 import type { SecretStore } from "../../src/runtime/secrets/store.js";
+import { TargetRegistry } from "../../src/runtime/targets/registry.js";
 import { ExternalTargetCatalog } from "../../src/runtime/targets/catalog.js";
 import { HttpTargetAdapter } from "../../src/runtime/targets/http-adapter.js";
 import { fixtureAgent, fixtureRuntime } from "../fixtures/application.js";
 import { targetFixture } from "../fixtures/runtime-targets.js";
 
-async function workspace() {
+async function workspace(endpoint = "https://fixture.invalid/") {
   const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-retention-"));
   onTestFinished(() => rm(dataDirectory, { recursive: true, force: true }));
   const values = new Map<string, string>();
@@ -73,7 +75,7 @@ async function workspace() {
       adapterId: "http",
       adapterVersion: 1,
       configuration: {
-        endpoint: "https://fixture.invalid/",
+        endpoint,
         authentication: { kind: "bearer", credentialReference: "unbound" },
       },
     },
@@ -82,6 +84,69 @@ async function workspace() {
   const input = { bankRevisionId: bank.id, idempotencyKey: "shared" };
   return { ...current, dataDirectory, values, open, saved, input, secrets };
 }
+
+it("resumes unsent questions after credential access returns during a Run", async () => {
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests++;
+    if (requests === 1)
+      secrets.read = async () => {
+        throw new Error("Store unavailable");
+      };
+    response.end('{"answer":42}');
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  onTestFinished(
+    () => new Promise<void>((resolve) => server.close(() => resolve())),
+  );
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing address");
+  const { app, saved, runtime, catalog, input, secrets } = await workspace(
+    "http://127.0.0.1:" + address.port,
+  );
+  const read = secrets.read;
+  const registry = new TargetRegistry(
+    [
+      new HttpTargetAdapter(
+        (t) => catalog.resolve(t),
+        (t) => catalog.credential(t),
+      ),
+    ],
+    1,
+  );
+  onTestFinished(() => registry.close());
+  runtime.execute = registry.invoke.bind(registry);
+  const { run } = await app.execute("runs.launch", {
+    ...input,
+    target: saved.target,
+    repetitions: 3,
+  });
+  const runId = run.id;
+  await app.waitForIdle();
+  const halted = await app.execute("runs.get", { runId });
+  expect(requests).toBe(1);
+  expect(halted.run.status).toBe("halted");
+  expect(halted.attempts[1]).toMatchObject({
+    status: "interrupted",
+    remoteCompletion: "not-dispatched",
+    failure: {
+      code: "credentials_unavailable",
+      classification: {
+        category: "authentication",
+        retrySafety: "not-started",
+      },
+    },
+  });
+  secrets.read = read;
+  await app.execute("runs.control", { runId, action: "resume" });
+  await app.waitForIdle();
+  const finished = await app.execute("runs.get", { runId });
+  expect(finished.run.status).toBe("completed");
+  expect(finished.progress.completed).toBe(3);
+  expect(finished.attempts).toHaveLength(4);
+  expect(requests).toBe(3);
+});
 
 it("releases an unused credential when a competing managed launch wins the same key", async () => {
   const { app, runtime, values, open, saved, input } = await workspace();

@@ -10,7 +10,7 @@ import {
   isHttpHeaderValue,
   storedHttpTargetSchema,
 } from "../../contracts/http-target.js";
-import { executeHttpTarget } from "./http.js";
+import { executeHttpTarget, HttpTargetFailure } from "./http.js";
 import type {
   TargetAdapter,
   TargetAdapterOutput,
@@ -90,7 +90,16 @@ export class HttpTargetAdapter implements TargetAdapter {
     if (input.target.kind !== "external")
       throw new Error("Expected an external target.");
     const configuration = httpTargetSchema.parse(input.target.configuration);
-    const credential = await this.credential(input.target);
+    let credential: string | undefined;
+    try {
+      credential = await this.credential(input.target);
+    } catch {
+      throw new HttpTargetFailure(
+        "credentials_unavailable",
+        "The endpoint credential is unavailable. Restore access before resuming.",
+        "not-dispatched",
+      );
+    }
     const result = await executeHttpTarget({
       ...input,
       configuration,

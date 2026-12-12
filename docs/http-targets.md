@@ -76,6 +76,8 @@ Request bodies are limited to 1 MiB and decoded response bodies to 4 MiB, subjec
 An endpoint can return uncompressed JSON or a complete gzip, deflate, or Brotli stream with no trailing data.
 Redirects, cookies, invalid certificates, malformed UTF-8 or JSON, missing answer selections, and asynchronous 202 responses are unsupported.
 HTTP 204 (No Content), HTTP 206 (Partial Content), and non-success statuses are execution failures.
+If credential access fails before dispatch, the Run halts with the unsent question interrupted.
+Restore access to the original credential and resume to finish unsent questions.
 HTTP 401 halts the Run so later questions are not sent with rejected authentication.
 A received answer with the wrong public structure is completed evidence with an incorrect assessment, after configured representation policies apply.
 

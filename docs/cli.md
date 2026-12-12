@@ -81,6 +81,7 @@ Include the revision you edited as `baseRevisionId` so the engine rejects stale 
 If that happens, use `banks.get` to reconcile your changes with the newest revision.
 Omitting `baseRevisionId` skips this check.
 Changing a question's text, context or authored guidance while its ID has an active exclusion requires review.
+This includes bank-wide exclusions unless the question overrides the policy with `referenceDisposition: "usable"`.
 To keep the listed exclusions, supply `baseRevisionId` and set `retainExclusionsForEvaluatorId` to the reviewed bank's `activeEvaluatorRevisionId`.
 Otherwise, update the evaluator before revising the questions.
 

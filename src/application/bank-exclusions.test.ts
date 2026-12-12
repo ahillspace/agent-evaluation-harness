@@ -71,3 +71,57 @@ it("requires review before applying an accepted exclusion to a changed task", as
   expect(detail.bank.latestRevisionId).toBe(accepted.id);
   expect(detail.bank.activeEvaluatorRevisionId).toBe(evaluator!.id);
 });
+
+it("requires review for inherited bank exclusions except where explicitly overridden", async () => {
+  const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-exclusions-"));
+  const app = await createApplication({
+    dataDirectory,
+    runtime: fixtureRuntime(),
+  });
+  onTestFinished(async () => {
+    await app.close();
+    await rm(dataDirectory, { recursive: true, force: true });
+  });
+  const { bankId, name, questions } = await app.execute<"banks.create">(
+    "banks.create",
+    {
+      name: "Orders",
+      questions: ["held", "usable"].map((id) => ({
+        id,
+        text: "Quantity?",
+        expected: 3,
+      })),
+      evaluator: {
+        referenceDisposition: "needs_review",
+        referenceNote: "Check source",
+        questionOverrides: {
+          held: { caseSensitive: true },
+          usable: { referenceDisposition: "usable" },
+        },
+      },
+    },
+  );
+  const revision = await app.execute<"banks.revise">("banks.revise", {
+    bankId,
+    name,
+    questions: questions.map((q) =>
+      q.id === "usable" ? { ...q, text: "Count?" } : q,
+    ),
+  });
+  const update = {
+    bankId,
+    name,
+    baseRevisionId: revision.id,
+    questions: revision.questions.map((q) => ({ ...q, text: "New task?" })),
+  };
+  await expect(app.execute("banks.revise", update)).rejects.toThrow(
+    /held - Check source/,
+  );
+  const { bank } = await app.execute("banks.get", { bankId });
+  await expect(
+    app.execute("banks.revise", {
+      ...update,
+      retainExclusionsForEvaluatorId: bank.activeEvaluatorRevisionId,
+    }),
+  ).resolves.toMatchObject({ number: 3 });
+});

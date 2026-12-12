@@ -20,8 +20,8 @@ export function changedQuestionExclusions(
     previous
       .filter(
         ({ id }) =>
-          settings.questionOverrides[id]?.referenceDisposition ===
-          "needs_review",
+          (settings.questionOverrides[id]?.referenceDisposition ??
+            settings.referenceDisposition) === "needs_review",
       )
       .map((question) => [question.id, question]),
   );

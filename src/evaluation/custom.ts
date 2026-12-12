@@ -23,10 +23,13 @@ const deterministicGlobals = `{
     if (month < 1 || month > 12 || hour > 24 || minute > 59 || second > 59 ||
         (hour === 24 && (minute || second || /[1-9]/.test(fraction)))) return NaN;
     const date = new Date(0);
-    // Unlike Date.UTC, setUTCFullYear preserves years 0 through 99.
-    date.setUTCFullYear(year, month - 1, day);
+    // Gregorian dates repeat every 400 years. Normalize near year zero
+    // so the Date range limit applies only after the offset and day rollover.
+    const cycleYear = year % 400;
+    date.setUTCFullYear(cycleYear, month - 1, day);
     if (date.getUTCDate() !== day) return NaN;
-    return date.setUTCHours(hour, minute - offset, second, +(fraction + "000").slice(0, 3));
+    date.setUTCHours(hour, minute - offset, second, +(fraction + "000").slice(0, 3));
+    return date.setUTCFullYear(date.getUTCFullYear() + (year - cycleYear));
   };
   const parseDate = (value) => {
     const text = String(value);

@@ -241,6 +241,8 @@ it("keeps invalid ISO fields from falling back to host-local dates", async () =>
     "2024-00-01T12:30:00Z",
     "2024-01-01T24:01Z",
     "2024-01-01T00:00:00+24:00",
+    "-271821-04-19T23:59:59.999Z",
+    "+275760-09-13T01:00:00.001+01:00",
   ];
   expect(
     await custom(`${JSON.stringify(invalid)}.filter(s =>
@@ -257,6 +259,11 @@ it("preserves early years, leap dates, offsets across midnight and numeric epoch
     "2024-02-29T24:00Z",
     "2024-03-01T00:30:00.12345+0145",
     "-271821-04-20",
+    "-271821-04-20T00:00:00Z",
+    "-271821-04-19T23:00:00-01:00",
+    "-271821-04-19T23:00:00.001-01:00",
+    "-271821-04-19T24:00Z",
+    "+275760-09-13T01:00:00+01:00",
     "+275760-09-13",
   ];
   expect(

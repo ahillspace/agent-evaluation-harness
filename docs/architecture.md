@@ -35,6 +35,7 @@ Cancel interrupts active work and becomes terminal only after cleanup settles.
 Completed question results are never repeated on Resume.
 Startup converts abandoned active work to resumable interruption and preserves partial events.
 Runtime cleanup failures remain visible and prevent unsafe reuse of capacity.
+Workers take pending and interrupted results in their original order from a partial SQLite index that omits running and settled results.
 The runtime queues invocations that share a Tableau session credential and emits a waiting event before acquiring that connection.
 Queued invocations remain cancellable and start provider processes only after admission.
 Engine shutdown cancels Tableau connection checks still waiting for a session and lets admitted checks finish.

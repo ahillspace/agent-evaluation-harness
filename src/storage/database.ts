@@ -178,6 +178,8 @@ const queryColumns = {
   status: "status",
 } as const;
 
+const readyResult = "kind='result' AND status IN ('pending','interrupted')";
+
 // Older writers sealed the local Pause reason without the dispatch marker.
 // Only check those interruptions for contradictory evidence. The ordinary
 // reservation count can read the status from the index without parsing output.
@@ -620,6 +622,7 @@ export class Database {
       this.db.exec("DROP TRIGGER IF EXISTS immutable_bankFinding_fields;");
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS records_run ON records(kind,run_id,ordinal);
+      CREATE INDEX IF NOT EXISTS ready_results ON records(run_id,ordinal) WHERE ${readyResult};
       CREATE INDEX IF NOT EXISTS retry_parent ON records(json_extract(value,'$.retryOf.runId'),id) WHERE kind='run';
       CREATE INDEX IF NOT EXISTS run_intent ON records(id,json_extract(value,'$.intent')) WHERE kind='run';
       CREATE INDEX IF NOT EXISTS attempt_owner ON records(id,run_id) WHERE kind='attempt';
@@ -1674,6 +1677,15 @@ export class Database {
         event.data === undefined ? null : JSON.stringify(event.data),
       );
     return { ...event, createdAt, sequence: Number(result.lastInsertRowid) };
+  }
+  nextReadyResult(runId: string): ResultRecord | undefined {
+    // Scanning the full run index revisits every finished slot on each admission.
+    const row = this.db
+      .prepare(
+        `SELECT value FROM records INDEXED BY ready_results WHERE ${readyResult} AND run_id=? ORDER BY ordinal LIMIT 1`,
+      )
+      .get(runId);
+    return row ? readRecord("result", row.value as string) : undefined;
   }
   runIntent(runId: string): RunRecord["intent"] {
     // The unique record index would reparse the frozen manifest on every check.

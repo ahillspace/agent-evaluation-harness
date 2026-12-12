@@ -470,3 +470,39 @@ it("checks research spending without parsing attempt transcripts in SQLite", asy
     db.close();
   }
 });
+
+it("admits interrupted and pending slots in run order without scanning settled slots", async () => {
+  const { app, launch, dataDirectory } = await setup();
+  const { id: runId } = await launch(7);
+  await app.waitForIdle();
+  const db = new Database(join(dataDirectory, "workspace.sqlite"));
+  try {
+    const add = (status: "pending" | "interrupted", repetition: number) =>
+      db.insert("result", {
+        id: "slot" + repetition,
+        questionId: "q",
+        runId,
+        status,
+        repetition,
+        attemptIds: [],
+      });
+    const first = add("interrupted", 8),
+      second = add("pending", 9);
+    const next = () => db.nextReadyResult(runId);
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    expect(next()).toEqual(first);
+    const sql = prepare.mock.calls[0]![0];
+    const connection = prepare.mock.contexts[0] as DatabaseSync;
+    prepare.mockRestore();
+    db.update("result", { ...first, status: "running" });
+    expect(next()).toEqual(second);
+    db.update("result", { ...first, status: "interrupted" });
+    expect(next()).toEqual(first);
+    const plan = connection.prepare("EXPLAIN QUERY PLAN " + sql).all(runId);
+    expect(plan.map((row) => row.detail)).toEqual([
+      expect.stringMatching(/SEARCH records USING INDEX ready_results/),
+    ]);
+  } finally {
+    db.close();
+  }
+});

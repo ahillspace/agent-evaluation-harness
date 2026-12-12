@@ -588,11 +588,7 @@ export class RunService {
     const worker = async (workerIndex: number) => {
       while (!this.closing && this.db.runIntent(runId) === "run") {
         if (workerIndex >= (this.admissionLimits.get(runId) ?? 1)) break;
-        const result = this.db.list("result", {
-          runId,
-          status: ["pending", "interrupted"],
-          limit: 1,
-        })[0];
+        const result = this.db.nextReadyResult(runId);
         if (!result) break;
         if (this.cleanupBlockedFor(savedTarget(run.manifest).kind)) {
           this.stopForCleanup(runId);

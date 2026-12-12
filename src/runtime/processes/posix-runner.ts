@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { ProcessLaunch } from "./contracts.js";
+import { monotonicMs, type ProcessLaunch } from "./contracts.js";
 import { signalGroup } from "./posix-state.js";
 
 // The group leader stays alive until cleanup, preserving its group identity.
@@ -24,6 +24,11 @@ process.once("message", (message: { type: string; input: ProcessLaunch }) => {
   if (stopping || !process.connected || message.type !== "launch")
     return stop();
   const input = message.input;
+  const complete = (code: number) => {
+    if (process.connected) process.send?.({ type: "exit", code }, () => {});
+    else stop();
+  };
+  if (monotonicMs() >= input.deadlineMs) return complete(130);
   const child = spawn(input.executable, input.args, {
     cwd: input.cwd,
     env: input.env,
@@ -33,10 +38,6 @@ process.once("message", (message: { type: string; input: ProcessLaunch }) => {
   });
   process.stdin.pipe(child.stdin);
   child.stdin.on("error", () => {});
-  const complete = (code: number) => {
-    if (process.connected) process.send?.({ type: "exit", code }, () => {});
-    else stop();
-  };
   child.once("error", () => complete(125));
   child.once("exit", (code) => complete(code ?? 130));
 });

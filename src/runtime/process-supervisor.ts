@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
 import { inheritedEnvironment, resolveCommand } from "./commands.js";
-import type { ProcessDriver } from "./processes/contracts.js";
+import { monotonicMs, type ProcessDriver } from "./processes/contracts.js";
 
 export interface ProcessSpec {
   executable: string;
@@ -147,7 +147,7 @@ export class ProcessSupervisor {
     const limit = spec.processLimit ?? 12;
     if (!Number.isInteger(limit) || limit < 1)
       throw new Error("Invalid process scope limit.");
-    const started = performance.now();
+    const started = monotonicMs();
     const timeoutMs = spec.timeoutMs ?? 120_000;
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = spec.signal
@@ -160,7 +160,7 @@ export class ProcessSupervisor {
       outputLimited: false,
       timedOut,
       interrupted: !timedOut,
-      durationMs: Math.round(performance.now() - started),
+      durationMs: Math.round(monotonicMs() - started),
     });
     let finish!: () => void;
     const done = new Promise<void>((resolve) => {
@@ -194,11 +194,11 @@ export class ProcessSupervisor {
         this.requireAdmission();
         if (signal.aborted)
           return stopped(timeout.aborted && signal.reason === timeout.reason);
-        if (performance.now() - started >= timeoutMs) return stopped(true);
+        if (monotonicMs() - started >= timeoutMs) return stopped(true);
         spec.admissionSignal?.throwIfAborted();
         spec.beforeAdmission?.();
         return await this.spawnScope(
-          { ...spec, signal },
+          { ...spec, signal, timeoutMs },
           limit,
           id,
           started,
@@ -229,7 +229,7 @@ export class ProcessSupervisor {
   }
 
   private async spawnScope(
-    spec: ProcessSpec,
+    spec: ProcessSpec & { timeoutMs: number },
     limit: number,
     id: string,
     started: number,
@@ -253,6 +253,7 @@ export class ProcessSupervisor {
       cwd: spec.cwd,
       env,
       processLimit: limit,
+      deadlineMs: started + spec.timeoutMs,
     });
     const child = scope.child;
     const stop = () => scope.stop();
@@ -357,7 +358,7 @@ export class ProcessSupervisor {
         timedOut,
         outputLimited,
         invalidOutput,
-        durationMs: Math.round(performance.now() - started),
+        durationMs: Math.round(monotonicMs() - started),
       };
     } finally {
       spec.signal?.removeEventListener("abort", abort);

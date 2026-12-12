@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { ProcessSupervisor } from "../process-supervisor.js";
 import { inheritedEnvironment } from "../commands.js";
+import { monotonicMs } from "./contracts.js";
 import { PosixProcessDriver } from "./posix.js";
 import { readLease, processIdentity, verifyOwner } from "./posix-state.js";
 
@@ -16,8 +17,9 @@ afterEach(async () => {
 });
 async function setup() {
   const directory = await mkdtemp(path.join(tmpdir(), "aeh-posix-"));
+  const driver = new PosixProcessDriver(directory);
   const supervisor = new ProcessSupervisor({
-    driver: new PosixProcessDriver(directory),
+    driver,
     maxConcurrentInvocations: 2,
   });
   cleanup.push(async () => {
@@ -25,7 +27,7 @@ async function setup() {
     await rm(directory, { recursive: true, force: true });
   });
   await supervisor.recover();
-  return { directory, supervisor };
+  return { directory, supervisor, driver };
 }
 describe.skipIf(process.platform === "win32")(
   "managed POSIX process scopes",
@@ -147,6 +149,33 @@ describe.skipIf(process.platform === "win32")(
       expect((await running).interrupted).toBe(true);
       expect(supervisor.activeReservations).toBe(0);
     });
+    it("does not launch an expired target while the engine is busy", async () => {
+      const { directory, supervisor, driver } = await setup();
+      const launch = driver.launch.bind(driver);
+      const marker = path.join(directory, "started");
+      driver.launch = async (input) => {
+        const scope = await launch(input);
+        // The driver sends launch on spawn. Delay the engine's timeout callback
+        // until after the independent watchdog has had time to start its runner.
+        scope.child.once("spawn", () =>
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500),
+        );
+        return scope;
+      };
+      const result = await supervisor.run({
+        executable: process.execPath,
+        args: [
+          "-e",
+          'require("node:fs").writeFileSync(process.argv[1],"started");setInterval(()=>{},1000)',
+          marker,
+        ],
+        cwd: directory,
+        timeoutMs: 100,
+      });
+      expect(result.timedOut).toBe(true);
+      expect(await readdir(directory)).not.toContain("started");
+      expect(supervisor.activeReservations).toBe(0);
+    }, 15000);
     it("settles cancellation during watchdog initialization without launching the target", async () => {
       const { directory, supervisor } = await setup();
       for (let attempt = 0; attempt < 4; attempt++) {
@@ -280,6 +309,7 @@ describe.skipIf(process.platform === "win32")(
         cwd: directory,
         env: inheritedEnvironment(),
         processLimit: 4,
+        deadlineMs: monotonicMs() + 10000,
       });
       const exited = once(scope.child, "exit");
       const [output] = await once(scope.child.stdout, "data");
@@ -302,6 +332,7 @@ describe.skipIf(process.platform === "win32")(
         cwd: directory,
         env: inheritedEnvironment(),
         processLimit: 4,
+        deadlineMs: monotonicMs() + 10000,
       });
       const exited = once(scope.child, "exit");
       await once(scope.child.stdout, "data");

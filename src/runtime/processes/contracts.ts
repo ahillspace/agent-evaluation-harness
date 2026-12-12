@@ -1,5 +1,10 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
+// performance.now() has a different origin in every process.
+export function monotonicMs() {
+  return Number(process.hrtime.bigint()) / 1_000_000;
+}
+
 export interface ProcessLaunch {
   id: string;
   executable: string;
@@ -7,6 +12,8 @@ export interface ProcessLaunch {
   cwd: string;
   env: Record<string, string>;
   processLimit: number;
+  /** Monotonic expiry shared across the supervisor and its local helpers. */
+  deadlineMs: number;
 }
 
 export interface ProcessScope {

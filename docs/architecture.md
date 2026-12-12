@@ -175,6 +175,7 @@ Bedrock forwards initialization instructions, complete input schemas, recoverabl
 Its provider projection preserves text and structured data, renders supported image and PDF content, and excludes client-private `_meta` from model requests.
 Unsupported media fails explicitly; it is never silently treated as usable text.
 Native client transformations and model modality limits remain distinct from information discarded by an adapter.
+The POSIX runner checks the original monotonic deadline immediately before starting the target, even if the engine is busy.
 Process drivers own native launch, durable scope identity, cleanup, and startup recovery.
 Windows Job Objects enforce hard descendant limits; macOS and Linux managed process groups support cooperative providers without claiming equivalent containment.
 Executable resolution owns platform launcher mechanics separately from process coordination.

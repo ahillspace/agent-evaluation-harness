@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it } from "vitest";
+import { monotonicMs } from "./contracts.js";
 import { processEntry } from "./entry.js";
 
 it("retains the group leader after its target exits until the watchdog cleans it", async () => {
@@ -17,6 +18,7 @@ it("retains the group leader after its target exits until the watchdog cleans it
       type: "launch",
       input: {
         executable: process.execPath,
+        deadlineMs: monotonicMs() + 10000,
         args: ["-e", "process.exit(0)"],
         cwd: process.cwd(),
         env: process.env,

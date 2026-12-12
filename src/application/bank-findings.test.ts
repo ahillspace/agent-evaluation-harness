@@ -112,6 +112,18 @@ afterEach(async () => {
   await rm(dataDirectory, { recursive: true, force: true });
 });
 
+it("distinguishes a missing explicit result from a result for another question", async () => {
+  const { run, results } = await launch(bank.id, ["q1", "q2"]);
+  const runId = run.id;
+  await expect(
+    report("q1", { runId, resultId: results[1]!.id }),
+  ).rejects.toMatchObject({ code: "invalid_input" });
+  await expect(
+    report("q1", { runId, resultId: "absent" }),
+  ).rejects.toMatchObject({ code: "not_found" });
+  expect(await findings()).toEqual([]);
+});
+
 it("binds evidence to an actual result and the run or selected pass reference", async () => {
   const view = await launch(bank.id);
   const runId = view.run.id;
@@ -182,6 +194,7 @@ it("pins omitted scores to the original reference, including older findings", as
     { ...legacy, id: "mismatch", bankRevisionId: revised.id },
     { ...legacy, id: "ambiguous", runId: repeated.run.id },
     { ...legacy, id: "missing", questionId: "q3" },
+    { ...legacy, id: "missing-explicit", resultId: "absent" },
   ];
   await app.close();
   const db = new DatabaseSync(join(dataDirectory, "workspace.sqlite"));

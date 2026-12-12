@@ -6,6 +6,7 @@ import type {
   CommandInput,
   CommandResultMap,
   Question,
+  ResultRecord,
 } from "../contracts.js";
 import { replaceExpectedAnswer } from "../contracts/replace-expected-answer.js";
 import { sameQuestionTask } from "../contracts/question-task.js";
@@ -22,6 +23,18 @@ import { id, now } from "../domain/identity.js";
 type Report = CommandInput<"banks.report-finding">;
 type Decision = CommandInput<"banks.resolve-finding">;
 type Publication = { bankRevisionId: string } | { evaluatorRevisionId: string };
+
+function matchesResult(
+  result: ResultRecord,
+  runId: string,
+  { questionId, attemptId }: Pick<Report, "questionId" | "attemptId">,
+) {
+  return (
+    result.runId === runId &&
+    result.questionId === questionId &&
+    (!attemptId || result.attemptIds.includes(attemptId))
+  );
+}
 
 function matchesPass(
   pass: AssessmentPass,
@@ -51,8 +64,10 @@ export class BankFindingService {
       // Resolve only links supported by that Run, never its current selection.
       const run = this.db.get("run", runId);
       if (!run || run.manifest.bank.bankId !== bankId) return finding;
-      const result = this.evidenceResult(runId, finding);
-      if (!result) return finding;
+      const result = finding.resultId
+        ? this.db.get("result", finding.resultId)
+        : this.uniqueResult(runId, finding.questionId);
+      if (!result || !matchesResult(result, runId, finding)) return finding;
       const original = originalDeterministicId(runId);
       if (passId && passId !== original) {
         const pass = this.db.get("assessmentPass", passId);
@@ -62,27 +77,11 @@ export class BankFindingService {
       return { ...finding, resultId: result.id, passId: passId ?? original };
     });
   }
-  private evidenceResult(
-    runId: string,
-    input: Pick<Report, "resultId" | "questionId" | "attemptId">,
-  ) {
-    const { resultId, questionId, attemptId } = input;
-    let result;
-    if (resultId) result = this.db.get("result", resultId);
-    else {
-      const matches = this.db
-        .list("result", { runId })
-        .filter((result) => result.questionId === questionId);
-      if (matches.length !== 1) return;
-      result = matches[0];
-    }
-    if (
-      result?.runId !== runId ||
-      result.questionId !== questionId ||
-      (attemptId && !result.attemptIds.includes(attemptId))
-    )
-      return;
-    return result;
+  private uniqueResult(runId: string, questionId: string) {
+    const matches = this.db
+      .list("result", { runId })
+      .filter((result) => result.questionId === questionId);
+    return matches.length === 1 ? matches[0] : undefined;
   }
   report(input: Report): BankFinding {
     // A live assessment snapshot and its finding must be saved together.
@@ -103,8 +102,10 @@ export class BankFindingService {
     let passId = input.passId;
     if (input.runId) {
       const run = this.db.require("run", input.runId);
-      const result = this.evidenceResult(run.id, input);
-      if (!result)
+      const result = resultId
+        ? this.db.require("result", resultId)
+        : this.uniqueResult(run.id, input.questionId);
+      if (!result || !matchesResult(result, run.id, input))
         throw new AppError(
           "invalid_input",
           "Select one result for this question in the evidence run. If you specify an attempt, it must belong to that result.",

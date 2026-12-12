@@ -161,3 +161,19 @@ it("keeps format rejection details within the failed attempt nesting limit", asy
   expect(rejection.error).toMatch(/string/);
   expect(Object.hasOwn(rejection, "answer")).toBe(false);
 }, 20000);
+
+it("correlates deeply nested submissions before and after a correction", async () => {
+  const { file, run } = await answerHost();
+  const replies = run(
+    submission(13, nested(4000)) +
+      submission(14, "42") +
+      submission(15, nested(4000)),
+  );
+  expect(replies.map((reply) => reply.id)).toEqual([13, 14, 15]);
+  expect(replies[0].result.content[0].text).toMatch(
+    /deep.*No answer was recorded/i,
+  );
+  expect(replies[1].result.content[0].text).toMatch(/Answer recorded/);
+  expect(replies[2].result.content[0].text).toMatch(/already recorded/);
+  expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ answer: 42 });
+}, 20000);

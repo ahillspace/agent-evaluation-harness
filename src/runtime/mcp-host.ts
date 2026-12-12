@@ -87,15 +87,36 @@ const limitReceipt = (id: unknown) =>
     "The configured tool call limit was reached. Stop calling tools.",
   );
 
+// The attempt and its output each add one container.
+const answerDepthLimit = sqliteJsonDepth - 2;
+
 type ClientMessage = {
   id?: unknown;
   method?: string;
   params?: { name?: string; arguments?: Record<string, unknown> };
 };
+function parseRequest(line: string): ClientMessage {
+  if (mode !== "answer") return JSON.parse(line);
+  try {
+    return JSON.parse(line, wireNumber);
+  } catch (error) {
+    // The numeric reviver walks recursively. Recover the envelope only for
+    // an over-depth answer that can never be accepted or sealed.
+    if (!(error instanceof RangeError)) throw error;
+    const request: ClientMessage = JSON.parse(line);
+    if (
+      (typeof request.id !== "string" && !Number.isSafeInteger(request.id)) ||
+      fitsJsonDepth(request.params?.arguments?.answer, answerDepthLimit)
+    )
+      throw error;
+    return request;
+  }
+}
+
 function readRequest(line: string): ClientMessage | undefined {
   let request: ClientMessage;
   try {
-    request = JSON.parse(line, mode === "answer" ? wireNumber : undefined);
+    request = parseRequest(line);
   } catch {
     failure(null, "Invalid UTF-8 or JSON request.");
     return;
@@ -407,19 +428,19 @@ if (mode === "connection") {
           );
           continue;
         }
+        // Check the attempt.output limit before recursively copying the answer.
+        if (!fitsJsonDepth(args.answer, answerDepthLimit)) {
+          await rejectSubmission(
+            request.id,
+            "The answer is too deeply nested to save.",
+          );
+          continue;
+        }
         const parsed = jsonSchema.safeParse(args.answer);
         if (!parsed.success) {
           await rejectSubmission(
             request.id,
             "Provide finite JSON numbers that retain their precision. Quote exact values as strings when supported.",
-          );
-          continue;
-        }
-        // The recorded answer sits inside attempt.output.
-        if (!fitsJsonDepth(parsed.data, sqliteJsonDepth - 2)) {
-          await rejectSubmission(
-            request.id,
-            "The answer is too deeply nested to save.",
           );
           continue;
         }

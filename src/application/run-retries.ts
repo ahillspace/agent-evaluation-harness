@@ -238,41 +238,19 @@ export class RunRetries {
           r.attemptIds.some((id) => safe.get(id) !== r.id),
       );
     }
-    const visited = new Set<string>();
-    while (!visited.has(run.id)) {
-      visited.add(run.id);
-      // Resume already accounted for this branch when the linked run was created.
-      if (
-        operation === "retry" &&
-        unsafe(results, attempts ?? this.db.attemptSummaries(run.id))
-      )
-        return true;
-      if (!run.retryOf) {
-        // The same slot can be retried from any branch of this family.
-        const selected = new Set(results.map(slot));
-        for (const id of this.db.linkedRetryIds(run.id)) {
-          if (visited.has(id)) continue;
-          const related = this.db
-            .list("result", { runId: id })
-            .filter((r) => selected.has(slot(r)));
-          if (!related.length) continue;
-          if (
-            related.some((r) => r.status === "running") ||
-            // A queued retry owns its slots before the scheduler starts its job.
-            (this.db.runIntent(id) === "run" &&
-              related.some(
-                (r) => r.status === "pending" || r.status === "interrupted",
-              )) ||
-            unsafe(related, this.db.attemptSummaries(id))
-          )
-            return true;
-        }
-        return false;
-      }
+    // Resume already accounted for this branch when the linked run was created.
+    const checkBranch = operation === "retry";
+    if (
+      checkBranch &&
+      unsafe(results, attempts ?? this.db.attemptSummaries(run.id))
+    )
+      return true;
 
+    const visited = new Set([run.id]);
+    while (run.retryOf) {
       // Linked runs have fresh IDs and can select or reorder repetitions.
       const parent = this.db.get("run", run.retryOf.runId);
-      if (!parent) return true;
+      if (!parent || visited.has(parent.id)) return true;
       const linked = new Set(run.retryOf.resultIds);
       const slots = new Set(results.map(slot));
       results = this.db
@@ -280,8 +258,30 @@ export class RunRetries {
         .filter((r) => linked.has(r.id) && slots.delete(slot(r)));
       if (slots.size) return true;
       run = parent;
-      attempts = undefined;
+      visited.add(run.id);
+      if (checkBranch && unsafe(results, this.db.attemptSummaries(run.id)))
+        return true;
     }
-    return true;
+
+    // The same slot can be retried from any branch of this family.
+    const selected = new Set(results.map(slot));
+    for (const id of this.db.linkedRetryIds(run.id)) {
+      if (visited.has(id)) continue;
+      const related = this.db
+        .list("result", { runId: id })
+        .filter((r) => selected.has(slot(r)));
+      if (!related.length) continue;
+      if (
+        related.some((r) => r.status === "running") ||
+        // A queued retry owns its slots before the scheduler starts its job.
+        (this.db.runIntent(id) === "run" &&
+          related.some(
+            (r) => r.status === "pending" || r.status === "interrupted",
+          )) ||
+        unsafe(related, this.db.attemptSummaries(id))
+      )
+        return true;
+    }
+    return false;
   }
 }

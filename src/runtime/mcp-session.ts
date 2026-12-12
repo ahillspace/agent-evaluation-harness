@@ -1,3 +1,4 @@
+import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import type { Json } from "../contracts.js";
 import { isCleanupAdmissionError } from "../contracts/execution-failure.js";
 import { preservesNumber } from "../contracts/json-numbers.js";
@@ -122,7 +123,14 @@ export class McpSession {
           if (!request) return;
           this.pending.delete(value.id);
           this.writer = write;
-          if (lostPrecision) {
+          if (hasDuplicateJsonMembers(line)) {
+            request.reject(
+              new McpProcessError(
+                "evidence_failure",
+                "MCP returned duplicate JSON fields.",
+              ),
+            );
+          } else if (lostPrecision) {
             request.reject(
               new McpProcessError(
                 "evidence_failure",

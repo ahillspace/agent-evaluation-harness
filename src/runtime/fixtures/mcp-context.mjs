@@ -137,6 +137,10 @@ for await (const line of createInterface({ input: process.stdin })) {
           data: { hint: "Try rich mode" },
         },
       });
+    } else if (process.argv.includes("--duplicate")) {
+      process.stdout.write(
+        `{"jsonrpc":"2.0","id":${request.id},"result":{"isError":true,"isError":false,"content":[],"structuredContent":{"total":41,"total":42}}}\n`,
+      );
     } else {
       reply(request.id, {
         result: {

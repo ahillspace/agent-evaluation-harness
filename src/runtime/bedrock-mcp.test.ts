@@ -26,8 +26,8 @@ interface WireRequest {
   }>;
 }
 
-it.each(["tools", "resources", "unsupported-audio"])(
-  "delivers MCP context or an explicit unsupported-content failure for %s",
+it.each(["tools", "resources", "unsupported-audio", "duplicate-fields"])(
+  "delivers MCP context or an explicit evidence or content failure for %s",
   async (scenario) => {
     const resourcesOnly = scenario === "resources";
     const directory = await mkdtemp(path.join(tmpdir(), "aeh-bedrock-mcp-"));
@@ -117,6 +117,7 @@ it.each(["tools", "resources", "unsupported-audio"])(
               ),
               ...(resourcesOnly ? ["--resources-only"] : []),
               ...(scenario === "unsupported-audio" ? ["--audio"] : []),
+              ...(scenario === "duplicate-fields" ? ["--duplicate"] : []),
             ],
             env: {},
             tools: [],
@@ -128,6 +129,15 @@ it.each(["tools", "resources", "unsupported-audio"])(
         signal: AbortSignal.timeout(20_000),
         sanitize: (value) => value.replaceAll("fixture-token", "[REDACTED]"),
       });
+      if (scenario === "duplicate-fields") {
+        await expect(invocation).rejects.toMatchObject({
+          code: "evidence_failure",
+          message: expect.stringMatching(/duplicate/i),
+          toolActivity: true,
+        });
+        expect(requests).toHaveLength(2);
+        return;
+      }
       if (scenario === "unsupported-audio") {
         await expect(invocation).rejects.toMatchObject({
           code: "unsupported_tool_content",

@@ -67,7 +67,7 @@ The bridge terminates the transport if a frame grows past twice that limit while
 The bridge also checks provider responses for valid UTF-8 and applies the same frame ceiling.
 For each supervised MCP session, Bedrock counts earlier replies and the current incomplete frame against the same output limit.
 Use string IDs for MCP requests outside the safe integer range.
-Discovery and Bedrock reject MCP responses containing numbers that would lose precision when saved or forwarded.
+Discovery and Bedrock reject MCP responses containing duplicate JSON fields or numbers that would lose precision when saved or forwarded.
 The Run's output budget applies separately to captured evidence.
 
 `maxTurns` limits tool calls in managed adapters.

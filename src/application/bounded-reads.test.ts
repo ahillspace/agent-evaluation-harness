@@ -398,3 +398,46 @@ it("decodes the parent once for review and leaves unrelated raw evidence out of 
   expect(comparing(response)).toBe(0);
   expect(compared.rows[0]).toMatchObject({ scoreSetId: score.id, accuracy: 1 });
 });
+
+it("does not read the whole pass for every judgment in usage summaries", async () => {
+  const { dataDirectory, app, launch } = await setup();
+  const { id: runId } = await launch(3);
+  await app.waitForIdle();
+  await app.execute("runs.assess", {
+    runId,
+    source: "llm",
+    name: "Judge",
+    judge: { enabled: true, agent },
+  });
+  const db = new Database(join(dataDirectory, "workspace.sqlite"));
+  try {
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    expect(db.passJudgeUsage(runId)).toHaveLength(3);
+    const sql = prepare.mock.calls[0]![0];
+    const connection = prepare.mock.contexts[0] as DatabaseSync;
+    prepare.mockRestore();
+    // Inspect the json_each loop directly so slow machines do not change the result.
+    const plan = connection.prepare("EXPLAIN " + sql).all(runId);
+    const start = plan.findIndex((op) => op.opcode === "VFilter");
+    const end = plan.findIndex((op) => op.opcode === "VNext");
+    expect(end).toBeGreaterThan(start);
+    const input = plan
+      .slice(0, start)
+      .findLast(
+        (op) => op.opcode === "Column" && op.p3 === Number(plan[start]!.p3) + 2,
+      );
+    expect(input).toBeDefined();
+    expect(
+      plan
+        .slice(start, end)
+        .some(
+          (op) =>
+            op.opcode === "Column" &&
+            op.p1 === input!.p1 &&
+            op.p2 === input!.p2,
+        ),
+    ).toBe(false);
+  } finally {
+    db.close();
+  }
+});

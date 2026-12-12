@@ -1254,14 +1254,19 @@ export class Database {
   passJudgeUsage(runId: string): Array<UsageReport & { judgmentId: string }> {
     return this.db
       .prepare(
-        `WITH judgments AS (
-          SELECT records.status, coalesce(checkpoint.value,item.value) AS judgment,
-                 json_extract(records.value,'$.configuration.judge.agent.harness') AS harness
-          FROM records JOIN json_each(records.value,'$.judgments') item
+        `WITH passes AS MATERIALIZED (
+          -- Resolve virtual status and harness once per pass, outside json_each.
+          SELECT ordinal,id,status,json_extract(value,'$.configuration.judge.agent.harness') AS harness
+          FROM records
+          WHERE kind='assessmentPass' AND run_id=? AND json_extract(value,'$.source')='llm'
+          ORDER BY ordinal
+        ), judgments AS (
+          SELECT passes.status, coalesce(checkpoint.value,item.value) AS judgment, passes.harness
+          FROM passes JOIN records ON records.ordinal=passes.ordinal
+          JOIN json_each(records.value,'$.judgments') item
           LEFT JOIN assessment_checkpoints checkpoint
-            ON records.status='running' AND checkpoint.pass_id=records.id
+            ON passes.status='running' AND checkpoint.pass_id=passes.id
             AND checkpoint.result_id=json_extract(item.value,'$.resultId')
-          WHERE records.kind='assessmentPass' AND records.run_id=? AND json_extract(records.value,'$.source')='llm'
         )
         SELECT harness,json_extract(judgment,'$.judgmentId') AS judgment_id,
                json_extract(judgment,'$.usage') AS usage,

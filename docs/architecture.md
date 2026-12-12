@@ -96,6 +96,7 @@ Unreferenced staging files never become grading input.
 Workspace queries return catalog summaries and paginated Run summaries.
 SQLite returns the latest bank count and revision number without sending reference rows to the application.
 Run lists use frozen pass counts when available and read judgments for active checkpoints or legacy corrections.
+Saved judge usage reads the pass status and harness once per pass before iterating over judgments.
 An original judge request remains pending until its attempt appears in the Run's assessed attempts.
 Initial Run reads include the frozen manifest; live observation reads omit that immutable payload.
 SQL projections remove transcripts, custom grading details, and evaluator code before deserializing observation summaries.

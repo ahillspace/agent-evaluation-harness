@@ -526,3 +526,46 @@ it("blocks the next target when a missing answer follows unresolved bridge clean
   });
   expect(converse).toHaveBeenCalledOnce();
 });
+
+it.each([
+  ['"stopReason":', '"stopReason":"end_turn","stopReason":'],
+  ['"answer":', '"answer":41,"answer":'],
+])(
+  "rejects duplicate Converse %s before dispatch and retains known usage",
+  async (key, repeated) => {
+    const raw = (await message("tool_use", submit).text()).replace(
+      key,
+      repeated,
+    );
+    converse.mockResolvedValueOnce(new Response(raw));
+    await expect(execute()).rejects.toMatchObject({
+      code: "evidence_failure",
+      message: expect.stringMatching(/duplicate/i),
+      executionFailure: { usage },
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(converse).toHaveBeenCalledOnce();
+  },
+);
+
+it("leaves totals unknown for duplicate Converse usage even after a valid call", async () => {
+  const raw = (await message("end_turn", { text: "Done" }).text()).replace(
+    '"inputTokens":12',
+    '"inputTokens":600,"inputTokens":10',
+  );
+  converse
+    .mockResolvedValueOnce(message("tool_use", submit))
+    .mockResolvedValueOnce(new Response(raw));
+  const failure = await execute().catch((error: unknown) => error);
+  expect(failure).toMatchObject({
+    code: "evidence_failure",
+    message: expect.stringMatching(/duplicate/i),
+    evidence: {
+      transcript: expect.arrayContaining([
+        expect.objectContaining({ type: "usage", data: usage }),
+      ]),
+    },
+  });
+  expect(failure).not.toHaveProperty("executionFailure.usage");
+  expect(call).toHaveBeenCalledOnce();
+});

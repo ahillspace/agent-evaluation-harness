@@ -1,3 +1,4 @@
+import { duplicateJsonMembers } from "../contracts/json-members.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
 import { writeFile, rename } from "node:fs/promises";
@@ -172,11 +173,13 @@ function retryAfterMs(header: string | undefined): number | undefined {
     return Math.max(0, date.getTime() - Date.now());
 }
 
-function decodeResponse(bytes: Uint8Array, sealed: boolean): unknown {
+function decodeResponse(bytes: Uint8Array, sealed: boolean) {
+  let json: string;
+  let decoded: unknown;
   try {
-    const json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    json = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     // Validate what the provider sent. Filtering the wire JSON can change tool inputs.
-    return JSON.parse(
+    decoded = JSON.parse(
       json,
       (key, value: unknown, context?: { source?: string }) => {
         const checked = wireNumber(key, value, context);
@@ -191,6 +194,16 @@ function decodeResponse(bytes: Uint8Array, sealed: boolean): unknown {
       "evidence_failure",
     );
   }
+  let duplicate = false;
+  for (const [field] of duplicateJsonMembers(json)) {
+    if (field === "usage")
+      throw new BedrockFailure(
+        "Bedrock returned duplicate usage fields.",
+        "evidence_failure",
+      );
+    duplicate = true;
+  }
+  return { decoded, duplicate };
 }
 
 const historyFile = "bedrock-conversation.json";
@@ -571,7 +584,7 @@ export async function invokeBedrock(input: {
           input.role === "target" &&
           toolCalls > 0 &&
           existsSync(path.join(input.directory, "answer.json"));
-        const decoded = decodeResponse(bytes, answerRecorded);
+        const { decoded, duplicate } = decodeResponse(bytes, answerRecorded);
         // A rejected assistant message can still have a complete usage report.
         const usage = responseUsage(
           record(decoded) ? decoded.usage : undefined,
@@ -592,6 +605,11 @@ export async function invokeBedrock(input: {
           message: "Bedrock response completed.",
           data: usage,
         });
+        if (duplicate)
+          throw new BedrockFailure(
+            "Bedrock returned duplicate JSON fields.",
+            "evidence_failure",
+          );
         const body: z.infer<typeof responseSchema> = (
           answerRecorded ? sealedResponseSchema : responseSchema
         ).parse(decoded);

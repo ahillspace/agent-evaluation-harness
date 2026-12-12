@@ -86,6 +86,8 @@ Built-in Bedrock makes a single POST per Converse request and accepts only a com
 It checks compressed responses through the end of the stream before using any content.
 It allows a final response without tools after the last permitted tool call.
 It validates the whole tool batch and the Converse stop reason before dispatch.
+Duplicate JSON fields invalidate the response before tool dispatch.
+Bedrock keeps unambiguous usage for a rejected message, but repeated fields in the usage report leave the total unknown and prevent further work under a token budget.
 If tool arguments contain a configured credential, Bedrock rejects the batch before calling any tool.
 If credential filtering would change a Bedrock judge request, the assessment records an error without sending the request.
 If redaction changes a Bedrock judge response, the assessment records an error and retains the safe evidence and reported usage.

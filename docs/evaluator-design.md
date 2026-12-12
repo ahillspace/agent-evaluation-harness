@@ -73,7 +73,8 @@ Decimal comparison preserves numeric strings without binary floating-point conve
 Decimal-place comparison rounds half boundaries away from zero and takes precedence over tolerance for that value.
 Auto and Numeric modes report the number of decimal places used for rounding when comparing a numeric scalar.
 Preview compares the entire verdict, including its explanation.
-Plain numeric answers without a rounding rule keep their original match or mismatch wording in both modes.
+Without rounding, Auto describes tolerances for typed numeric references and uses match or mismatch wording for plain numbers.
+Numeric mode uses match or mismatch wording for both reference forms when rounding is off.
 Use column rules for mixed currency, identifiers, and counts.
 Secondary sort keys apply only when the preceding keys tie at source precision.
 For example, scores of 12.344 and 12.341 retain their descending order even if both display as 12.34.

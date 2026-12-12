@@ -844,7 +844,7 @@ function validState(value: ObjectValue): boolean {
   );
 }
 
-export function isTypedReference(
+function isTypedReference(
   value: Json,
 ): value is ObjectValue & { type: string } {
   return (

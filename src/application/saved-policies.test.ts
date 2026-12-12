@@ -747,14 +747,21 @@ it("defaults saved scoring to the frozen evaluator when a reused question ID is 
   });
 });
 
-it.each(["auto", "numeric"] as const)(
-  "keeps historical plain %s grades stable when previewing a tolerance edit",
-  async (mode) => {
+it.each([
+  ["auto", "plain"],
+  ["numeric", "plain"],
+  ["auto", "typed"],
+  ["numeric", "typed"],
+] as const)(
+  "keeps historical %s grades for %s numbers stable when previewing a tolerance edit",
+  async (mode, shape) => {
+    const expected = shape === "typed" ? { type: "numeric", value: 42 } : 42;
+    const typedAuto = shape === "typed" && mode === "auto";
     const bank = await app.execute("banks.create", {
       name: "Numbers",
       questions: [
-        { id: "exact", text: "Value?", expected: 42 },
-        { id: "near", text: "Value?", expected: 42 },
+        { id: "exact", text: "Value?", expected },
+        { id: "near", text: "Value?", expected },
       ],
       evaluator: { mode },
     });
@@ -772,12 +779,15 @@ it.each(["auto", "numeric"] as const)(
           result.questionId === "exact"
             ? {
                 status: "correct",
-                explanation: "Answer matches the expected numeric value.",
+                explanation: typedAuto
+                  ? "The numeric value matches the frozen decimal tolerances."
+                  : "Answer matches the expected numeric value.",
               }
             : {
                 status: "incorrect",
-                explanation:
-                  "Answer does not match the expected numeric value.",
+                explanation: typedAuto
+                  ? "The numeric value differs beyond the frozen tolerances or is invalid."
+                  : "Answer does not match the expected numeric value.",
                 details: { reason: "value_mismatch", path: "" },
               },
       }));

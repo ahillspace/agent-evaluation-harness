@@ -438,8 +438,22 @@ it.each(["auto", "numeric"])(
         expect(gradeResult.explanation).not.toMatch(/tolerance/i);
       }
     }
-    expect(
-      (await grade(expected, 1.234, settings({ mode }))).explanation,
-    ).toMatch(/tolerance/i);
+    for (const reference of [expected, expected.value]) {
+      const typedAuto = reference === expected && mode === "auto";
+      const policy = settings({ mode });
+      expect(await grade(reference, 1.234, policy)).toEqual({
+        status: "correct",
+        explanation: typedAuto
+          ? "The numeric value matches the frozen decimal tolerances."
+          : "Answer matches the expected numeric value.",
+      });
+      expect(await grade(reference, 1.23, policy)).toEqual({
+        status: "incorrect",
+        explanation: typedAuto
+          ? "The numeric value differs beyond the frozen tolerances or is invalid."
+          : "Answer does not match the expected numeric value.",
+        details: { reason: "value_mismatch", path: "" },
+      });
+    }
   },
 );

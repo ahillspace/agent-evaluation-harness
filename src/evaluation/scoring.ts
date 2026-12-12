@@ -7,7 +7,6 @@ import type {
 import { gradeCustom } from "./custom.js";
 import {
   compareTypedAnswer,
-  isTypedReference,
   validateReference,
   type ValidatedReference,
 } from "./typed-answers.js";
@@ -194,13 +193,9 @@ async function evaluate(
   let correct = false;
   if (mode === "numeric") {
     correct = matchesNumericPolicy(expected, answer, settings);
-    // Preview compares the whole verdict. Preserve the original generic
-    // wording for unrounded plain values in both Auto and Numeric modes.
-    if (
-      settings.decimalPlaces !== undefined ||
-      (isTypedReference(reference.expected) &&
-        reference.expected.type === "numeric")
-    )
+    // Preview compares complete verdicts. Retain the historical match
+    // wording here unless a rounding policy needs to explain its precision.
+    if (settings.decimalPlaces !== undefined)
       return {
         status: correct ? "correct" : "incorrect",
         explanation: numericExplanation(correct, settings.decimalPlaces),

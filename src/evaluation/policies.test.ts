@@ -406,3 +406,28 @@ it("uses escaped pointer tokens without searching or equating null with missing"
     "incorrect",
   );
 });
+
+it("explains typed numeric grades using the active decimal rule", async () => {
+  const expected = { type: "numeric", value: 1.234 };
+  for (const [decimalPlaces, accepted, rejected] of [
+    [2, 1.23, 1.24],
+    [1, 1.2, 1.3],
+    [0, 1, 2],
+  ] as const) {
+    const policy = settings({ decimalPlaces, absoluteTolerance: 10 });
+    for (const [answer, status] of [
+      [accepted, "correct"],
+      [rejected, "incorrect"],
+    ] as const) {
+      const gradeResult = await grade(expected, answer, policy);
+      expect(gradeResult.status).toBe(status);
+      expect(gradeResult.explanation).toContain(
+        `rounding to ${decimalPlaces} decimal place`,
+      );
+      expect(gradeResult.explanation).not.toMatch(/tolerance/i);
+    }
+  }
+  expect((await grade(expected, 1.234, settings())).explanation).toMatch(
+    /tolerance/i,
+  );
+});

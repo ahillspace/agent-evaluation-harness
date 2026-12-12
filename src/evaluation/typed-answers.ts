@@ -949,6 +949,16 @@ export function compareTypedAnswer(
       answer.value !== undefined &&
       (expected.value_type !== "integer" || isIntegerDecimal(answer.value)) &&
       matchesNumericPolicy(expected.value!, answer.value, settings);
+    const places = settings.decimalPlaces;
+    if (places !== undefined) {
+      const precision = `${places} decimal ${places === 1 ? "place" : "places"}`;
+      return verdict(
+        correct,
+        correct
+          ? `The numeric values match after rounding to ${precision}.`
+          : `The submitted value is invalid or differs after rounding to ${precision}.`,
+      );
+    }
     return verdict(
       correct,
       correct

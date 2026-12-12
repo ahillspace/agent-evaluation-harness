@@ -62,6 +62,26 @@ import { judgeRequest, invokeJudge, resolveJudge } from "./llm-judge.js";
 const cleanupWarning =
   "Target resource cleanup is unresolved. Restart the engine to recover before starting more work.";
 
+// These failures affect one question unless the adapter reports a configuration problem.
+const questionFailureCodes = new Set([
+  "target_failure",
+  "timeout",
+  "output_limit",
+  "evidence_failure",
+  "evidence_limit",
+  "http_error",
+  "protocol_error",
+  "request_too_large",
+  "response_too_large",
+  "invalid_response",
+  "answer_mapping",
+  "transport_error",
+  "invalid_json",
+  "answer_missing",
+  "submission_rejected",
+  "tool_rejected",
+]);
+
 function reportedCompletion(
   error: unknown,
 ): "not-dispatched" | "unknown" | undefined {
@@ -1175,54 +1195,35 @@ export class RunService {
           message: errorMessage(error),
         });
       });
+      if (interrupted) return;
       const configurationBlocked = ["authentication", "configuration"].includes(
         classification.category,
       );
+      const temporaryCapacityFailure =
+        classification.transient &&
+        ["rate-limit", "provider-capacity"].includes(classification.category);
       if (
-        !interrupted &&
-        (configurationBlocked ||
-          (!(
-            classification.transient &&
-            ["rate-limit", "provider-capacity"].includes(
-              classification.category,
-            )
-          ) &&
-            ![
-              "target_failure",
-              "timeout",
-              "output_limit",
-              "evidence_failure",
-              "evidence_limit",
-              "http_error",
-              "protocol_error",
-              "request_too_large",
-              "response_too_large",
-              "invalid_response",
-              "answer_mapping",
-              "transport_error",
-              "invalid_json",
-              "answer_missing",
-              "submission_rejected",
-              "tool_rejected",
-            ].includes(code)))
-      ) {
-        if (code === "cleanup_failed")
-          this.stopForCleanup(run.id, attempt.id, errorMessage(error));
-        else {
-          const current = this.db.require("run", run.id);
-          if (current.intent !== "cancel")
-            this.db.update("run", {
-              ...current,
-              status: "halting",
-              intent: "halt",
-              error: errorMessage(error),
-              updatedAt: now(),
-            });
-        }
-        for (const active of this.controllers.get(run.id)?.values() ?? [])
-          active.abort(new Error("A fatal execution failure stopped the run."));
-        if (!configurationBlocked) throw error;
+        !configurationBlocked &&
+        (temporaryCapacityFailure || questionFailureCodes.has(code))
+      )
+        return;
+
+      if (code === "cleanup_failed")
+        this.stopForCleanup(run.id, attempt.id, errorMessage(error));
+      else {
+        const current = this.db.require("run", run.id);
+        if (current.intent !== "cancel")
+          this.db.update("run", {
+            ...current,
+            status: "halting",
+            intent: "halt",
+            error: errorMessage(error),
+            updatedAt: now(),
+          });
       }
+      for (const active of this.controllers.get(run.id)?.values() ?? [])
+        active.abort(new Error("A fatal execution failure stopped the run."));
+      if (!configurationBlocked) throw error;
     } finally {
       acceptingEvents = false;
       this.controllers.get(run.id)?.delete(attempt.id);

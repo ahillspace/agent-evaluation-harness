@@ -84,9 +84,20 @@ async function evaluateCode(code: string, serialized?: string) {
       try {
         encode((function(input) { "use strict"; ${code}\n})(JSON.parse(${JSON.stringify(serialized ?? "{}")})))
       } catch (error) {
-        const diagnostic = error !== null && typeof error === "object" && !(error instanceof Error)
-          ? encode(error) : error;
-        throw encode(describe(diagnostic));
+        // A getter or toJSON can itself throw. Format its exception once,
+        // without chasing a chain of failing diagnostic hooks.
+        let message = "The evaluator diagnostic could not be serialized.";
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const diagnostic = error !== null && typeof error === "object" && !(error instanceof Error)
+              ? encode(error) : error;
+            message = describe(diagnostic);
+            break;
+          } catch (secondary) {
+            error = secondary;
+          }
+        }
+        throw encode(message);
       }`,
       "evaluator.js",
       { compileOnly: serialized === undefined },
@@ -98,9 +109,9 @@ async function evaluateCode(code: string, serialized?: string) {
     const handle = result.error ?? result.value;
     // QuickJS getString stops at NUL. Unquote caught diagnostics before
     // measuring them. Engine failures such as syntax errors arrive directly.
+    const encoded = result.error && context.typeof(handle) === "string";
     const raw = handle.consume((value) => context.getString(value));
-    const output: string =
-      result.error && raw.startsWith('"') ? JSON.parse(raw) : raw;
+    const output: string = encoded ? JSON.parse(raw) : raw;
     if (Buffer.byteLength(output) > 64_000)
       throw new Error("Evaluator output exceeds the 64 KB limit.");
     if (result.error) throw new Error(output);

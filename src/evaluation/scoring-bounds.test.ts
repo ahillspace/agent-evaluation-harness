@@ -109,3 +109,28 @@ it.each(["", "Error: "])(
     });
   },
 );
+
+it.each([
+  [
+    String.raw`throw {toJSON(){throw new Error("bad\0value")}}`,
+    "Error: bad\0value",
+  ],
+  [
+    String.raw`throw {get message(){throw "oops\0"+"漢".repeat(30000)}}`,
+    "Evaluator output exceeds the 64 KB limit.",
+  ],
+  [String.raw`throw {toJSON(){throw '"quoted" detail'}}`, '"quoted" detail'],
+  [
+    String.raw`throw Object.defineProperty(new Error(),"message",{get(){throw "bad\0getter"}})`,
+    "bad\0getter",
+  ],
+  [
+    "const bad={toJSON(){throw bad}}; throw bad",
+    "The evaluator diagnostic could not be serialized.",
+  ],
+])(
+  "retains secondary diagnostics under the evaluator byte limit for %s",
+  async (code, explanation) => {
+    expect(await custom(code)).toEqual({ status: "error", explanation });
+  },
+);

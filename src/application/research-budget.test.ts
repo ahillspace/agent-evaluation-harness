@@ -1191,3 +1191,94 @@ it("reports the same target cost that stopped the session across multiple answer
     pending: 0,
   });
 });
+
+it.each([
+  "catalog",
+  "catalog cleanup failure",
+  "version",
+  "session lookup",
+] as const)(
+  "withdraws researcher setup on Pause during %s without hiding cleanup failure",
+  async (stage) => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "research-setup-"));
+    cleanup.push(() => rm(stateDirectory, { force: true, recursive: true }));
+    const runtime = createRuntime({ stateDirectory });
+    cleanup.push(() => runtime.close());
+    vi.spyOn(ConnectionService.prototype, "materialize").mockResolvedValue({
+      env: {},
+      secrets: [],
+      mcp: [],
+    });
+    const lookup = stage === "session lookup";
+    const catalog = stage.startsWith("catalog");
+    const cleanupFailure = stage === "catalog cleanup failure";
+    const commands: string[] = [];
+    const dispatch = vi.fn();
+    vi.spyOn(ProcessSupervisor.prototype, "run").mockImplementation(
+      async (spec) => {
+        if (lookup && spec.args[0] === "--version") return supportedVersion;
+        if (
+          !spec.args.includes("--version") &&
+          !spec.args.includes("--bundled") &&
+          !spec.args.includes("session.get")
+        ) {
+          dispatch();
+          return { ...supportedVersion, timedOut: true };
+        }
+        commands.push(spec.args[0]!);
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 500);
+          spec.signal!.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        if (cleanupFailure && spec.args[0] === "debug") {
+          await new Promise((resolve) => setImmediate(resolve));
+          throw Object.assign(new Error("Setup cleanup failed"), {
+            code: "cleanup_failed",
+          });
+        }
+        if (cleanupFailure) spec.signal!.throwIfAborted();
+        return { ...supportedVersion, interrupted: true, exitCode: null };
+      },
+    );
+    const researcher = vi.fn<RuntimePort["researcher"]>(async () => finish);
+    if (lookup)
+      researcher.mockResolvedValueOnce({ ...finish, control: "continue" });
+    researcher.mockImplementationOnce(runtime.researcher.bind(runtime));
+    const execute = vi.fn(async () => answer);
+    const { app, sessionId } = await start(
+      { researcher, execute },
+      {
+        researcher: {
+          ...agent,
+          harness: catalog ? "codex" : lookup ? "opencode" : "claude",
+        },
+        maxResearcherTurns: lookup ? 2 : 1,
+      },
+      { agent: { ...agent, harness: "claude" } },
+    );
+    await vi.waitFor(() => expect(commands).toHaveLength(catalog ? 2 : 1));
+    await app.execute("research.control", { sessionId, action: "pause" });
+    await app.waitForIdle();
+    const { session } = await app.execute("research.get", { sessionId });
+    expect(dispatch).not.toHaveBeenCalled();
+    if (cleanupFailure) {
+      expect(session.error).toMatch(/cleanup failed/);
+      return;
+    }
+    expect(session.status).toBe("paused");
+    expect(session.researcherInvocations ?? 0).toBe(lookup ? 1 : 0);
+    await app.execute("research.control", { sessionId, action: "resume" });
+    await app.waitForIdle();
+    expect(
+      (await app.execute("research.get", { sessionId })).session.status,
+    ).toBe("completed");
+    expect(execute).toHaveBeenCalledOnce();
+  },
+);

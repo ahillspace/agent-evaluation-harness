@@ -1120,7 +1120,7 @@ class LocalRuntime implements RuntimePort {
         supervisor: this.supervisor,
         command,
         conversationId: input.conversationId,
-        signal: input.signal,
+        signal: admission,
         timeoutMs: input.timeoutMs,
       }))
     )

@@ -49,13 +49,28 @@ export class CodexModelCatalog {
       maxOutputBytes: 8_000_000,
       processLimit: 3,
     };
-    const [exported, version] = await Promise.all([
+    const results = await Promise.allSettled([
       this.supervisor.run({
         ...options,
         args: ["debug", "models", "--bundled"],
       }),
       this.supervisor.run({ ...options, args: ["--version"] }),
     ]);
+    // Drain both commands before settling a withdrawal. A sibling may still
+    // fail cleanup after the first process returns its cancellation reason.
+    for (const result of results) {
+      if (
+        result.status === "rejected" &&
+        result.reason?.code === "cleanup_failed"
+      )
+        throw result.reason;
+    }
+    const [catalogResult, versionResult] = results;
+    if (catalogResult.status === "rejected") throw catalogResult.reason;
+    if (versionResult.status === "rejected") throw versionResult.reason;
+    const exported = catalogResult.value,
+      version = versionResult.value;
+    if (exported.interrupted || version.interrupted) signal?.throwIfAborted();
     if (
       [exported, version].some(
         (result) =>

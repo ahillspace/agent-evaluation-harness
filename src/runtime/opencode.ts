@@ -73,6 +73,7 @@ export async function openCodeConversationExists(input: {
     maxOutputBytes: 128_000,
     processLimit: 5,
   });
+  if (result.interrupted) input.signal.throwIfAborted();
   if (
     result.exitCode !== 0 ||
     result.interrupted ||

@@ -355,13 +355,10 @@ function compareTables(
         actualCount: actual.columns.length,
       },
     );
-  const mapping = gold.columns.map((column, index) =>
-    settings.allowColumnPermutation
-      ? actual.columns.findIndex((candidate) => candidate.name === column.name)
-      : index,
-  );
   const columnsMatch = gold.columns.every((column, index) => {
-    const candidate = actual.columns[mapping[index]!];
+    const candidate = settings.allowColumnPermutation
+      ? actual.columns.find((item) => item.name === column.name)
+      : actual.columns[index];
     return (
       candidate?.name === column.name &&
       (candidate.type === column.type ||
@@ -379,14 +376,14 @@ function compareTables(
     );
   let remainingChecks = gold.rows.length * gold.columns.length + 250_000;
   const matchRow = (left: ObjectValue, right: ObjectValue) =>
-    gold.columns.every((column, index) => {
+    gold.columns.every((column) => {
       if (--remainingChecks < 0)
         throw new Error(
           "Table comparison exceeds the bounded comparison budget. Narrow the result or use more specific checks.",
         );
       return cellMatches(
         left[column.name]!,
-        right[actual.columns[mapping[index]!]!.name]!,
+        right[column.name]!,
         column,
         settings,
       );

@@ -73,6 +73,15 @@ it("uses column-specific rounding and retains row membership", async () => {
     (await grade(expected, [{ name: "B", amount: 12.35 }], policy)).status,
   ).toBe("incorrect");
 });
+it("matches permuted columns by name only when permitted", async () => {
+  const expected = table([{ name: "A", amount: 12 }]);
+  const answer = { ...expected, columns: expected.columns.toReversed() };
+  const policy = settings({ allowColumnPermutation: true });
+  expect((await grade(expected, answer, settings())).status).toBe("incorrect");
+  expect((await grade(expected, answer, policy)).status).toBe("correct");
+  const wrong = { ...answer, rows: [{ name: "A", amount: 13 }] };
+  expect((await grade(expected, wrong, policy)).status).toBe("incorrect");
+});
 it("accepts cutoff alternatives only from a complete ranked pool", async () => {
   const expected = table([
     { name: "A", amount: 10 },

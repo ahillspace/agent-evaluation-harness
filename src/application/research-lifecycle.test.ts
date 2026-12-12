@@ -2,7 +2,8 @@ import { agentSchema } from "../contracts.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { it, expect, afterEach } from "vitest";
+import { it, expect, afterEach, vi } from "vitest";
+import { EvaluationService } from "./evaluations.js";
 import {
   fixtureRuntime,
   fixtureAgent as agent,
@@ -722,3 +723,46 @@ it.each(["maxTotalTokens", "maxCostUsd"] as const)(
     expect((await f.run(baselineRunId)).attempts[0]).toEqual(first);
   },
 );
+
+it("summarizes a completed baseline without scanning scores for every result", async () => {
+  const repetitions = 40;
+  let summary: unknown;
+  const f = await fixture({
+    async researcher({ message }) {
+      summary = JSON.parse(message).baselineRun;
+      return stop;
+    },
+  });
+  const original = EvaluationService.prototype.original;
+  let reads = 0;
+  const spy = vi
+    .spyOn(EvaluationService.prototype, "original")
+    .mockImplementation(function (this: EvaluationService, run) {
+      const score = original.call(this, run);
+      if (score.published)
+        for (const assessment of score.assessments) {
+          const id = assessment.resultId;
+          Object.defineProperty(assessment, "resultId", {
+            get() {
+              reads++;
+              return id;
+            },
+          });
+        }
+      return score;
+    });
+  try {
+    const session = await f.launch({
+      baseline: { ...f.baseline, repetitions },
+    });
+    await f.settled(session.id);
+    expect(summary).toMatchObject({
+      correct: repetitions,
+      judged: repetitions,
+      coverage: 1,
+    });
+    expect(reads).toBeLessThanOrEqual(4 * repetitions);
+  } finally {
+    spy.mockRestore();
+  }
+});

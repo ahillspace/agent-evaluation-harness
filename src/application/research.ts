@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   runStatuses,
   type AgentConfig,
+  type Assessment,
   type Control,
   type Json,
   type ResearchEvidenceRequest,
@@ -480,20 +481,25 @@ export class ResearchService {
     const results = this.db
       .list("result", { runId })
       .filter((result) => eligibleQuestions.has(result.questionId));
-    const assessments = this.evaluations.original(runId).assessments;
     const metric = session.configuration.selectionMetric ?? "deterministic";
-    const jev =
-      metric === "jev"
-        ? this.db
-            .list("jevAssessment", { runId })
-            .filter((item) => item.kind === "original")
-        : [];
+    const assessments = new Map<string, Assessment>();
+    const jev = new Map<string, boolean | undefined>();
+    if (metric === "jev") {
+      for (const item of this.db.list("jevAssessment", { runId })) {
+        if (item.kind !== "original") continue;
+        const key = JSON.stringify([item.resultId, item.attemptId]);
+        if (!jev.has(key)) jev.set(key, jevAnswerVerdict(item));
+      }
+    } else {
+      for (const item of this.evaluations.original(runId).assessments) {
+        const { resultId } = item;
+        if (!assessments.has(resultId)) assessments.set(resultId, item);
+      }
+    }
     let correct = 0,
       judged = 0;
     for (const result of results) {
-      const assessment = assessments.find(
-        (item) => item.resultId === result.id,
-      );
+      const assessment = assessments.get(result.id);
       let verdict: boolean | undefined;
       if (metric === "deterministic") {
         const status = assessment?.deterministic.status;
@@ -508,12 +514,9 @@ export class ResearchService {
           ? undefined
           : (assessment?.judge?.verdict ?? undefined);
       else {
-        const saved = jev.find(
-          (item) =>
-            item.resultId === result.id &&
-            item.attemptId === result.completedAttemptId,
+        verdict = jev.get(
+          JSON.stringify([result.id, result.completedAttemptId]),
         );
-        verdict = jevAnswerVerdict(saved);
       }
       if (verdict !== undefined) judged++;
       if (verdict) correct++;

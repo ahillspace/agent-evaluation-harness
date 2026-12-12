@@ -89,6 +89,8 @@ An assessment or retry becomes the selected score when it finishes unless you pi
 For `runs.assess` with `source` set to `llm`, a supplied judge defaults to enabled.
 An explicitly disabled judge is rejected before any model call.
 Saved Jev assessments, previews and retries use the Run timeout even after the original research session ends.
+A Jev response with duplicate JSON names is preserved as redacted text and rejected without retry.
+Its verdict and usage remain unknown.
 
 Closing a dialog or browser does not cancel work already admitted by the engine.
 If the browser cannot confirm a saved score or a retry, submit the same request again in the same tab to recover the pass.

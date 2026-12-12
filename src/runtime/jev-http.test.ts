@@ -291,3 +291,39 @@ it.each(["network", "missing_usage"])(
     }
   },
 );
+
+it.each([
+  [200, '{"answer":{"choice":"incorrect","choice":"acceptable"}}'],
+  [
+    200,
+    '{"usage":{"input_tokens":53,"input_\\u0074okens":0,"output_tokens":2}}',
+  ],
+  [400, '{"error":{"code":"other","code":"max_tokens_exceeded"}}'],
+  [429, '{"code":"busy","code":"other"}'],
+] as const)(
+  "preserves ambiguous HTTP %i responses without grading, charging known usage or retrying %s",
+  async (status, body) => {
+    const server = await fixture((response) =>
+      response.writeHead(status, { "retry-after": "0" }).end(body),
+    );
+    await expect(
+      invoke(server.endpoint, { retryWithLongContext: true }),
+    ).rejects.toMatchObject({
+      code: "invalid_provider_response",
+      response: body,
+      attempts: [{ status, response: body }],
+      usage: undefined,
+    });
+    expect(server.requests).toHaveLength(1);
+  },
+);
+
+it("redacts both occurrences of credentials in ambiguous responses", async () => {
+  const server = await fixture((response) =>
+    response.end('{"echo":"fixture-secret","echo":"fixture-\\u0073ecret"}'),
+  );
+  await expect(invoke(server.endpoint)).rejects.toMatchObject({
+    code: "invalid_provider_response",
+    response: '{"echo":"[REDACTED]","echo":"[REDACTED]"}',
+  });
+});

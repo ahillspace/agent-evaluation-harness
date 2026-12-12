@@ -10,6 +10,7 @@ import type {
   TargetOutput,
   UsageReport,
 } from "../contracts.js";
+import { hasDuplicateJsonMembers } from "../contracts/json-members.js";
 import { redact } from "./harness.js";
 import { withInvocationDeadline } from "./deadline.js";
 
@@ -49,6 +50,14 @@ function redactDecoded(value: Json, secrets: string[]): Json {
       ]),
     );
   return value;
+}
+// Keep conflicting members visible, including escaped names, without leaking decoded secrets.
+function redactJsonStrings(text: string, secrets: string[]) {
+  return text.replace(/"(?:[^"\\]|\\.)*"/gu, (token) => {
+    const decoded = JSON.parse(token) as string;
+    const safe = redact(decoded, secrets);
+    return safe === decoded ? token : JSON.stringify(safe);
+  });
 }
 async function boundedBody(
   response: Response,
@@ -203,8 +212,13 @@ export async function jevHttp(input: {
             secrets,
           );
           let validJson = true;
+          let duplicate = false;
           try {
-            lastResponse = redactDecoded(JSON.parse(text) as Json, secrets);
+            const parsed = JSON.parse(text) as Json;
+            duplicate = hasDuplicateJsonMembers(text);
+            lastResponse = duplicate
+              ? redactJsonStrings(text, secrets)
+              : redactDecoded(parsed, secrets);
           } catch {
             lastResponse = text;
             validJson = false;
@@ -215,6 +229,11 @@ export async function jevHttp(input: {
             ...(requestId ? { requestId } : {}),
             contextWindow,
           });
+          if (duplicate)
+            throw new JevFailure(
+              "invalid_provider_response",
+              "TypeSafe returned duplicate JSON member names. Inspect the preserved response.",
+            );
           const tokenLimit = tokenLimitResponse(status, lastResponse!);
           const usage = jevReportedUsage(lastResponse!);
           const overload = status === 429 || status === 529;

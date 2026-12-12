@@ -681,7 +681,8 @@ export function validateReference(
   if (
     typed?.type === "numeric" &&
     typed.value_type !== undefined &&
-    !["integer", "decimal"].includes(String(typed.value_type))
+    typed.value_type !== "integer" &&
+    typed.value_type !== "decimal"
   )
     throw new Error("Numeric value_type must be integer or decimal.");
   if (

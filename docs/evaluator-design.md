@@ -104,6 +104,7 @@ Missing hidden ranking keys require a richer reviewed reference or custom evalua
 Targets receive public question text, context, and structural answer formats.
 Typed tables require a table format with the declared column names and types, even with zero rows.
 Typed scalars expose their value type.
+Numeric references accept the string `"integer"` or `"decimal"` for `value_type` and default to decimal when omitted.
 The separate `empty_table` reference state exposes a generic list format and keeps the expected row count private.
 Null references do not expose a forced-null format.
 Expected values, candidate-pool rows, result counts, and private evaluator rules remain unavailable to the target.

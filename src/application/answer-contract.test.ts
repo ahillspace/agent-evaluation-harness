@@ -777,3 +777,24 @@ it("requires public instructions for private JSON list paths before managed laun
     view.scoreSets[0]?.assessments.map((a) => a.deterministic.status),
   ).toEqual(["correct", "correct", "correct"]);
 });
+
+it("rejects array-valued numeric declarations before publication", async () => {
+  const app = await setup();
+  const publish = (value_type: Json) =>
+    app.execute("banks.create", {
+      name: "Amounts",
+      questions: [
+        {
+          id: "q",
+          text: "Amount?",
+          expected: { type: "numeric", value_type, value: 2.5 },
+        },
+      ],
+    });
+  for (const type of [["integer"], ["decimal"]])
+    await expect(publish(type)).rejects.toThrow(/value_type/);
+  expect((await app.execute("workspace.get", {})).banks).toHaveLength(0);
+  await expect(publish("decimal")).resolves.toMatchObject({
+    questions: [{ answerFormat: { valueType: "decimal" } }],
+  });
+});

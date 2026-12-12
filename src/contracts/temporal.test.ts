@@ -24,3 +24,12 @@ it("uses the declared calendar date without guessing timezone intent", () => {
   );
   expect(temporalValue("2024-03-01T00:00:00Z", "date")).toBeUndefined();
 });
+
+it("retains canonical fractions when offsets cross the four-digit year range", () => {
+  expect(temporalValue("0000-01-01T00:00:00.120000+02:00", "datetime")).toBe(
+    "-000001-12-31T22:00:00.120Z",
+  );
+  expect(temporalValue("9999-12-31T23:59:59.000000001-01:00", "instant")).toBe(
+    "+010000-01-01T00:59:59.000000001Z",
+  );
+});

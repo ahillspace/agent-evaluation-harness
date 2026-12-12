@@ -1,5 +1,5 @@
 import type { EvaluatorSettings, Json } from "../contracts.js";
-import { temporalValue } from "../contracts/temporal.js";
+import { parseTemporal, type TemporalMode } from "../contracts/temporal.js";
 import { compareDecimals } from "./decimal.js";
 
 type Row = Record<string, Json>;
@@ -15,15 +15,14 @@ function compareCodePoints(left: string, right: string): number {
   return left.length - right.length;
 }
 
-function temporalRank(value: Json, mode: Parameters<typeof temporalValue>[1]) {
-  const normalized = temporalValue(value, mode)!;
-  if (mode === "date" || mode === "calendar_date") return normalized;
+function temporalRank(value: Json, mode: TemporalMode) {
+  const parsed = parseTemporal(value, mode)!;
+  if (typeof parsed === "string") return parsed;
   // An offset can put the UTC year outside 0000-9999. Use epoch nanoseconds
   // so signed extended years and submillisecond instants keep their order.
-  const [second, fraction] = normalized.slice(0, -1).split(".");
   return (
-    BigInt(Date.parse(`${second}Z`)) * 1_000_000n +
-    BigInt(fraction!.padEnd(9, "0"))
+    BigInt(parsed.milliseconds) * 1_000_000n +
+    BigInt(parsed.fraction.padEnd(9, "0"))
   );
 }
 

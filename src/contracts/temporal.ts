@@ -19,11 +19,10 @@ export const instantTimestamp = new RegExp(
   `^${date}[Tt]${time}(?!-00:00$)${zone}$`,
 );
 
+export type TemporalMode = "date" | "datetime" | "calendar_date" | "instant";
+
 /** Calendar comparisons preserve the written date; instants require a known offset. */
-export function temporalValue(
-  value: Json,
-  mode: "date" | "datetime" | "calendar_date" | "instant",
-): string | undefined {
+export function parseTemporal(value: Json, mode: TemporalMode) {
   if (typeof value !== "string" || value.length > 80) return undefined;
   if (validDate(value))
     return mode === "date" || mode === "calendar_date" ? value : undefined;
@@ -37,8 +36,17 @@ export function temporalValue(
     `${match[1]}T${match[2]}:${match[3]}:${match[4]}${match[6]}`,
   );
   if (!Number.isFinite(milliseconds)) return undefined;
-  const fraction = (match[5] ?? "").replace(/0+$/, "").padEnd(3, "0");
-  return new Date(milliseconds)
+  return { milliseconds, fraction: match[5] ?? "" };
+}
+
+export function temporalValue(
+  value: Json,
+  mode: TemporalMode,
+): string | undefined {
+  const parsed = parseTemporal(value, mode);
+  if (typeof parsed !== "object") return parsed;
+  const fraction = parsed.fraction.replace(/0+$/, "").padEnd(3, "0");
+  return new Date(parsed.milliseconds)
     .toISOString()
     .replace(/\.000Z$/, `.${fraction}Z`);
 }

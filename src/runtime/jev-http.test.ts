@@ -1,5 +1,5 @@
 import { createServer, type ServerResponse } from "node:http";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { jevHttp } from "./jev-http.js";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -163,9 +163,21 @@ it("bounds response streams and honors cancellation and a shared retry deadline"
   const waiting = await fixture((response) =>
     response.writeHead(429, { "retry-after": "10" }).end("{}"),
   );
-  await expect(
-    invoke(waiting.endpoint, { timeoutMs: 40 }),
-  ).rejects.toMatchObject({ code: "timeout" });
+  const deadline = new AbortController();
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockReturnValueOnce(deadline.signal);
+  try {
+    await expect(
+      invoke(waiting.endpoint, {
+        timeoutMs: 40,
+        onRetry: () => queueMicrotask(() => deadline.abort()),
+      }),
+    ).rejects.toMatchObject({ code: "timeout", attempts: [{ status: 429 }] });
+    expect(timeout).toHaveBeenCalledWith(40);
+  } finally {
+    timeout.mockRestore();
+  }
   expect(waiting.requests).toHaveLength(1);
   const controller = new AbortController();
   controller.abort();

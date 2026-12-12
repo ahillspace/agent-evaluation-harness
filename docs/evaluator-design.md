@@ -242,6 +242,7 @@ Omitting the bank revision preserves the run's frozen references.
 Corrected references must belong to the same bank and preserve each evaluated question's ID, text, context, tags, public answer format and authored grading guidance.
 Corrections must also preserve the table ordering rules shown at launch.
 Saved scoring checks that the selected comparison rules work with the chosen references before creating a score.
+For managed answers, deterministic scoring also checks that the frozen submission format can express the required result.
 A failed-question retry checks only its selected slots, even though its manifest preserves the full original question set.
 A published score covers the answers available when rescoring began.
 Later answers require a new score.

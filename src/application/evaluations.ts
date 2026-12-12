@@ -27,6 +27,7 @@ import {
   validateQuestionPolicies,
 } from "./calibration.js";
 import { readEvaluatorDraft } from "./catalog.js";
+import { managedAnswerGuidance } from "./managed-answer.js";
 import { savedTarget } from "../contracts/targets.js";
 import {
   evaluatorEvidenceIssue,
@@ -252,6 +253,21 @@ export class EvaluationService {
         (source !== "jev" || !judgeExcluded(settings, q.id)),
     );
     validateQuestionPolicies(selected, settings);
+    if (
+      source === "deterministic" &&
+      savedTarget(run.manifest).kind === "managed"
+    ) {
+      for (const question of selected) {
+        managedAnswerGuidance(
+          question,
+          {
+            ...settings,
+            ...settings.questionOverrides[question.id],
+          },
+          "rescore",
+        );
+      }
+    }
     if (
       source !== "deterministic" ||
       !selected.some(

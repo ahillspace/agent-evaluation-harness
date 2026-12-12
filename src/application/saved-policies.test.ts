@@ -608,3 +608,80 @@ it("refuses to calibrate or launch activity-dependent custom checks and marks ol
       ?.assessments[0]?.deterministic.status,
   ).toBe("correct");
 });
+
+it("rejects corrected Exact references outside the managed submission format", async () => {
+  const expected = { type: "numeric", value_type: "integer", value: 42 };
+  const bank = await app.execute<"banks.create">("banks.create", {
+    name: "Count",
+    questions: [{ id: "q", text: "Count?", expected }],
+  });
+  const draft = await app.execute<"evaluators.draft">("evaluators.draft", {
+    bankId: bank.bankId,
+    name: "Exact",
+    settings: { mode: "exact", evidenceRequirement: "answer" },
+  });
+  const evaluator = await app.execute("evaluators.publish", {
+    draftId: draft.id,
+  });
+  const { run } = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    agent,
+  });
+  await app.waitForIdle();
+  runtime.execute = async () => ({
+    answer: "42.0",
+    text: "42.0",
+    evidenceScope: "answer-only",
+  });
+  const external = await app.execute("runs.launch", {
+    bankRevisionId: bank.id,
+    target,
+  });
+  await app.waitForIdle();
+  const corrected = await app.execute<"banks.revise">("banks.revise", {
+    bankId: bank.bankId,
+    name: bank.name,
+    questions: [
+      { ...bank.questions[0]!, expected: { ...expected, value: "42.0" } },
+    ],
+  });
+  const basis = {
+    runId: run.id,
+    bankRevisionId: corrected.id,
+    evaluatorRevisionId: evaluator.id,
+  };
+  const invalid = {
+    code: "invalid_input",
+    message: expect.stringMatching(
+      /reference spelling.*managed answer format/i,
+    ),
+  };
+  await expect(
+    app.execute("runs.launch", { bankRevisionId: corrected.id, agent }),
+  ).rejects.toMatchObject(invalid);
+  await expect(app.execute("runs.rescore", basis)).rejects.toMatchObject(
+    invalid,
+  );
+  await expect(
+    app.execute("runs.assess", {
+      ...basis,
+      source: "deterministic",
+      name: "Invalid",
+    }),
+  ).rejects.toMatchObject(invalid);
+  await expect(
+    app.execute("evaluators.preview", {
+      runIds: [run.id],
+      draftId: draft.id,
+      bankRevisionId: corrected.id,
+    }),
+  ).rejects.toMatchObject(invalid);
+  const saved = await app.execute("runs.get", { runId: run.id });
+  expect(saved.scoreSets).toHaveLength(1);
+  expect(saved.assessmentPasses).toHaveLength(1);
+  const allowed = await app.execute("runs.rescore", {
+    ...basis,
+    runId: external.run.id,
+  });
+  expect(allowed.assessments[0]?.deterministic.status).toBe("correct");
+});

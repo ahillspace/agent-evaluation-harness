@@ -104,7 +104,7 @@ function collectionGuidance(
   return `Keep the declared outer format. At ${location}, submit ${encoding}.${wrapping}`;
 }
 
-/** Check managed selection and freeze the corresponding public submission instructions. */
+/** Check the managed submission shape. Only launch requires public pointer instructions. */
 export function managedAnswerGuidance(
   {
     id,
@@ -115,6 +115,7 @@ export function managedAnswerGuidance(
     evaluationGuidance,
   }: Question,
   settings: EvaluatorSettings,
+  phase: "launch" | "rescore" = "launch",
 ): string | undefined {
   if (!format || settings.referenceDisposition === "needs_review") return;
   const value = referenceAnswerValue(expected);
@@ -130,6 +131,7 @@ export function managedAnswerGuidance(
     // such a selector public. Match the complete pointer, never a prefix.
     const pointer = settings.answerPath;
     if (
+      phase === "launch" &&
       format.type === "list" &&
       pointer.indexOf("/", 1) !== -1 &&
       ![text, context, evaluationGuidance].some(

@@ -388,10 +388,6 @@ export function Results({
       )}
       {comparison !== null && (
         <Modal title="Compare saved runs" onClose={() => setComparison(null)}>
-          <p className="subtle">
-            Comparison uses saved evidence. Different question sets or
-            evaluation bases require careful interpretation.
-          </p>
           {comparisonIsCurrent ? (
             <Comparison value={comparison} runs={currentRuns ?? []} />
           ) : (
@@ -517,6 +513,11 @@ export function Comparison({
     );
   return (
     <div className="stack">
+      <p className="subtle">
+        This snapshot shows progress and scores when you chose Compare. Runs on
+        other pages may have changed. Close this window and compare again to see
+        current results.
+      </p>
       <div className={`notice ${value.comparable ? "" : "error"}`}>
         {value.comparable
           ? "These runs share a compatible comparison basis."

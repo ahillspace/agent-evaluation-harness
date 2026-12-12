@@ -351,8 +351,10 @@ Provider conversation continuity failure stops the session instead of opening an
 
 Open **Results**, select 2 to 100 runs across pages, and choose **Compare**.
 Choose each run's saved score deliberately and check the warnings for incomplete runs, missing grades or differences in evaluation settings.
-A comparison shows a snapshot.
-If the current page refreshes with changed progress or coverage for a compared run, close the comparison and compare again.
+A comparison shows a snapshot of progress and scores when you chose **Compare**.
+Runs on other pages can change without updating the snapshot.
+Close the window and choose **Compare** again to refresh all selected runs.
+If the current page refreshes with changed progress or coverage for a compared run, the app hides the outdated scores.
 Open a run from the comparison to inspect the exact score shown there, even if another window has since selected a different score.
 Keep accuracy, coverage, and execution completion visible when choosing a configuration.
 

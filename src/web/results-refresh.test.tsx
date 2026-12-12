@@ -139,3 +139,30 @@ it("allows removal at the comparison limit but blocks adding another run across 
   expect(render(100, "r100")).toContain("disabled");
   expect(render(100, "r0")).not.toContain("disabled");
 });
+it("labels off-page progress as a snapshot and explains how to get fresh scores", () => {
+  const row = comparison.rows[0]!;
+  const live = {
+    ...row,
+    status: "running" as const,
+    total: 2,
+    assessmentPass: {
+      ...row.assessmentPass!,
+      status: "running" as const,
+      coverage: { ...row.assessmentPass!.coverage, eligible: 2 },
+    },
+  };
+  const html = renderToStaticMarkup(
+    <Comparison
+      value={{
+        ...comparison,
+        comparable: false,
+        rows: [live],
+        warnings: ["Some selected runs or assessments are incomplete."],
+      }}
+      runs={[]}
+    />,
+  );
+  expect(html).toContain("1 / 2 judged");
+  expect(html).toContain("snapshot");
+  expect(html).toContain("compare again");
+});

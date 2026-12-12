@@ -1,3 +1,4 @@
+import { CostTotal } from "../contracts/cost.js";
 import type { RunPerformance, UsageReport } from "../contracts.js";
 import type { RunEvidence } from "./runs.js";
 import { savedTarget } from "../contracts/targets.js";
@@ -9,6 +10,7 @@ export function aggregateUsage(reports: UsageReport[]) {
   const field = (
     key: "inputTokens" | "outputTokens" | "cachedInputTokens" | "costUsd",
   ) => {
+    const charges = key === "costUsd" ? new CostTotal() : undefined;
     let total = 0,
       reported = 0,
       missing = 0,
@@ -16,13 +18,15 @@ export function aggregateUsage(reports: UsageReport[]) {
     for (const report of reports) {
       const value = report.usage?.[key];
       if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        total += value;
+        if (charges) charges.add(value);
+        else total += value;
         reported++;
       } else if (report.pending) pending++;
       else missing++;
     }
+    const subtotal = charges ? (charges.value() ?? null) : total;
     return {
-      value: reported || reports.length === 0 ? total : null,
+      value: reported || reports.length === 0 ? subtotal : null,
       coverage: { reported, missing, pending },
     };
   };

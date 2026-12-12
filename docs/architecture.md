@@ -336,6 +336,7 @@ Recovery reads at most 4,096 usage events and 1 MiB per attempt, with a 1,000-en
 Research admission retains exact historical OpenCode subtotals for up to 128 runs once their pre-v6 attempts have all settled.
 New attempts on a resumed run count separately from that fixed subtotal.
 Missing or inconsistent breakdowns remain unreported, and sealed evidence is never rewritten.
+Performance reports sum known decimal charges using the same arithmetic as research spending checks.
 Strict budget accounting remains separate from partial display totals.
 The run metric catalog is projected only for one Run's detail, through `runs.get` and `runs.observe`, so lists and comparisons never read transcripts.
 The runtime's `summarizeActivity` port reads one sealed provider transcript into provider-neutral token classes, per-call prompt classes, and tool calls; it starts no process.

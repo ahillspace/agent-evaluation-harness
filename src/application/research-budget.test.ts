@@ -1169,3 +1169,25 @@ it("reuses the exact historical subtotal beyond the detail cache and counts late
   // Four out of 1,004 attempts fall outside the bounded detail cache.
   expect(replay).toHaveBeenCalledTimes(4);
 });
+
+it("reports the same target cost that stopped the session across multiple answers", async () => {
+  const { app, session, runId } = await launch(
+    {
+      execute: async ({ question }) => ({
+        ...answer,
+        usage: { ...usage, costUsd: question.id === "q0" ? 0.1 : 0.7 },
+      }),
+    },
+    { maxCostUsd: 0.8 },
+    {},
+    2,
+  );
+  expect(session.stopReason).toBe("Cost budget reached.");
+  const view = await app.execute("runs.get", { runId });
+  expect(view.performance?.target.costUsd).toBe(0.8);
+  expect(view.performance?.target.reporting?.costUsd).toEqual({
+    reported: 2,
+    missing: 0,
+    pending: 0,
+  });
+});

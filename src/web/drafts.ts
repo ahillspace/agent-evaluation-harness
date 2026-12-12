@@ -508,8 +508,15 @@ export function restoreSetup(source: Blueprint | RunRecord): SetupDraft {
   const value = "manifest" in source ? source.manifest : source;
   const target = savedTarget(value);
   const agent = target.kind === "managed" ? target.agent : undefined;
+  const defaults = initialSetup();
+  const connections = agent?.connections ?? [];
+  const tableau = connections.find((item) => item.provider === "tableau");
+  const provider = connections.find((item) => item.provider !== "tableau");
+  const judgeProvider = value.judge.agent?.connections.find(
+    (item) => item.provider !== "tableau",
+  );
   return {
-    ...initialSetup(),
+    ...defaults,
     targetKind: target.kind,
     externalTarget: target.kind === "external" ? target : undefined,
     judgeEvidenceRequirement: value.judge.evidenceRequirement,
@@ -525,22 +532,14 @@ export function restoreSetup(source: Blueprint | RunRecord): SetupDraft {
       : {}),
     harness: agent?.harness ?? "codex",
     model: agent?.model ?? "",
-    prompt: agent?.systemPrompt ?? initialSetup().prompt,
+    prompt: agent?.systemPrompt ?? defaults.prompt,
     settings: JSON.stringify(agent?.settings ?? {}, null, 2),
     ...toolFields(agent?.tools ?? []),
-    connectionId:
-      agent?.connections.find((item) => item.provider === "tableau")
-        ?.connectionId ?? "",
-    resourceId:
-      agent?.connections.find((item) => item.provider === "tableau")
-        ?.resourceId ?? "",
-    providerConnectionId:
-      agent?.connections.find((item) => item.provider !== "tableau")
-        ?.connectionId ?? "",
-    providerConnectionProvider:
-      agent?.connections.find((item) => item.provider !== "tableau")
-        ?.provider ?? "",
-    originalConnections: agent?.connections ?? [],
+    connectionId: tableau?.connectionId ?? "",
+    resourceId: tableau?.resourceId ?? "",
+    providerConnectionId: provider?.connectionId ?? "",
+    providerConnectionProvider: provider?.provider ?? "",
+    originalConnections: connections,
     repetitions: value.repetitions,
     timeoutSeconds: value.limits.timeoutMs / 1000,
     concurrency: value.limits.concurrency,
@@ -553,18 +552,14 @@ export function restoreSetup(source: Blueprint | RunRecord): SetupDraft {
           model: value.jevJudge.model,
           profileRevisionId: value.jevJudge.profile.id,
         }
-      : initialSetup().jevSelection,
+      : defaults.jevSelection,
     judge: value.judge.enabled,
     judgeHarness: value.judge.agent?.harness ?? "codex",
     judgeModel: value.judge.agent?.model ?? "",
     judgeInstructions: value.judge.instructions,
     judgeSettings: JSON.stringify(value.judge.agent?.settings ?? {}, null, 2),
-    judgeProviderConnectionId:
-      value.judge.agent?.connections.find((item) => item.provider !== "tableau")
-        ?.connectionId ?? "",
-    judgeProviderConnectionProvider:
-      value.judge.agent?.connections.find((item) => item.provider !== "tableau")
-        ?.provider ?? "",
+    judgeProviderConnectionId: judgeProvider?.connectionId ?? "",
+    judgeProviderConnectionProvider: judgeProvider?.provider ?? "",
   };
 }
 

@@ -1,5 +1,6 @@
 import {
   createServer,
+  ClientRequest,
   type Server,
   type IncomingMessage,
   type ServerResponse,
@@ -218,6 +219,55 @@ describe("HTTP target invocation", () => {
       executeHttpTarget({ ...input(url), timeoutMs: 30 }),
     ).rejects.toMatchObject({ code: "timeout", remoteCompletion: "unknown" });
   });
+  it.each(["late checkpoint", "late event", "failed event"])(
+    "orders the checkpoint, POST and dispatch event with a %s",
+    async (stall) => {
+      const url = await endpoint((_request, response) => {
+        response.end('{"answer":42}');
+      });
+      const end = vi.spyOn(ClientRequest.prototype, "end");
+      const before = performance.now();
+      const clock = vi.spyOn(performance, "now").mockReturnValue(before);
+      const events: string[] = [];
+      let submittedAtCheckpoint = -1;
+      let submittedAtEvent = -1;
+      try {
+        await expect(
+          executeHttpTarget({
+            ...input(url),
+            async onDispatch() {
+              submittedAtCheckpoint = end.mock.calls.length;
+              if (stall === "late checkpoint")
+                clock.mockReturnValue(before + 5000);
+            },
+            onEvent(event) {
+              events.push(event.type);
+              submittedAtEvent = end.mock.calls.length;
+              if (stall === "failed event")
+                throw new Error("Event write failed");
+              clock.mockReturnValue(before + 5000);
+            },
+          }),
+        ).rejects.toMatchObject({
+          code: stall === "failed event" ? "transport_error" : "timeout",
+          remoteCompletion:
+            stall === "late checkpoint" ? "not-dispatched" : "unknown",
+        });
+        expect(submittedAtCheckpoint).toBe(0);
+        if (stall === "late checkpoint") {
+          expect(end).not.toHaveBeenCalled();
+          expect(events).toEqual([]);
+        } else {
+          expect(submittedAtEvent).toBe(1);
+          expect(end).toHaveBeenCalledTimes(1);
+          expect(events).toEqual(["request.dispatched"]);
+          expect(end.mock.instances[0]).toMatchObject({ destroyed: true });
+        }
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
   it("checks elapsed time before reporting success even when timers cannot run", async () => {
     const now = performance.now();
     const events: string[] = [];

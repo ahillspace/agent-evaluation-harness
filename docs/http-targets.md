@@ -65,6 +65,8 @@ No executable mapping scripts are supported.
 
 Pause finishes active requests and stops new admissions.
 Halt and Cancel stop local waiting; they cannot confirm that the remote agent stopped.
+The dispatch event records submission to the HTTP client.
+It does not confirm that the endpoint received the request.
 A dispatched request can have unknown remote completion or an observed response that exceeded the evidence limit.
 Resume requires acknowledgment before sending another attempt that could duplicate remote work.
 The harness never automatically retries a failed request.

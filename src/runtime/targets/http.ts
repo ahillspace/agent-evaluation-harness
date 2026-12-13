@@ -145,16 +145,23 @@ export async function executeHttpTarget(
     checkDeadline();
     await input.onDispatch();
     checkDeadline();
-    dispatched = true;
-    input.onEvent({
-      type: "request.dispatched",
-      message: "Request sent. Remote completion is not yet known.",
-    });
     const response = await postOnce(
       configuration.endpoint,
       headers,
       serialized,
       signal,
+      {
+        checkDeadline,
+        onSubmitted() {
+          dispatched = true;
+          input.onEvent({
+            type: "request.dispatched",
+            message:
+              "Request submitted to the HTTP client. Remote completion is unknown.",
+          });
+          checkDeadline();
+        },
+      },
     );
     httpStatus = response.statusCode;
     if (

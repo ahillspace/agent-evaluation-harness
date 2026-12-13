@@ -10,6 +10,7 @@ export function postOnce(
   headers: Record<string, string>,
   body: string,
   signal: AbortSignal,
+  dispatch?: { checkDeadline(): void; onSubmitted(): void },
 ) {
   const url = new URL(endpoint);
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
@@ -36,7 +37,14 @@ export function postOnce(
       socket.destroy();
       resolve(response);
     });
-    outgoing.end(body);
+    try {
+      dispatch?.checkDeadline();
+      outgoing.end(body);
+      dispatch?.onSubmitted();
+    } catch (error) {
+      outgoing.destroy();
+      reject(error);
+    }
   });
 }
 

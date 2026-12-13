@@ -9,7 +9,7 @@ import {
 } from "../../tests/fixtures/application.js";
 import { createApplication } from "../application/application.js";
 import { createRuntime } from "./index.js";
-import type { ProcessSpec } from "./process-supervisor.js";
+import { ProcessSupervisor, type ProcessSpec } from "./process-supervisor.js";
 
 const run = vi.hoisted(() => vi.fn<(spec: ProcessSpec) => Promise<unknown>>());
 vi.mock("./platform.js", () => ({
@@ -75,7 +75,7 @@ async function fixture() {
     finish = resolve;
   });
   cleanups.push(async () => finish());
-  const start = vi.fn(async (spec: ProcessSpec) => {
+  const start = vi.fn<(spec: ProcessSpec) => Promise<unknown>>(async (spec) => {
     await held;
     spec.signal?.throwIfAborted();
     await writeFile(
@@ -137,6 +137,7 @@ it.each(["pause", "halt", "cancel"] as const)(
       completed: action === "pause" ? 1 : 0,
       failed: 0,
     });
+    expect(stopped.performance?.attempts).toBe(1);
     const waiting = stopped.events.find((e) => e.type === "runtime.waiting")!;
     expect(
       stopped.attempts.filter((a) => a.notDispatched).map((a) => a.id),
@@ -146,6 +147,42 @@ it.each(["pause", "halt", "cancel"] as const)(
       expect((await idle()).progress.completed).toBe(3);
       expect(start).toHaveBeenCalledTimes(3);
     }
+  },
+);
+
+it.each(["pause", "halt", "cancel"] as const)(
+  "excludes an unlaunched process from invocation counts on %s during preparation",
+  async (action) => {
+    const { launch, held, finish, start } = await fixture();
+    const prepare = vi.fn(() => held);
+    const cleanup = vi.fn(async () => {});
+    const spawn = vi.fn(async () => {
+      throw new Error("Unexpected launch");
+    });
+    const supervisor = new ProcessSupervisor({
+      driver: {
+        capabilities: { hardDescendantLimit: false },
+        recover: async () => ({ recovered: 0 }),
+        prepare,
+        launch: spawn,
+        cleanup,
+      },
+    });
+    await supervisor.recover();
+    start.mockImplementation((spec) => supervisor.run(spec));
+    const { control, idle } = await launch(1);
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    await control(action);
+    finish();
+    const stopped = await idle();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(supervisor.activeReservations).toBe(0);
+    await supervisor.close();
+    expect(stopped.performance?.attempts).toBe(0);
+    expect(stopped.attempts).toMatchObject([
+      { status: "interrupted", notDispatched: true },
+    ]);
   },
 );
 

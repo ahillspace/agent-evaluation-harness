@@ -194,10 +194,11 @@ export class ProcessSupervisor {
       }
       try {
         this.requireAdmission();
+        // Halt and Cancel also interrupt execution. Until launch, preserve the admission refusal.
+        spec.admissionSignal?.throwIfAborted();
         if (signal.aborted)
           return stopped(timeout.aborted && signal.reason === timeout.reason);
         if (monotonicMs() - started >= timeoutMs) return stopped(true);
-        spec.admissionSignal?.throwIfAborted();
         spec.beforeAdmission?.();
         return await this.spawnScope(
           { ...spec, signal, timeoutMs },

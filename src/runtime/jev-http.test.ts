@@ -375,6 +375,11 @@ it.each([
   [{ detail: "Expected an integer for input_tokens" }, "invalid_request"],
   [{ detail: "You requested 9000 tokens." }, "invalid_request"],
   ...[
+    "Input exceeds 8192 tokens",
+    "Input tokens must be at most 8192 tokens",
+    "Input exceeds the model's context window",
+    "Request exceeds the token limit",
+    "The context window was exceeded",
     "Input must be less than 8192 tokens",
     "Maximum number of tokens is 8192",
     "The maximum is 8192 tokens",
@@ -387,6 +392,9 @@ it.each([
     "Input must be at most 8192 characters",
   ].map((msg) => [{ detail: [{ msg }] }, "capacity_exceeded"] as const),
   ...[
+    "Model name exceeds 128 characters (10 tokens)",
+    "The request contains 8192 tokens but model name exceeds 256 characters",
+    "Model name must be at most 12 tokens",
     "Model name exceeds the maximum length of 256 characters",
     "The request field model name exceeds 256 characters",
     "Input tokens were 8192",
@@ -416,6 +424,26 @@ it.each([
       message: "Model name exceeds 256 characters. Input contains 8192 tokens.",
     },
     "invalid_request",
+  ],
+  ...[
+    "Model name exceeds 128 characters (10 tokens)",
+    "Model name must be at most 12 tokens",
+    "Input should have at most 12 tokens",
+  ].map(
+    (msg) =>
+      [
+        { detail: [{ loc: ["body", "model"], msg }] },
+        "invalid_request",
+      ] as const,
+  ),
+  [
+    {
+      detail: [
+        { loc: ["body", "model"], msg: "Model name must be at most 12 tokens" },
+        { loc: ["body", "input"], msg: "Input exceeds 8192 tokens" },
+      ],
+    },
+    "capacity_exceeded",
   ],
   [{}, "invalid_request"],
   [{ detail: "Missing model field" }, "invalid_request"],

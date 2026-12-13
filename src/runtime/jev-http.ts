@@ -146,34 +146,39 @@ function tokenLimitResponse(status: number, response: Json): boolean {
 const requestSubject = /^(?:request|input|context|prompt|payload|comparison)$/i;
 
 function capacityMessage(message: string, fieldValidation: boolean) {
-  const exceeds = /\bexceed(?:s|ed|ing)?\b/.test(message);
-  if (/\btoo many tokens?\b/.test(message)) return true;
-  if (exceeds && /\b(?:context|tokens?|capacity)\b/.test(message)) return true;
+  if (fieldValidation) return false;
   if (
+    /\btoo many tokens?\b/.test(message) ||
+    /\bexceed(?:s|ed|ing)? (?:the )?(?:model['’]s )?(?:maximum )?(?:context|token limit|capacity)\b/.test(
+      message,
+    ) ||
+    /\b(?:context (?:window|length)|token limit|capacity) (?:(?:is|was) )?exceeded\b/.test(
+      message,
+    ) ||
     /\b(?:max(?:imum)? (?:context (?:length|window)|number of tokens)|token limit)(?: is| of|:)? \d/.test(
       message,
     )
   )
     return true;
 
+  // A named field can have a length limit even when it is measured in tokens.
+  const subject =
+    /\b(\w+)(?: body| entity)?(?: size| length| tokens?| token count)? (?:is|was|must|should|has|too|exceed(?:s|ed)?)\b/.exec(
+      message,
+    )?.[1];
   const ceiling =
     /\b(?:at most|less than|fewer than|no more than|limited to|up to|maximum(?: of| is|:)?) \d[\d,]* (tokens?|characters?|bytes?)\b/.exec(
       message,
     );
-  if (ceiling?.[1]?.startsWith("token")) return true;
-
-  // A character or byte cap can also describe a single field, such as the
-  // model name. Require the complete input to be the subject of the limit.
-  if (fieldValidation) return false;
-  const subject =
-    /\b(\w+)(?: body| entity)?(?: size| length)? (?:is|was|must|should|has|too|exceed(?:s|ed)?)\b/.exec(
-      message,
-    );
-  if (!subject?.[1] || !requestSubject.test(subject[1])) return false;
+  if (!subject || subject === "maximum")
+    return ceiling?.[1]?.startsWith("token") ?? false;
+  if (!requestSubject.test(subject)) return false;
   return (
     !!ceiling ||
     /\btoo (?:long|large)\b/.test(message) ||
-    (exceeds && /\b(?:length|size|bytes?|characters?)\b/.test(message))
+    /\bexceed(?:s|ed|ing)? (?:the )?(?:maximum )?(?:length|size|\d[\d,]* (?:bytes?|characters?|tokens?))\b/.test(
+      message,
+    )
   );
 }
 

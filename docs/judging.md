@@ -79,7 +79,7 @@ The reference is the answer key for this comparison; reviewing or correcting tha
 Historical evidence-support and reference-quality warnings remain visible with their saved classifications.
 For HTTP 422 responses, capacity errors require a size or token limit diagnostic.
 Explicit token ceilings and size limits on the complete input count as capacity diagnostics, including messages in a validation detail list.
-A field length error or a token count by itself remains a request validation error.
+A field length error remains a request validation error even when the provider includes a token count or measures that field in tokens.
 Only a recognized provider rejection code triggers a larger-context retry.
 Usage fields alone do not change a request validation error into a capacity error.
 Provider and capacity errors remain distinct from incorrect answers.

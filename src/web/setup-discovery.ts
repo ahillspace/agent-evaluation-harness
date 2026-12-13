@@ -22,6 +22,14 @@ const selectionFields = [
   "researcherProviderConnectionId",
 ] as const;
 
+// Older judge requests can include Tableau sites. Preserve their bytes for
+// retries, but only model connections participate in review and discovery.
+function judgeModelConnections(draft: SetupDraft) {
+  return judgeConnections(draft).filter(
+    (binding) => binding.provider !== "tableau",
+  );
+}
+
 // Snapshot only public settings at selection time. A later workspace poll must
 // never replace a reviewed endpoint, including one shared by multiple roles.
 export function captureSelectedConnections(
@@ -43,7 +51,7 @@ export function captureSelectedConnections(
   // unknown settings for the first role, even if it is temporarily disabled.
   const previousBindings = [
     ...targetConnections(previous),
-    ...judgeConnections(previous),
+    ...judgeModelConnections(previous),
     ...researcherConnections(previous),
   ];
   for (const field of changed) {
@@ -85,7 +93,7 @@ export function changedSetupConnections(
   return changedConnections(
     [
       ...(managed ? targetConnections(draft) : []),
-      ...(draft.judge ? judgeConnections(draft) : []),
+      ...(draft.judge ? judgeModelConnections(draft) : []),
       ...(managed && draft.research ? researcherConnections(draft) : []),
     ],
     available,
@@ -135,15 +143,16 @@ export function updateSetupConnection(
       ? { ...draft.reviewedSettings, [connection.id]: connection.settings }
       : draft.reviewedSettings,
     originalConnections: currentBindings(draft.originalConnections, connection),
-    originalJudge: judge?.agent
-      ? {
-          ...judge,
-          agent: {
-            ...judge.agent,
-            connections: currentBindings(judge.agent.connections, connection),
-          },
-        }
-      : judge,
+    originalJudge:
+      judge?.agent && connection.provider !== "tableau"
+        ? {
+            ...judge,
+            agent: {
+              ...judge.agent,
+              connections: currentBindings(judge.agent.connections, connection),
+            },
+          }
+        : judge,
     originalResearcher: researcher
       ? {
           ...researcher,

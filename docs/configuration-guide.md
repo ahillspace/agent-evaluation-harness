@@ -140,6 +140,8 @@ Setup drafts survive navigation and refresh within the same tab and workspace.
 The draft key includes the workspace location.
 Earlier drafts saved under the previous key and drafts from a different workspace copy do not load automatically.
 Review a connection in **Settings** if its public settings changed or an older draft omitted them.
+Setup checks sites used by the target and the model connection used by the judge.
+It skips Tableau sites saved only on an older judge.
 Choose **Use current settings** to refresh the catalog, then check the tool names and model you selected.
 Rotating a credential alone does not require another review.
 Setup refreshes the available models and tools when it detects a rotation and keeps your model ID and selected tools.
@@ -148,7 +150,7 @@ Review the connection in **Settings**, then retry discovery.
 If the launch response is lost, retry the same settings in that tab to reopen the original run or research session.
 Setup keeps a separate retry key for each unconfirmed request and sends no request if it cannot retain the key.
 An older launch that omitted connection settings or included disabled early stopping guidance can report a conflict when retried.
-Setup sends the reviewed connection settings with the original retry key even if the older editor also used a different default judge prompt.
+Setup sends the reviewed connection settings with the original retry key and preserves the saved judge prompt for replay.
 Check **Results** for that run before starting another evaluation.
 A successful launch clears the draft and its matching retry key.
 **Reset** discards the draft and all pending Setup retry keys for this tab and workspace.

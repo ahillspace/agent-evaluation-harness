@@ -384,6 +384,9 @@ it("decodes the parent once for review and leaves unrelated raw evidence out of 
   });
   expect.soft(reviewing(response)).toBe(1);
   expect(reviewed.judgments[0]?.response).toEqual(saved.judgments[0]?.response);
+  const selected = trackDecodes();
+  await app.execute("runs.compare", { runIds: [runId, other.id] });
+  expect(selected(response)).toBe(0);
   const evaluatorRevisionId = manifest.evaluator.id;
   const score = await app.execute("runs.rescore", {
     runId,

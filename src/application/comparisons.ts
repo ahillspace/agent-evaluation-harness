@@ -1,6 +1,10 @@
 import { judgeEvidenceRequirement } from "../contracts/answer-only-judge.js";
 import { countRepetitions } from "../contracts/run-metrics.js";
-import type { CommandInput, RunComparison } from "../contracts.js";
+import type {
+  CommandInput,
+  PassJudgment,
+  RunComparison,
+} from "../contracts.js";
 import { savedTarget } from "../contracts/targets.js";
 import { digest } from "../domain/identity.js";
 import { jevAnswerVerdict } from "../domain/jev-answer.js";
@@ -14,6 +18,25 @@ import { comparisonQuestions } from "./grading-questions.js";
 import { judgeObservationLevel } from "./llm-judge.js";
 import { runPerformance } from "./performance.js";
 import type { RunService } from "./runs.js";
+
+function comparisonJudgment(j: PassJudgment) {
+  const { request, response } = j;
+  const level =
+    request && typeof request === "object" && "observationLevel" in request
+      ? request.observationLevel
+      : undefined;
+  return {
+    resultId: j.resultId,
+    attemptId: j.attemptId,
+    status: j.status,
+    jevAssessmentId: j.jevAssessmentId,
+    hasJudgeEvidence: request !== undefined || response !== undefined,
+    observationLevel:
+      level === "answer-only" || level === "internal-activity"
+        ? level
+        : undefined,
+  } as const;
+}
 
 export function compareRuns(
   input: CommandInput<"runs.compare">,
@@ -100,7 +123,12 @@ export function compareRuns(
     let answerOnlySlots: string[] | undefined;
     let withheldBinaryGrade = false;
     if (pass.status === "completed" && (judge || jevJudge)) {
-      const judgments = db.comparisonJudgments(runId, pass.id);
+      // Recovered coverage and judge policy must use the same judgments.
+      const judgments = pass.judgments
+        ? pass.judgments
+            .filter((j) => j.status !== "excluded")
+            .map(comparisonJudgment)
+        : db.comparisonJudgments(runId, pass.id);
       if (judge) {
         // A human can restore an excluded answer without any judge call.
         const judged = judgments.filter((j) => j.hasJudgeEvidence);

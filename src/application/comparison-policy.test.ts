@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
@@ -74,7 +75,7 @@ async function setup(overrides: Partial<RuntimePort> = {}) {
     app = await open();
     return app;
   }
-  return { app, bank, launch, compare, note, reopen };
+  return { app, bank, launch, compare, note, reopen, dataDirectory };
 }
 
 it("checks a paused review against the displayed parent when the run finishes between polls", async () => {
@@ -591,7 +592,7 @@ it("compares human verdicts and later notes on answers excluded before judging",
   expect((await compare(ids)).comparable).toBe(true);
 });
 
-it("recovers only the pending Jev judgment beside a settled review veto", async () => {
+async function pendingJevOriginal() {
   const second = barrier();
   const { app, launchJev, compare, reopen, calls } = await setupJev(second);
   const ref = await launchJev();
@@ -608,24 +609,48 @@ it("recovers only the pending Jev judgment beside a settled review veto", async 
     response: _response,
     ...first
   } = pending.judgments[0]!;
-  const { resultId, attemptId, evidenceHash } = pending.judgments[1]!;
-  const legacy = measurePass({
-    ...pending,
-    status: "completed",
-    judgments: [
-      { ...first, status: "unjudged", explanation: "Legacy review veto." },
-      {
-        resultId,
-        attemptId,
-        evidenceHash,
-        status: "unjudged",
-        explanation: "Assessment pending.",
-      },
-    ],
+
+  const { resultId, attemptId, evidenceHash, jevAssessmentId } =
+    pending.judgments[1]!;
+  const slot = {
+    resultId,
+    attemptId,
+    evidenceHash,
+    status: "unjudged" as const,
+  };
+  const ids = [ref.runId, control.runId];
+  async function restore(judgments: AssessmentPass["judgments"]) {
+    const reopened = await reopen([
+      measurePass({ ...pending, status: "completed", judgments }),
+    ]);
+    for (const selection of [ref, control])
+      await reopened.execute("runs.select-assessment", selection);
+    return reopened;
+  }
+  return { first, slot, jevAssessmentId, restore, ref, ids, compare, calls };
+}
+
+it("compares a recovered linked Jev classification as a completed grade", async () => {
+  const { first, slot, jevAssessmentId, restore, compare, ids } =
+    await pendingJevOriginal();
+  expect(jevAssessmentId).toBeTruthy();
+  await restore([
+    first,
+    { ...slot, jevAssessmentId, explanation: "No classification returned." },
+  ]);
+  expect(await compare(ids)).toMatchObject({
+    comparable: true,
+    rows: [{ graded: 2 }, { graded: 2 }],
   });
-  const reopened = await reopen([legacy]);
-  for (const selection of [ref, control])
-    await reopened.execute("runs.select-assessment", selection);
+});
+
+it("recovers only the pending Jev judgment beside a settled review veto", async () => {
+  const { first, slot, restore, ref, ids, compare, calls } =
+    await pendingJevOriginal();
+  const reopened = await restore([
+    { ...first, status: "unjudged", explanation: "Legacy review veto." },
+    { ...slot, explanation: "Assessment pending." },
+  ]);
   const recovered = await reopened.execute("runs.assessment", ref);
   expect(recovered.judgments).toMatchObject([
     {
@@ -635,7 +660,6 @@ it("recovers only the pending Jev judgment beside a settled review veto", async 
     },
     { status: "correct", jevAssessmentId: expect.any(String) },
   ]);
-  const ids = [ref.runId, control.runId];
   expect(await compare(ids)).toMatchObject({
     comparable: false,
     rows: [{ graded: 1 }, { graded: 2 }],
@@ -655,3 +679,71 @@ it("recovers only the pending Jev judgment beside a settled review veto", async 
   );
   expect(calls()).toBe(4);
 });
+
+it.each(["request only", "request and response"])(
+  "compares recovered original LLM instructions after restart with %s",
+  async (evidence) => {
+    const failed = evidence === "request only";
+    const { enter, started, release, gate } = barrier();
+    const { app, bank, compare, reopen, dataDirectory } = await setup({
+      judge: async () => {
+        enter();
+        await gate;
+        return { verdict: true };
+      },
+    });
+    async function launchJudge(
+      target: typeof externalTarget | { kind: "managed"; agent: typeof agent },
+    ) {
+      const { run } = await app.execute("runs.launch", {
+        bankRevisionId: bank.id,
+        questionIds: ["a"],
+        target,
+        judge: { enabled: true, agent, evidenceRequirement: "answer" },
+      });
+      return { runId: run.id, passId: "original_llm_" + run.id };
+    }
+    const external = await launchJudge(externalTarget);
+    await started;
+    const db = new DatabaseSync(join(dataDirectory, "workspace.sqlite"));
+    let pending;
+    try {
+      pending = await app.execute("runs.assessment", external);
+      if (failed)
+        db.exec(
+          "CREATE TRIGGER fail_grade BEFORE INSERT ON records WHEN NEW.kind='assessment' BEGIN SELECT RAISE(ABORT,'Fixture grade failure'); END",
+        );
+      release();
+      await app.waitForIdle();
+      if (failed) db.exec("DROP TRIGGER fail_grade");
+    } finally {
+      release();
+      db.close();
+    }
+    const managed = await launchJudge({ kind: "managed", agent });
+    await app.waitForIdle();
+    // Older originals could be sealed before the judge request was copied in.
+    const reopened = await reopen([
+      {
+        ...pending,
+        status: "completed",
+        judgments: pending.judgments.map(({ request: _request, ...j }) => j),
+      },
+    ]);
+    for (const ref of [external, managed])
+      await reopened.execute("runs.select-assessment", ref);
+    const recovered = await reopened.execute("runs.assessment", external);
+    expect(recovered.judgments[0]).toMatchObject({
+      status: failed ? "error" : "correct",
+      request: { observationLevel: "answer-only" },
+    });
+    expect(recovered.judgments[0]?.response !== undefined).toBe(!failed);
+    expect(await compare([external.runId, managed.runId])).toMatchObject({
+      comparable: false,
+      warnings: expect.arrayContaining([
+        expect.stringMatching(/judge policies/),
+      ]),
+      rows: [{ graded: failed ? 0 : 1 }, { graded: 1 }],
+    });
+  },
+);

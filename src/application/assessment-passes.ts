@@ -101,9 +101,11 @@ export function linkedScoreSetId(
   return null;
 }
 
-export function summarizePass(
-  pass: Omit<AssessmentPass, "judgments"> & { judgments?: PassJudgment[] },
-): AssessmentPassSummary {
+type PassMetadata = Omit<AssessmentPass, "judgments"> & {
+  judgments?: PassJudgment[];
+};
+
+export function summarizePass(pass: PassMetadata): AssessmentPassSummary {
   const {
     configuration: _configuration,
     judgments: _judgments,
@@ -777,7 +779,10 @@ export class AssessmentPassService {
       ...(record.usage ? { usage: record.usage } : {}),
     };
   }
-  forComparison(run: RunRecord, input: CommandInput<"runs.compare">) {
+  forComparison(
+    run: RunRecord,
+    input: CommandInput<"runs.compare">,
+  ): PassMetadata | undefined {
     let passId: string;
     if (input.evaluatorRevisionId) {
       const scoreId = this.db.latestPublishedScoreId(

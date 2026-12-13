@@ -32,12 +32,11 @@ process.once("message", (message: { type: string; input: ProcessLaunch }) => {
   const child = spawn(input.executable, input.args, {
     cwd: input.cwd,
     env: input.env,
-    // The reader must survive termination of this entire group, including
-    // descendants that inherited the target's stdout or stderr.
-    stdio: ["pipe", "inherit", "inherit"],
+    // Keep all three pipes between the watchdog and the target. Piping stdin
+    // here can initialize Node's stdout and stderr after spawn, switching the
+    // target's shared descriptors to nonblocking mode.
+    stdio: "inherit",
   });
-  process.stdin.pipe(child.stdin);
-  child.stdin.on("error", () => {});
   child.once("error", () => complete(125));
   child.once("exit", (code) => complete(code ?? 130));
 });

@@ -18,7 +18,7 @@
     "format": "node scripts/format.mjs --write",
     "format:check": "node scripts/format.mjs --check",
     "check:architecture": "node scripts/architecture-check.mjs",
-    "validate": "npm run format:check && npm run check:architecture && npm run typecheck && npm run lint && npm test && npm run build"
+    "validate": "npm run format:check && npm run check:architecture && npm run typecheck && npm run lint && npm test && npm run build && node scripts/check-posix-stdio.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.0",

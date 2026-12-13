@@ -95,15 +95,18 @@ type ClientMessage = {
   method?: string;
   params?: { name?: string; arguments?: Record<string, unknown> };
 };
+function needsExactId(id: unknown) {
+  return typeof id === "number" && !Number.isSafeInteger(id);
+}
 function parseRequest(line: string): ClientMessage {
   if (mode !== "answer") return JSON.parse(line);
   try {
     return JSON.parse(line, wireNumber);
   } catch (error) {
-    // The numeric reviver walks recursively. Recover the envelope only for
-    // an over-depth answer that can never be accepted or sealed.
+    // Only recover an envelope that will be rejected before sealing an answer.
     if (!(error instanceof RangeError)) throw error;
     const request: ClientMessage = JSON.parse(line);
+    if (needsExactId(request.id)) return { id: request.id };
     if (
       (typeof request.id !== "string" && !Number.isSafeInteger(request.id)) ||
       fitsJsonDepth(request.params?.arguments?.answer, answerDepthLimit)
@@ -127,8 +130,8 @@ function readRequest(line: string): ClientMessage | undefined {
   }
   // Any request can receive a local error. Echo its original numeric token,
   // while ordinary connection traffic still forwards the untouched line.
-  if (typeof request.id === "number" && !Number.isSafeInteger(request.id)) {
-    request.id = JSON.parse(line, exactNumber).id;
+  if (needsExactId(request.id)) {
+    request.id = { toJSON: () => numericRequestId(line) };
     if (mode !== "connection" || request.method === "tools/list") {
       failure(request.id, "Use a string or safe integer MCP request ID.");
       return;
@@ -143,14 +146,39 @@ function readRequest(line: string): ClientMessage | undefined {
 }
 
 // Node 22 provides JSON source tokens and rawJSON beyond the ES2023 type library.
+const { rawJSON } = JSON as JSON & { rawJSON(source: string): unknown };
+
+// The line is already valid JSON with a numeric ID. Scan only when replying
+// locally. A reviver would descend recursively into unrelated tool arguments.
+function numericRequestId(line: string) {
+  let depth = 0;
+  let source: string | undefined;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (char === "{" || char === "[") depth++;
+    else if (char === "}" || char === "]") depth--;
+    else if (char === '"') {
+      const start = i;
+      while (++i < line.length && line[i] !== '"') {
+        if (line[i] === "\\") i++;
+      }
+      if (depth !== 1) continue;
+      const number = /^\s*:\s*([0-9.eE+-]+)/u.exec(line.slice(i + 1));
+      // Follow JSON.parse for escaped names and repeated members.
+      if (number && JSON.parse(line.slice(start, i + 1)) === "id")
+        source = number[1];
+    }
+  }
+  if (!source) throw new Error("Missing numeric MCP request ID.");
+  return rawJSON(source);
+}
+
 // Preserve exact numeric limits, defaults and IDs when editing the wire catalog.
 function exactNumber(
   _key: string,
   value: unknown,
   context?: { source: string },
 ) {
-  const rawJSON = (JSON as JSON & { rawJSON: (source: string) => unknown })
-    .rawJSON;
   return typeof value === "number" ? rawJSON(context!.source) : value;
 }
 function filterCatalog(line: string, selected: Set<string>): string {

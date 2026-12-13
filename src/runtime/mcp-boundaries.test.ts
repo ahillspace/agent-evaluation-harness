@@ -282,3 +282,44 @@ it("never forwards an unfiltered catalog for a wide numeric request ID", async (
     expect(JSON.parse(reply!).error.message).toMatch(/ID/);
   });
 }, 30000);
+
+it("forwards nested arguments unchanged and echoes only the top-level numeric ID on local errors", async () => {
+  await withHost(async (dir, run) => {
+    const inner = JSON.stringify({ id: 42, note: '}] "id":91' });
+    const nested = "[".repeat(4000) + inner + "]".repeat(4000);
+    const request = (name: string, id: bigint) =>
+      `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"${name}","arguments":{"id":7,"data":${nested}}},"\\u0069d" : ${id},"meta":{"id":71}}`;
+    const forwarded = request("lookup", 9007199254740993n);
+    const lines = await run(
+      "connection",
+      ["BINDING"],
+      [
+        forwarded,
+        request("hidden", 9007199254740995n),
+        request("lookup", 9007199254740997n),
+      ],
+      {
+        BINDING: JSON.stringify({
+          command: process.execPath,
+          args: ["-e", "process.stdin.pipe(process.stdout)"],
+          tools: ["lookup"],
+          env: {},
+        }),
+        AEH_TOOL_BUDGET: JSON.stringify({ directory: dir, maxTurns: 1 }),
+      },
+    );
+    expect(lines).toContain(forwarded);
+    const [rejection] = await run(
+      "answer",
+      [path.join(dir, "answer.json")],
+      [request("submit_answer", 9007199254740999n)],
+    );
+    expect(rejection).toContain('"id":9007199254740999');
+    expect(lines.find((line) => line.includes("not enabled"))).toContain(
+      '"id":9007199254740995',
+    );
+    expect(lines.find((line) => line.includes("tool call limit"))).toContain(
+      '"id":9007199254740997',
+    );
+  });
+}, 30000);

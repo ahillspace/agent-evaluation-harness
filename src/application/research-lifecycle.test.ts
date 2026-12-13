@@ -300,18 +300,62 @@ it.each([
     expect(calls).toBe(2);
   },
 );
+function capacityRejection() {
+  return Object.assign(new Error("Capacity"), {
+    executionFailure: {
+      category: "provider-capacity",
+      transient: true,
+      retrySafety: "not-started",
+    },
+  });
+}
+
+it.each(["rejected", "completed"])(
+  "resumes a %s target at the invocation ceiling after Pause and restart",
+  async (result) => {
+    const ready = signal(),
+      gate = signal();
+    const researcher = vi.fn(async () => stop);
+    const execute = vi.fn(async () => {
+      ready.resolve();
+      await gate.promise;
+      if (result === "rejected") throw capacityRejection();
+      return { answer: 42, text: "42" };
+    });
+    const f = await fixture({ researcher, execute });
+    const { id, baselineRunId } = await f.launch({ maxTargetInvocations: 1 });
+    await ready.promise;
+    await f.control(id, "pause");
+    gate.resolve();
+    expect((await f.settled(id)).status).toBe("paused");
+    const paused = await f.run(baselineRunId);
+    const rejected = result === "rejected";
+    expect(paused.results[0]?.status).toBe(
+      rejected ? "interrupted" : "completed",
+    );
+    expect(
+      paused.events.filter((e) => e.type === "question.retry.waiting"),
+    ).toHaveLength(rejected ? 1 : 0);
+    await f.restart();
+    await f.control(id, "resume");
+    const final = await f.settled(id);
+    expect(final.stopReason).toBe(
+      rejected ? "Target invocation budget reached." : stop.reason,
+    );
+    expect(execute).toHaveBeenCalledOnce();
+    expect(researcher).toHaveBeenCalledTimes(rejected ? 0 : 1);
+    const { events } = await f.run(baselineRunId);
+    expect(
+      events.filter((e) => e.type === "run.budget.exhausted"),
+    ).toHaveLength(rejected ? 1 : 0);
+  },
+);
 it("resumes a saved child budget halt without reopening admission", async () => {
   const researcher = vi.fn(async () => stop);
   const f = await fixture({
     researcher,
     async execute() {
-      throw Object.assign(new Error("Capacity"), {
-        executionFailure: {
-          category: "provider-capacity",
-          transient: true,
-          retrySafety: "not-started",
-        },
-      });
+      throw capacityRejection();
     },
   });
   const { id, baselineRunId } = await f.launch({ maxTargetInvocations: 1 });

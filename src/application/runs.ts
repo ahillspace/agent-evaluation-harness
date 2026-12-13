@@ -801,7 +801,7 @@ export class RunService {
       if (delay === undefined || this.closing) return;
       const intent = this.db.runIntent(run.id);
       if (intent !== "run" && intent !== "pause") return;
-      if (this.stopForResearchBudget(run)) return;
+      if (intent === "run" && this.stopForResearchBudget(run)) return;
       this.admissionLimits.set(
         run.id,
         Math.max(1, Math.floor((this.admissionLimits.get(run.id) ?? 1) / 2)),

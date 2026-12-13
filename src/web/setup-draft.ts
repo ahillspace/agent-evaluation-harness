@@ -21,6 +21,7 @@ import {
   createLaunch,
   createResearchLaunch,
   initialSetup,
+  needsExactToolName,
   type SetupDraft,
 } from "./drafts.js";
 import {
@@ -291,6 +292,13 @@ export function decodeSetupDraft(value: string | null) {
       },
     });
     const draft = { ...initialSetup(), ...parsed.draft } as SetupDraft;
+    // Older copies joined names with newlines, indistinguishable from manual edits.
+    if (
+      parsed.source &&
+      saved.toolsAsJson === undefined &&
+      needsExactToolName(draft.tools)
+    )
+      draft.toolsAsJson = undefined;
     rejectCredentialSettings(draft);
     return { ...parsed, draft };
   } catch {

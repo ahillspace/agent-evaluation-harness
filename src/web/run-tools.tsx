@@ -1,8 +1,11 @@
+import { useState } from "react";
+import { namedTableauTools } from "../contracts/tableau-settings.js";
 import type { WorkspaceView } from "../contracts.js";
 import {
   additionalTableau,
   hasConnection,
   selectedTools,
+  splitToolNames,
   toolFields,
 } from "./drafts.js";
 import type { SetupDraftProps } from "./setup-types.js";
@@ -24,7 +27,15 @@ export function RunTools({
   discoverTools: () => void;
   reviewRequired?: boolean;
 }) {
+  const [editing, setEditing] = useState(false);
   const selected = selectedTools(draft);
+  const earlier =
+    draft.toolsAsJson === undefined ? splitToolNames(draft.tools) : undefined;
+  const chooseTools = (names: string[]) => {
+    const fields = toolFields(names);
+    set("tools", fields.tools);
+    set("toolsAsJson", fields.toolsAsJson);
+  };
   const connections = workspace.connections.filter(
     (item) => item.provider === "tableau" && item.hasCredentials,
   );
@@ -142,18 +153,59 @@ export function RunTools({
         <ToolCatalog
           tools={discoveredTools}
           selected={selected}
-          onChange={(names) => {
-            const fields = toolFields(names);
-            set("tools", fields.tools);
-            set("toolsAsJson", fields.toolsAsJson);
-          }}
+          onChange={chooseTools}
         />
       )}
       <details
         className="disclosure"
-        open={!discoveredTools.length || !!draft.toolsAsJson}
+        open={editing || !discoveredTools.length || draft.toolsAsJson !== false}
       >
-        <summary>Edit tool names manually</summary>
+        <summary>
+          {earlier ? "Review copied tool names" : "Edit tool names manually"}
+        </summary>
+        {earlier && (
+          <div className="stack">
+            <div>
+              <p className="warning">
+                This older draft could mean one name or a list. Changing the
+                list can start a separate run.
+              </p>
+              <p>
+                To retry a launch after a lost reply, keep the earlier list and
+                all other settings unchanged.
+              </p>
+              <pre className="json-view">{JSON.stringify(earlier)}</pre>
+              {earlier.length > 0 && !namedTableauTools(earlier).length && (
+                <p className="warning">
+                  This list allows every tool, including future tools.
+                </p>
+              )}
+              <button
+                className="button secondary"
+                onClick={() => set("toolsAsJson", false)}
+              >
+                Use earlier list
+              </button>
+            </div>
+            <div>
+              <p>
+                Preserve all characters in one name. You can then edit the JSON
+                array to enter several exact names.
+              </p>
+              <pre className="json-view">{JSON.stringify([draft.tools])}</pre>
+              <button
+                className="button secondary"
+                onClick={() => chooseTools([draft.tools])}
+              >
+                Keep as one name
+              </button>
+            </div>
+            <p className="subtle">
+              Editing the text below uses the earlier format. Commas and line
+              breaks separate names, and surrounding spaces are removed.
+            </p>
+          </div>
+        )}
         {draft.toolsAsJson && (
           <p className={selected ? "subtle" : "warning"}>
             Enter a JSON array of nonempty tool names to preserve punctuation
@@ -176,7 +228,9 @@ export function RunTools({
             aria-invalid={!selected}
             onChange={(event) => {
               set("tools", event.target.value);
-              if (!event.target.value) set("toolsAsJson", false);
+              // Keep the editor open as the checklist returns during a manual edit.
+              if (earlier) setEditing(true);
+              if (earlier || !event.target.value) set("toolsAsJson", false);
             }}
             placeholder="Enter the exact tool names from connection discovery"
           />

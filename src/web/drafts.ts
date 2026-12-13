@@ -45,7 +45,8 @@ export interface SetupDraft {
   prompt: string;
   settings: string;
   tools: string;
-  toolsAsJson?: boolean;
+  // Undefined only for an older copy awaiting a choice of format.
+  toolsAsJson: boolean | undefined;
   connectionId: string;
   resourceId: string;
   providerConnectionId: string;
@@ -104,6 +105,7 @@ export function initialSetup(): SetupDraft {
       "Answer the analytics question using the available tools. Return the answer clearly.",
     settings: "{}",
     tools: "",
+    toolsAsJson: false,
     connectionId: "",
     resourceId: "",
     providerConnectionId: "",
@@ -379,26 +381,35 @@ export function createResearchLaunch(
   });
 }
 
+export const reviewToolNames =
+  "Review the copied allowlist in Tools before starting.";
+
+export function needsExactToolName(name: string) {
+  return name.trim() !== name || /[,\r\n]/u.test(name);
+}
+
 export function toolFields(names: string[]) {
-  const toolsAsJson = names.some(
-    (name) => name.trim() !== name || /[,\r\n]/u.test(name),
-  );
+  const toolsAsJson = names.some(needsExactToolName);
   return {
     toolsAsJson,
     tools: toolsAsJson ? JSON.stringify(names, null, 2) : names.join("\n"),
   };
 }
 
+export function splitToolNames(tools: string) {
+  return tools
+    .split(/[\n,]/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
 export function selectedTools({
   tools,
   toolsAsJson,
 }: SetupDraft): string[] | undefined {
+  if (toolsAsJson === undefined) return undefined;
   if (!tools.trim()) return [];
-  if (!toolsAsJson)
-    return tools
-      .split(/[\n,]/)
-      .map((value) => value.trim())
-      .filter(Boolean);
+  if (!toolsAsJson) return splitToolNames(tools);
   try {
     const names: unknown = JSON.parse(tools);
     if (
@@ -441,6 +452,8 @@ export function createLaunch(
       "A saved Tableau connection is unavailable. Replace or remove it in Tools.",
     );
   const tools = draft.targetKind === "managed" ? selectedTools(draft) : [];
+  if (!tools && draft.toolsAsJson === undefined)
+    throw new Error(reviewToolNames);
   if (!tools)
     throw new Error("In Tools, enter a JSON array of nonempty tool names.");
   if (draft.targetKind === "managed" && tools.length && !draft.connectionId)

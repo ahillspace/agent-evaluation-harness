@@ -299,3 +299,37 @@ it.each([
     /Duplicate JSON/,
   );
 });
+
+it.each(["sales,west", "day\ntwo", " * ", " ", " listing"])(
+  "requires one review for ambiguous tool text %j only in an older copy",
+  async (tools) => {
+    session();
+    const source = "blueprint:b:first";
+    const edited = { ...draft, name: "My edits", tools, connectionId: "site" };
+    const snapshot = (source: string) =>
+      JSON.stringify({
+        version: 1,
+        source,
+        section: "tools",
+        draft: { ...edited, toolsAsJson: undefined },
+      });
+    const manual = decodeSetupDraft(snapshot(""))!.draft;
+    const previous = createLaunch(manual);
+    const key = reserveLaunchKey("w", await launchDigest(previous, source));
+    const copy = decodeSetupDraft(snapshot(source))!.draft;
+    expect(copy).toMatchObject({ tools, name: "My edits" });
+    const reload = (value: typeof copy) =>
+      decodeSetupDraft(encodeSetupDraft(value, "tools", source))!.draft;
+    expect(() => createLaunch(reload(copy))).toThrow(/review.*tools/i);
+    const retry = createLaunch(reload({ ...copy, toolsAsJson: false }));
+    expect(retry).toEqual(previous);
+    expect(reserveLaunchKey("w", await launchDigest(retry, source))).toBe(key);
+    const exact = createLaunch(
+      reload({ ...copy, toolsAsJson: true, tools: JSON.stringify([tools]) }),
+    );
+    expect(exact.target).toMatchObject({ agent: { tools: [tools] } });
+    expect(reserveLaunchKey("w", await launchDigest(exact, source))).not.toBe(
+      key,
+    );
+  },
+);

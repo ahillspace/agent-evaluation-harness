@@ -11,7 +11,7 @@ import {
 import type { RuntimeCatalog, WorkspaceView } from "../contracts.js";
 import { command, navigate, useResource } from "./api.js";
 import { useBankDetail } from "./bank-detail.js";
-import { initialSetup, type SetupDraft } from "./drafts.js";
+import { initialSetup, reviewToolNames, type SetupDraft } from "./drafts.js";
 import { parseToolCatalog } from "./tools.js";
 
 import { AgentSettings } from "./agent-settings.js";
@@ -130,6 +130,7 @@ export function Setup({
     ) &&
     !changed.some((connection) => connection.id === id);
   const managed = draft.targetKind === "managed";
+  const reviewTools = managed && draft.toolsAsJson === undefined;
   const discoverLocal =
     draftReady &&
     workspace.banks.length > 0 &&
@@ -647,13 +648,15 @@ export function Setup({
             </div>
             <footer className="setup-footer">
               <span>
-                {bank
-                  ? `${selectedQuestionIds(draft, bank.questions).length} questions × ${draft.repetitions} repetitions`
-                  : detail.error
-                    ? "Could not load the question bank"
-                    : draft.bankRevisionId
-                      ? "Loading question bank..."
-                      : "Choose a question bank"}
+                {reviewTools
+                  ? reviewToolNames
+                  : bank
+                    ? `${selectedQuestionIds(draft, bank.questions).length} questions × ${draft.repetitions} repetitions`
+                    : detail.error
+                      ? "Could not load the question bank"
+                      : draft.bankRevisionId
+                        ? "Loading question bank..."
+                        : "Choose a question bank"}
               </span>
               <button
                 className="button primary"
@@ -661,6 +664,7 @@ export function Setup({
                   pending ||
                   externalEdit ||
                   reviewExternalSave ||
+                  reviewTools ||
                   targetSaving ||
                   !draftReady ||
                   changed.length > 0 ||

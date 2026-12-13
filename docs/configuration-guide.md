@@ -140,6 +140,12 @@ Other harnesses reject `environment`.
 Setup drafts survive navigation and refresh within the same tab and workspace.
 The draft key includes the workspace location.
 Earlier drafts saved under the previous key and drafts from a different workspace copy do not load automatically.
+Older copies of Runs and blueprints can contain tool names that are hard to distinguish from a list.
+In **Tools**, compare the two previews before launching.
+Choose **Use earlier list** to retry an unanswered launch with the same settings, including names separated by commas or line breaks and trimmed spaces.
+Choose **Keep as one name** to preserve the exact text, then edit the JSON array if you need several exact names.
+Editing the original text directly uses commas and line breaks as separators.
+Changing the selection can start a separate run.
 Review a connection in **Settings** if its public settings changed or an older draft omitted them.
 Setup checks sites used by the target and the model connection used by the judge.
 It skips Tableau sites saved only on an older judge.

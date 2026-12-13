@@ -102,7 +102,15 @@ const metrics: RunMetrics = {
 };
 
 it("leads with outcome, all prompt tokens, output, model calls, answer time, and tool errors", () => {
-  const html = renderToStaticMarkup(<RunMetricsHeadline metrics={metrics} />);
+  const html = renderToStaticMarkup(
+    <RunMetricsHeadline
+      metrics={metrics}
+      score={{
+        name: "Deterministic",
+        coverage: { correct: 106, judged: 160, eligible: 166 },
+      }}
+    />,
+  );
   for (const label of [
     "Correct answers",
     "Input tokens",
@@ -336,7 +344,7 @@ it("shows the displayed score when a finding links to a different pass", () => {
   const html = renderToStaticMarkup(
     <RunMetricsHeadline
       metrics={metrics}
-      pass={{
+      score={{
         name: "Linked",
         coverage: { correct: 2, judged: 2, eligible: 2 },
       }}

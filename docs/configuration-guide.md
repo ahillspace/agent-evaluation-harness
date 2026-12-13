@@ -177,6 +177,8 @@ Use **Summary** for run-level outcomes and performance.
 Execution failures and judge errors remain distinct from incorrect answers.
 
 Choose a named saved score to inspect its judgments and coverage.
+The **Correct answers** count follows the score shown in Observe.
+When a linked score is loading or unavailable, its count stays hidden and other Run metrics remain visible.
 Accuracy is `correct / judged`, where judged means a completed correct-or-incorrect decision.
 Coverage shows how many eligible questions received those judgments.
 Excluded questions, unanswered questions, errors, and abstentions are reported separately.

@@ -127,9 +127,14 @@ export function Observe({
   const passes =
     linkedId && passDetail.data ? [...listed, passDetail.data] : listed;
   const pass = passDetail.data ?? currentPass;
-  const unresolvedLink = !!linkedId && !pass;
+  const linkedScoreStatus =
+    linkedId && !pass
+      ? passDetail.error
+        ? "Unavailable"
+        : "Loading"
+      : undefined;
   const rejectedLink =
-    unresolvedLink &&
+    linkedScoreStatus &&
     passDetail.error &&
     "code" in passDetail.error &&
     (passDetail.error.code === "not_found" ||
@@ -250,15 +255,18 @@ export function Observe({
           </span>
           <RetryFailures view={view} workspaceId={workspace?.workspaceId} />
         </div>
-        <RunMetricsHeadline metrics={view.metrics} pass={pass} />
+        <RunMetricsHeadline
+          metrics={view.metrics}
+          score={pass ?? linkedScoreStatus}
+        />
       </section>
       <AssessmentScores passes={passes} selectedId={pass?.id} />
       <div className="run-score-toolbar">
         <div>
           <span className="field-label">Saved score</span>
-          {unresolvedLink ? (
+          {linkedScoreStatus ? (
             <p role="status">
-              {passDetail.error
+              {linkedScoreStatus === "Unavailable"
                 ? "Linked score unavailable"
                 : "Opening linked score..."}
             </p>

@@ -106,21 +106,22 @@ function UsageMetric({
 const connectionErrors = (errors: RunMetrics["tools"]["errors"]) =>
   errors.validation + errors.authentication + errors.query;
 
-type DisplayedPass = {
-  name: string;
-  coverage: Pick<
-    NonNullable<RunMetrics["outcome"]>,
-    "correct" | "eligible" | "judged"
-  >;
-};
-function outcome(metrics?: RunMetrics, pass?: DisplayedPass) {
-  const counts = pass?.coverage ?? metrics?.outcome;
-  if (!counts) return { value: metrics ? "Not assessed" : "Unknown" };
-  const { correct, eligible, judged } = counts;
-  const name = pass?.name ?? metrics?.outcome?.name;
+type DisplayedScore =
+  | "Loading"
+  | "Unavailable"
+  | {
+      name: string;
+      coverage: Pick<
+        NonNullable<RunMetrics["outcome"]>,
+        "correct" | "eligible" | "judged"
+      >;
+    };
+function outcome(score: DisplayedScore | "Not assessed" | "Unknown") {
+  if (typeof score === "string") return { value: score };
+  const { correct, eligible, judged } = score.coverage;
   return {
     value: `${correct.toLocaleString("en-US")} / ${eligible.toLocaleString("en-US")}`,
-    detail: `${judged.toLocaleString("en-US")} judged · ${name}`,
+    detail: `${judged.toLocaleString("en-US")} judged · ${score.name}`,
   };
 }
 
@@ -141,10 +142,10 @@ function toolErrors(metrics?: RunMetrics) {
 
 export function RunMetricsHeadline({
   metrics,
-  pass,
+  score,
 }: {
   metrics?: RunMetrics;
-  pass?: DisplayedPass;
+  score?: DisplayedScore;
 }) {
   const answers = metrics?.time.answerAfterStartupMs;
   return (
@@ -154,7 +155,10 @@ export function RunMetricsHeadline({
       aria-label="Run metrics"
       tabIndex={0}
     >
-      <Metric label="Correct answers" {...outcome(metrics, pass)} />
+      <Metric
+        label="Correct answers"
+        {...outcome(score ?? (metrics ? "Not assessed" : "Unknown"))}
+      />
       <UsageMetric
         label="Input tokens"
         metric={metrics?.tokens.input}

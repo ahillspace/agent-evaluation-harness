@@ -45,6 +45,19 @@ function render(
     ],
     attempts: [],
     allowedActions: ["halt"],
+    selectedAssessmentPassId: "p",
+    metrics: {
+      outcome: {
+        passId: "p",
+        name: "Live",
+        eligible: 1,
+        judged: 0,
+        correct: 0,
+      },
+      tokens: { input: { value: 123 } },
+      time: { answerAfterStartupMs: { measured: 0 } },
+      reliability: { answered: 0 },
+    },
     assessmentPasses: [
       {
         id: "p",
@@ -104,6 +117,14 @@ it("includes policy exclusions but distinguishes a reviewer's explicit exclusion
   ).toBe(false);
 });
 
+it("withholds the saved count while a linked score loads and keeps run metrics visible", () => {
+  const html = render("completed", "snapshot");
+  expect(html).toContain("Opening linked score...");
+  expect(html).not.toContain("0 judged · Live");
+  expect(html).toContain(">Loading<");
+  expect(html).toContain('title="123"');
+});
+
 it("offers explicit recovery from a rejected score link without showing the sole valid score as selected", async () => {
   const { command } =
     await vi.importActual<typeof import("./api.js")>("./api.js");
@@ -134,6 +155,8 @@ it("offers explicit recovery from a rejected score link without showing the sole
     });
     const html = render("completed", "foreign");
     expect(html).toContain("Unknown score.");
+    expect(html).not.toContain("0 judged · Live");
+    expect(html).toContain(">Unavailable<");
     expect(html).toContain("Open saved score");
     expect(html).not.toContain('aria-label="Saved score"');
     expect(html).not.toContain("Retry score details");

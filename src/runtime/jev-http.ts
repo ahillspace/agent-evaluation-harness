@@ -147,39 +147,45 @@ const requestSubject = /^(?:request|input|context|prompt|payload|comparison)$/i;
 
 function capacityMessage(message: string, fieldValidation: boolean) {
   if (fieldValidation) return false;
+
+  // Identify what is limited before interpreting the units. Even a model
+  // name can have its own token limit.
+  const predicate =
+    /\b(?:is|was|must|should|has|too|exceed(?:s|ed|ing)?)\b/.exec(message);
+  const subject = predicate ? message.slice(0, predicate.index).trim() : "";
+  const noun = /\b(\w+)(?: body| entity)?(?: size| length)?$/.exec(
+    subject,
+  )?.[1];
+  const request = noun !== undefined && requestSubject.test(noun);
+  const measure =
+    /\b(?:tokens?|token (?:count|limit)|context (?:length|window)|capacity)$/.test(
+      subject,
+    );
+  if (noun && !request && !measure && noun !== "maximum") return false;
+
+  const exceeded = /\bexceed(?:s|ed|ing)?\b(.*)/.exec(message)?.[1];
+  if (
+    exceeded !== undefined &&
+    (measure ||
+      /\b(?:tokens?|context|capacity|length|size|bytes?|characters?)\b/.test(
+        exceeded,
+      ))
+  )
+    return true;
   if (
     /\btoo many tokens?\b/.test(message) ||
-    /\bexceed(?:s|ed|ing)? (?:the )?(?:model['’]s )?(?:maximum )?(?:context|token limit|capacity)\b/.test(
-      message,
-    ) ||
-    /\b(?:context (?:window|length)|token limit|capacity) (?:(?:is|was) )?exceeded\b/.test(
-      message,
-    ) ||
     /\b(?:max(?:imum)? (?:context (?:length|window)|number of tokens)|token limit)(?: is| of|:)? \d/.test(
       message,
     )
   )
     return true;
-
-  // A named field can have a length limit even when it is measured in tokens.
-  const subject =
-    /\b(\w+)(?: body| entity)?(?: size| length| tokens?| token count)? (?:is|was|must|should|has|too|exceed(?:s|ed)?)\b/.exec(
-      message,
-    )?.[1];
   const ceiling =
     /\b(?:at most|less than|fewer than|no more than|limited to|up to|maximum(?: of| is|:)?) \d[\d,]* (tokens?|characters?|bytes?)\b/.exec(
       message,
     );
-  if (!subject || subject === "maximum")
-    return ceiling?.[1]?.startsWith("token") ?? false;
-  if (!requestSubject.test(subject)) return false;
-  return (
-    !!ceiling ||
-    /\btoo (?:long|large)\b/.test(message) ||
-    /\bexceed(?:s|ed|ing)? (?:the )?(?:maximum )?(?:length|size|\d[\d,]* (?:bytes?|characters?|tokens?))\b/.test(
-      message,
-    )
-  );
+  return request
+    ? !!ceiling || /\btoo (?:long|large)\b/.test(message)
+    : (ceiling?.[1]?.startsWith("token") ?? false);
 }
 
 // Metering fields and echoed request values do not explain a rejection.
@@ -188,12 +194,15 @@ function capacityDiagnostic(
   fieldValidation = false,
 ): boolean {
   if (typeof value === "string")
-    return value
-      .toLowerCase()
-      .replace(/[_-]/g, " ")
-      .replace(/\s+/g, " ")
-      .split(/[.!?;]/)
-      .some((sentence) => capacityMessage(sentence, fieldValidation));
+    return (
+      value
+        .toLowerCase()
+        .replace(/[_-]/g, " ")
+        .replace(/\s+/g, " ")
+        // Keep a diagnostic about one field separate from an adjacent limit.
+        .split(/[.!?;]|, |\b(?:but|and)\b/)
+        .some((clause) => capacityMessage(clause, fieldValidation))
+    );
   if (Array.isArray(value))
     return value.some((item) => capacityDiagnostic(item, fieldValidation));
   if (!value || typeof value !== "object") return false;

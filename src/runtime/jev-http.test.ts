@@ -375,6 +375,14 @@ it.each([
   [{ detail: "Expected an integer for input_tokens" }, "invalid_request"],
   [{ detail: "You requested 9000 tokens." }, "invalid_request"],
   ...[
+    "Token count exceeds 8192",
+    "Input exceeds the limit of 8192 tokens",
+    "Input length exceeds the allowed number of tokens",
+    "The model’s context window has been exceeded",
+    "Request exceeds available context",
+    "Input has too many tokens",
+    "Model name is too long and input exceeds the context window",
+    "Model name has too many tokens. Input exceeds the token limit of 8192.",
     "Input exceeds 8192 tokens",
     "Input tokens must be at most 8192 tokens",
     "Input exceeds the model's context window",
@@ -392,8 +400,12 @@ it.each([
     "Input must be at most 8192 characters",
   ].map((msg) => [{ detail: [{ msg }] }, "capacity_exceeded"] as const),
   ...[
+    "Model name has too many tokens",
+    "Model name exceeds the token limit of 12",
     "Model name exceeds 128 characters (10 tokens)",
     "The request contains 8192 tokens but model name exceeds 256 characters",
+    "The request has 8192 tokens but model name exceeds 256 characters",
+    "Input is invalid, model name exceeds the token limit of 12",
     "Model name must be at most 12 tokens",
     "Model name exceeds the maximum length of 256 characters",
     "The request field model name exceeds 256 characters",
@@ -466,6 +478,7 @@ it.each([
     ).rejects.toMatchObject({
       code,
       response: body,
+      attempts: [{ status: 422, response: body, contextWindow: "standard" }],
       usage: { inputTokens: 123, outputTokens: 4 },
     });
     expect(server.requests).toHaveLength(1);

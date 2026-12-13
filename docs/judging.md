@@ -78,7 +78,8 @@ Historical insufficient-evidence classifications remain unjudged; new requests o
 The reference is the answer key for this comparison; reviewing or correcting that key is a separate bank-authoring action.
 Historical evidence-support and reference-quality warnings remain visible with their saved classifications.
 For HTTP 422 responses, capacity errors require a size or token limit diagnostic.
-Explicit token ceilings and size limits on the complete input count as capacity diagnostics, including messages in a validation detail list.
+The judge checks which part of the request each limit applies to, including when a provider lists several validation errors.
+An exceeded context window, token count limit or complete input size limit counts as a capacity diagnostic.
 A field length error remains a request validation error even when the provider includes a token count or measures that field in tokens.
 Only a recognized provider rejection code triggers a larger-context retry.
 Usage fields alone do not change a request validation error into a capacity error.

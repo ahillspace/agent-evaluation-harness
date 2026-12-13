@@ -57,12 +57,37 @@ export function supportedEvaluatorSettings(
   return evaluatorEvidenceIssue(effective, observation) ? undefined : effective;
 }
 
+// An older cancellation could freeze the aggregate before a grade was saved.
+// Keep captured grades and fill only gaps for the same sealed answers.
+function originalAssessments<T extends Assessment>(
+  results: ResultRecord[],
+  captured: T[],
+  load: () => T[],
+) {
+  const missing = new Map<string, string>();
+  for (const result of results)
+    if (result.status === "completed" && result.completedAttemptId)
+      missing.set(result.id, result.completedAttemptId);
+  const assessments: T[] = [];
+  function include(grades: T[]) {
+    for (const grade of grades) {
+      if (missing.get(grade.resultId) !== grade.attemptId) continue;
+      assessments.push(grade);
+      missing.delete(grade.resultId);
+    }
+  }
+  include(captured);
+  if (missing.size) include(load());
+  return { assessments, complete: missing.size === 0 };
+}
+
 export class EvaluationService {
   constructor(private readonly db: Database) {}
-  summaries(run: RunRecord): ScoreSetSummary[] {
+  summaries(run: RunRecord, results: ResultRecord[]): ScoreSetSummary[] {
     const runId = run.id;
     const saved = this.db.scoreSetSummaries(runId);
-    if (!saved.some((scores) => scores.kind === "original")) {
+    let original = saved.find((scores) => scores.kind === "original");
+    if (!original) {
       const {
         settings: _settings,
         calibration,
@@ -80,16 +105,22 @@ export class EvaluationService {
             }
           : {}),
       };
-      saved.unshift({
+      original = {
         id: originalScoreSetId(runId),
         runId,
         evaluator,
         createdAt: run.createdAt,
         kind: "original",
         published: false,
-        assessments: this.db.assessmentSummaries(runId),
-      });
+        assessments: [],
+      };
+      saved.unshift(original);
     }
+    original.assessments = originalAssessments(
+      results,
+      original.assessments,
+      () => this.db.assessmentSummaries(runId),
+    ).assessments;
     return saved;
   }
   async recover(): Promise<void> {
@@ -168,26 +199,35 @@ export class EvaluationService {
           },
     };
   }
-  original(input: string | RunRecord): ScoreSet {
+  original(input: string | RunRecord, results?: ResultRecord[]): ScoreSet {
+    return this.readOriginal(input, results).score;
+  }
+  private readOriginal(input: string | RunRecord, results?: ResultRecord[]) {
     const runId = typeof input === "string" ? input : input.id;
     const saved = this.db.get("scoreSet", originalScoreSetId(runId));
-    if (saved) return saved;
+    const { assessments, complete } = originalAssessments<Assessment>(
+      results ?? this.db.list("result", { runId }),
+      saved?.assessments ?? [],
+      () => this.db.list("assessment", { runId }),
+    );
+    if (saved) return { score: { ...saved, assessments }, complete };
     const run =
       typeof input === "string" ? this.db.require("run", input) : input;
-    return {
+    const score: ScoreSet = {
       id: originalScoreSetId(runId),
       runId,
       evaluator: run.manifest.evaluator,
       createdAt: run.createdAt,
       kind: "original",
-      assessments: this.db.list("assessment", { runId }),
+      assessments,
       published: false,
     };
+    return { score, complete };
   }
   sealOriginal(runId: string): void {
-    const original = this.original(runId);
-    if (original.published) return;
-    this.db.insert("scoreSet", { ...original, published: true }, true);
+    const { score, complete } = this.readOriginal(runId);
+    if (score.published || !complete) return;
+    this.db.insert("scoreSet", { ...score, published: true }, true);
   }
   async rescore(
     runId: string,
@@ -447,6 +487,7 @@ export class EvaluationService {
         "invalid_input",
         "This score set belongs to a different run.",
       );
+    if (scores.kind === "original") return this.original(runId);
     if (scores.published) return scores;
     // A preview can predate validation changes and later answers in the same run.
     const captured = new Map(
@@ -491,11 +532,8 @@ export class EvaluationService {
         result.id,
         result.completedAttemptId,
       );
-      // Before the original score is sealed, its assessments are saved individually.
-      if (
-        included === undefined &&
-        input.scoreSetId === originalScoreSetId(input.runId)
-      )
+      // Individual grades can also complete an older, prematurely sealed original.
+      if (!included && input.scoreSetId === originalScoreSetId(input.runId))
         included = this.db.hasAssessment(result.id, result.completedAttemptId);
       if (included === undefined)
         throw new AppError(

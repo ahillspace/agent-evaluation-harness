@@ -659,7 +659,7 @@ export class AssessmentPassService {
     const assessments: Assessment[] = !missing.length
       ? []
       : details || terminal
-        ? this.evaluations.original(run).assessments
+        ? this.evaluations.original(run, evidence.results).assessments
         : (read?.scoreSets?.find((score) => score.kind === "original")
             ?.assessments ?? this.db.assessmentSummaries(runId));
     const original = new Map(assessments.map((a) => [a.resultId, a]));

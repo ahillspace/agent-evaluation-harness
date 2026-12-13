@@ -243,3 +243,130 @@ it("seals launch-time judge evidence in the original score and recovers a pre-se
   await check();
   expect(runtime.judge).toHaveBeenCalledTimes(1);
 });
+
+it.each([false, true])(
+  "recovers grades after cancelling a sibling during a failed write (legacy score %s)",
+  async (legacy) => {
+    const db = raw();
+    const target = vi
+      .spyOn(runtime, "execute")
+      .mockImplementation(async ({ repetition, signal }) => {
+        if (repetition === 2)
+          await new Promise<never>((_, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), {
+              once: true,
+            });
+          });
+        return { answer: 42, text: "42" };
+      });
+    try {
+      db.exec(`CREATE TRIGGER fail_grade BEFORE INSERT ON records WHEN NEW.kind='assessment'
+             BEGIN SELECT RAISE(ABORT,'Grade write failed'); END`);
+      const { run } = await app.execute<"runs.launch">("runs.launch", {
+        agent,
+        bankRevisionId,
+        judge,
+        repetitions: 2,
+        limits: { concurrency: 2 },
+      });
+      const runId = run.id;
+      await vi.waitFor(() => {
+        expect(target).toHaveBeenCalledTimes(2);
+        expect(runtime.judge).toHaveBeenCalledTimes(1);
+      });
+      await app.execute("runs.control", { runId, action: "cancel" });
+      await app.waitForIdle();
+      db.exec("DROP TRIGGER fail_grade");
+      const scoreId = "original_" + runId;
+      const bytes = () =>
+        db
+          .prepare("SELECT value FROM records WHERE kind='scoreSet' AND id=?")
+          .get(scoreId)?.value;
+      if (legacy) {
+        db.prepare(
+          "INSERT OR IGNORE INTO records(kind,id,value) VALUES('scoreSet',?,?)",
+        ).run(
+          scoreId,
+          JSON.stringify({
+            id: scoreId,
+            runId,
+            evaluator: run.manifest.evaluator,
+            createdAt: run.createdAt,
+            kind: "original",
+            published: true,
+            assessments: [],
+          }),
+        );
+      } else expect.soft(bytes()).toBeUndefined();
+      const original = bytes();
+      const revision = await app.execute("banks.revise", {
+        bankId: run.manifest.bank.bankId,
+        name: "New key",
+        questions: [{ id: "q", text: "Question", expected: 43 }],
+      });
+      const alternate = await app.execute("runs.rescore", {
+        runId,
+        evaluatorRevisionId: run.manifest.evaluator.id,
+        bankRevisionId: revision.id,
+        publish: true,
+      });
+      const passId = "original_deterministic_" + runId;
+      await app.execute("runs.select-assessment", { runId, passId });
+      for (let i = 0; i < 2; i++) {
+        await app.close();
+        app = await open();
+        const view = await app.execute("runs.get", { runId });
+        expect(view.run.status).toBe("cancelled");
+        expect(view.scoreSets.find((s) => s.id === scoreId)).toMatchObject({
+          published: true,
+          assessments: [{ deterministic: { status: "correct" } }],
+        });
+        expect(
+          view.scoreSets.find((s) => s.id === alternate.id)?.assessments[0]
+            ?.deterministic.status,
+        ).toBe("incorrect");
+        expect((await app.execute("runs.list", {})).runs[0]).toMatchObject({
+          graded: 1,
+          accuracy: 1,
+          selectedAssessmentPassId: passId,
+        });
+        const pass = await app.execute("runs.export-assessment", {
+          runId,
+          passId,
+        });
+        expect(pass.status).toBe("completed");
+        expect(pass.judgments.map((j) => j.status)).toEqual([
+          "correct",
+          "unjudged",
+        ]);
+        const llm = await app.execute("runs.export-assessment", {
+          runId,
+          passId: "original_llm_" + runId,
+        });
+        expect(llm.judgments.map((j) => j.status)).toEqual([
+          "error",
+          "unjudged",
+        ]);
+        const score = await app.execute("runs.publish-score", {
+          runId,
+          scoreSetId: scoreId,
+        });
+        expect(score.assessments[0]?.attemptId).toBe(
+          pass.judgments[0]?.attemptId,
+        );
+        if (legacy) expect(bytes()).toBe(original);
+      }
+      const [completed] = (await app.execute("runs.get", { runId })).results;
+      await app.execute("runs.review", {
+        runId,
+        scoreSetId: scoreId,
+        resultId: completed!.id,
+        verdict: true,
+      });
+      expect(target).toHaveBeenCalledTimes(2);
+      expect(runtime.judge).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
+  },
+);

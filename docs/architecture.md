@@ -93,6 +93,7 @@ The ownership file contains no product records.
 
 Run startup reconciles unfinished attempts before admitting work.
 It also recovers missing deterministic assessments from sealed completed answers without another target or judge call.
+The original score set waits for an assessment for each completed attempt, even when the Run is cancelled.
 A terminal Run's original pass stays provisional until the eligible answers have their assessment outcomes.
 Reads reconcile older prematurely sealed originals with recovered grades while preserving their stored bytes and the selected pass.
 Evidence finalization uses a staging file and an atomic rename before saving its hash in SQLite.

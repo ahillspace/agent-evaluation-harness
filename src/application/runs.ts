@@ -392,7 +392,7 @@ export class RunService {
     const events = includeEvents
       ? this.db.events({ runId }, cursor, { summary: true, limit: 200 })
       : [];
-    const scoreSets = this.evaluation.summaries(run);
+    const scoreSets = this.evaluation.summaries(run, results);
     const parent = run.researchSessionId
       ? this.db.researchController(run.researchSessionId)
       : undefined;

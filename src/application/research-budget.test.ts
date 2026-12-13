@@ -1192,6 +1192,121 @@ it("reports the same target cost that stopped the session across multiple answer
   });
 });
 
+it.each(["initialize", "tools/list", "cleanup failure"])(
+  "withdraws Bedrock evidence setup on Pause during %s",
+  async (stage) => {
+    const stateDirectory = await mkdtemp(join(tmpdir(), "bedrock-setup-"));
+    cleanup.push(() => rm(stateDirectory, { force: true, recursive: true }));
+    const runtime = createRuntime({ stateDirectory });
+    cleanup.push(() => runtime.close());
+    vi.spyOn(ConnectionService.prototype, "materialize").mockResolvedValue({
+      env: { AWS_BEARER_TOKEN_BEDROCK: "fixture-token" },
+      secrets: [],
+      mcp: [],
+    });
+    const release = vi.fn();
+    const waiting = vi.fn<(signal: AbortSignal) => void>();
+    let finishSetup!: () => void;
+    const setup = new Promise<void>((resolve) => {
+      finishSetup = resolve;
+    });
+    vi.spyOn(ProcessSupervisor.prototype, "reserve").mockResolvedValue({
+      release,
+      async run(spec) {
+        if (stage === "tools/list")
+          spec.onLine!(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              result: {
+                protocolVersion: "2025-03-26",
+                capabilities: { tools: {} },
+                serverInfo: { name: "fixture", version: "1" },
+              },
+            }),
+            (line) => {
+              if (line.includes("tools/list")) waiting(spec.signal!);
+            },
+          );
+        else waiting(spec.signal!);
+        await setup;
+        const interrupted = spec.signal!.aborted;
+        if (stage === "cleanup failure")
+          throw Object.assign(new Error("Cleanup failed"), {
+            code: "cleanup_failed",
+          });
+        return {
+          ...supportedVersion,
+          interrupted,
+          timedOut: !interrupted,
+          exitCode: null,
+        };
+      },
+    });
+    const researcher = vi
+      .fn<RuntimePort["researcher"]>(async () => finish)
+      .mockImplementationOnce(runtime.researcher.bind(runtime));
+    const { app, sessionId, dataDirectory } = await start(
+      { researcher },
+      {
+        researcher: {
+          ...agent,
+          harness: "bedrock",
+          connections: [
+            {
+              provider: "amazon-bedrock",
+              connectionId: "fixture",
+              settings: { region: "us-east-1", baseUrl: "http://127.0.0.1:1" },
+              credentialFields: ["apiKey"],
+            },
+          ],
+        },
+        maxResearcherTurns: 1,
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(waiting).toHaveBeenCalledOnce());
+      await app.execute("research.control", { sessionId, action: "pause" });
+      expect(waiting.mock.calls[0]![0].aborted).toBe(true);
+      expect(release).not.toHaveBeenCalled();
+    } finally {
+      finishSetup();
+    }
+    await app.waitForIdle();
+    const { session } = await app.execute("research.get", { sessionId });
+    expect(release).toHaveBeenCalledOnce();
+    if (stage === "cleanup failure") {
+      expect(session.error).toMatch(/cleanup could not be confirmed/);
+      return;
+    }
+    expect(session.status).toBe("paused");
+    expect(session.researcherInvocations ?? 0).toBe(0);
+    expect(session.turns).toHaveLength(0);
+    const saved = new DatabaseSync(join(dataDirectory, "workspace.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      expect(
+        saved
+          .prepare(
+            "SELECT json_type(value, '$.pendingTurn') AS pending FROM records WHERE kind='research' AND id=?",
+          )
+          .get(sessionId),
+      ).toEqual({ pending: null });
+    } finally {
+      saved.close();
+    }
+    await app.execute("research.control", { sessionId, action: "resume" });
+    await app.waitForIdle();
+    expect(
+      (await app.execute("research.get", { sessionId })).session,
+    ).toMatchObject({
+      status: "completed",
+      researcherInvocations: 1,
+    });
+  },
+);
+
 it.each([
   "catalog",
   "catalog cleanup failure",

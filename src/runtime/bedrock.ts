@@ -462,16 +462,21 @@ export async function invokeBedrock(input: {
   const reservation = bridges.length
     ? await input.supervisor.reserve(bridges.length, admission)
     : undefined;
-  const execute = async () => {
+  // Bridge processes must survive Pause once the first request is admitted.
+  const withdrawal = new AbortController();
+  const withdraw = () => withdrawal.abort(input.admissionSignal?.reason);
+  const bridgeSignal = AbortSignal.any([input.signal, withdrawal.signal]);
+  const setupBridges = async () => {
     try {
       for (const bridge of bridges) {
+        admission.throwIfAborted();
         const client = new McpSession(reservation!, {
           executable: bridge.command,
           args: bridge.args,
           env,
           cwd: input.directory,
           timeoutMs: input.timeoutMs,
-          signal: input.signal,
+          signal: bridgeSignal,
           processLimit: 5,
           maxOutputBytes: maximum,
         });
@@ -516,6 +521,17 @@ export async function invokeBedrock(input: {
           });
         }
       }
+      admission.throwIfAborted();
+    } catch (error) {
+      // A stopped process rejects its pending handshake with a transport error.
+      if (!isCleanupAdmissionError(error)) withdrawal.signal.throwIfAborted();
+      throw error;
+    }
+  };
+  const execute = async () => {
+    input.admissionSignal?.addEventListener("abort", withdraw);
+    try {
+      await setupBridges();
       // The acknowledged checkpoint must contain only settled history.
       if (!input.conversationId) await save();
       emit({
@@ -579,6 +595,7 @@ export async function invokeBedrock(input: {
             }
             throw error;
           }
+          input.admissionSignal?.removeEventListener("abort", withdraw);
           admitted = true;
         }
         awaitingUsage = true;
@@ -802,6 +819,7 @@ export async function invokeBedrock(input: {
         appendHistory({ role: "user", content: results });
       }
     } catch (error) {
+      input.admissionSignal?.removeEventListener("abort", withdraw);
       if (
         isCleanupAdmissionError(error) ||
         (input.admissionSignal?.aborted &&

@@ -213,6 +213,8 @@ A malformed native protocol message invalidates the researcher decision before a
 Bedrock refuses to resume a checkpoint with invalid UTF-8 or repeated JSON fields before invoking the provider.
 The Bedrock reader excludes a single unsent text prompt saved by earlier versions before dispatch, and refuses pending or ambiguous turn endings.
 An empty, settled Bedrock checkpoint receives the initial instructions on that same conversation after interruption.
+Pause withdraws Bedrock evidence helper setup until the first Converse request is admitted.
+Admitted turns retain their helpers until they settle.
 An unresolved evidence helper shutdown halts new work while preserving the received decision and usage for recovery.
 Resume honors an older explicit stop for the current Run under the frozen stopping policy when no engine outcome was saved.
 Startup finishes a saved session cancellation on its current child after recovering resources.

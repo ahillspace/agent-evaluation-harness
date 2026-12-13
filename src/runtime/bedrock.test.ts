@@ -79,6 +79,7 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
   async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "aeh-converse-"));
     const supervisor = createProcessSupervisor({ stateDirectory: directory });
+    const pause = new AbortController();
     const requests: Array<{
       url: string;
       headers: Record<string, unknown>;
@@ -96,6 +97,8 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
         headers: request.headers,
         body: parsed,
       });
+      // The admitted target still needs its answer bridge after Pause.
+      pause.abort();
       const tools = parsed.toolConfig?.tools ?? [];
       const answer = tools.find((tool: { toolSpec: { name: string } }) =>
         tool.toolSpec.name.includes("submit_answer"),
@@ -179,7 +182,11 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
           value.replaceAll("fixture-token", "[redacted]"),
         onEvent: (event: RuntimeEvent) => events.push(event),
       };
-      const target = await invokeBedrock({ ...input, role: "target" });
+      const target = await invokeBedrock({
+        ...input,
+        admissionSignal: pause.signal,
+        role: "target",
+      });
       expect(
         JSON.parse(await readFile(path.join(directory, "answer.json"), "utf8")),
       ).toEqual({ answer: [{ value: 42 }] });

@@ -281,7 +281,8 @@ it("compares LLM prompt policies on saved judgments and notes independently of d
   expect((await compare(ids)).comparable).toBe(false);
 });
 
-it("compares withheld historical Jev grades separately from binary reprojections", async () => {
+async function setupJev(second?: ReturnType<typeof barrier>) {
+  let calls = 0;
   const { app, bank, compare, reopen } = await setup({
     classifier: {
       resolveConnection: async (connectionId) => ({
@@ -292,6 +293,10 @@ it("compares withheld historical Jev grades separately from binary reprojections
       }),
       evaluate: async (input) => {
         input.onRequest({});
+        if (++calls === 2 && second) {
+          second.enter();
+          await second.gate;
+        }
         return {
           request: {},
           response: {},
@@ -312,18 +317,24 @@ it("compares withheld historical Jev grades separately from binary reprojections
     name: "Fixture",
     settings: {},
   });
-  const legacy: AssessmentPass[] = [];
-  for (let i = 0; i < 2; i++) {
+  async function launchJev() {
     const { run } = await app.execute("runs.launch", {
       bankRevisionId: bank.id,
       agent,
       jevJudge: { connectionId: "fixture" },
     });
+    return { runId: run.id, passId: "original_jev_" + run.id };
+  }
+  return { app, launchJev, compare, reopen, calls: () => calls };
+}
+
+it("compares withheld historical Jev grades separately from binary reprojections", async () => {
+  const { app, launchJev, compare, reopen } = await setupJev();
+  const legacy: AssessmentPass[] = [];
+  for (let i = 0; i < 2; i++) {
+    const ref = await launchJev();
     await app.waitForIdle();
-    const source = await app.execute("runs.assessment", {
-      runId: run.id,
-      passId: "original_jev_" + run.id,
-    });
+    const source = await app.execute("runs.assessment", ref);
     legacy.push(
       measurePass({
         ...source,
@@ -578,4 +589,69 @@ it("compares human verdicts and later notes on answers excluded before judging",
   });
   for (const review of reviews) await note(review);
   expect((await compare(ids)).comparable).toBe(true);
+});
+
+it("recovers only the pending Jev judgment beside a settled review veto", async () => {
+  const second = barrier();
+  const { app, launchJev, compare, reopen, calls } = await setupJev(second);
+  const ref = await launchJev();
+  await second.started;
+  const pending = await app
+    .execute("runs.assessment", ref)
+    .finally(second.release);
+  await app.waitForIdle();
+  const control = await launchJev();
+  await app.waitForIdle();
+  // An older writer sealed the original before the second classification arrived.
+  const {
+    request: _request,
+    response: _response,
+    ...first
+  } = pending.judgments[0]!;
+  const { resultId, attemptId, evidenceHash } = pending.judgments[1]!;
+  const legacy = measurePass({
+    ...pending,
+    status: "completed",
+    judgments: [
+      { ...first, status: "unjudged", explanation: "Legacy review veto." },
+      {
+        resultId,
+        attemptId,
+        evidenceHash,
+        status: "unjudged",
+        explanation: "Assessment pending.",
+      },
+    ],
+  });
+  const reopened = await reopen([legacy]);
+  for (const selection of [ref, control])
+    await reopened.execute("runs.select-assessment", selection);
+  const recovered = await reopened.execute("runs.assessment", ref);
+  expect(recovered.judgments).toMatchObject([
+    {
+      status: "unjudged",
+      explanation: "Legacy review veto.",
+      jevAssessmentId: first.jevAssessmentId,
+    },
+    { status: "correct", jevAssessmentId: expect.any(String) },
+  ]);
+  const ids = [ref.runId, control.runId];
+  expect(await compare(ids)).toMatchObject({
+    comparable: false,
+    rows: [{ graded: 1 }, { graded: 2 }],
+  });
+  const projected = await reopened.execute("runs.reproject-jev", {
+    ...ref,
+    name: "Binary",
+  });
+  expect(projected.coverage.judged).toBe(2);
+  await reopened.execute("runs.select-assessment", {
+    runId: ref.runId,
+    passId: projected.id,
+  });
+  expect((await compare(ids)).comparable).toBe(true);
+  expect((await reopened.execute("runs.assessment", ref)).coverage.judged).toBe(
+    1,
+  );
+  expect(calls()).toBe(4);
 });

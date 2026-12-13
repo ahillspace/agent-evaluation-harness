@@ -143,6 +143,20 @@ function deterministicJudgment(
   };
 }
 
+function pendingOriginalJudgment(
+  source: AssessmentPass["source"],
+  j: PassJudgment,
+): j is PassJudgment & { attemptId: string } {
+  return (
+    !!j.attemptId &&
+    j.status === "unjudged" &&
+    !j.reason &&
+    j.response === undefined &&
+    (j.explanation === "Assessment pending." ||
+      (source === "jev" && j.explanation === "No classification returned."))
+  );
+}
+
 function needsJudgment(judgment: PassJudgment): boolean {
   return (
     !!judgment.attemptId &&
@@ -309,13 +323,7 @@ export class AssessmentPassService {
     const { source } = pass;
     let complete = true;
     const judgments = pass.judgments.map((j) => {
-      if (
-        j.status !== "unjudged" ||
-        !j.attemptId ||
-        j.reason ||
-        j.response !== undefined
-      )
-        return j;
+      if (!pendingOriginalJudgment(source, j)) return j;
       if (source === "jev") {
         const record = classifications.get(j.attemptId);
         if (!record || record.status === "pending") complete = false;
@@ -344,16 +352,7 @@ export class AssessmentPassService {
     if (pass.status !== "running") {
       if (
         pass.id === `original_${pass.source}_${pass.runId}` &&
-        pass.judgments.some(
-          (j) =>
-            j.attemptId &&
-            j.status === "unjudged" &&
-            !j.reason &&
-            j.response === undefined &&
-            (j.explanation === "Assessment pending." ||
-              (pass.source === "jev" &&
-                j.explanation === "No classification returned.")),
-        )
+        pass.judgments.some((j) => pendingOriginalJudgment(pass.source, j))
       ) {
         const grades =
           pass.source === "jev"

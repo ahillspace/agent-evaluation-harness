@@ -108,6 +108,8 @@ The engine records progress and saves each judgment before continuing.
 If the engine stops, restart marks the unfinished pass interrupted without silently repeating provider calls.
 Retry creates a new pass, carries completed judgments forward, and retries only failed or unfinished judgments with saved answers.
 Failed target executions need an execution retry, and a completed historical judge abstention remains an abstention.
+Recovery fills pending judgments and preserves grades withheld by older Jev review rules.
+Use `runs.reproject-jev` to apply current grading rules to the recorded classifications in a new pass.
 If a finding captured a pending LLM or Jev judgment, check the original assessment after it settles and retry any failures there.
 
 Human review starts from any saved pass and saves a named derived pass.

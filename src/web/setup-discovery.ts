@@ -226,7 +226,7 @@ export function useRoleCatalog(
     String(refresh),
   );
   const { models, omitted } = credentialModels(
-    resource.data?.resources,
+    resource.error ? undefined : resource.data?.resources,
     harness,
     provider,
   );

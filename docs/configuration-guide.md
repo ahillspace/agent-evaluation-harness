@@ -145,6 +145,7 @@ It skips Tableau sites saved only on an older judge.
 Choose **Use current settings** to refresh the catalog, then check the tool names and model you selected.
 Rotating a credential alone does not require another review.
 Setup refreshes the available models and tools when it detects a rotation and keeps your model ID and selected tools.
+If a gateway model lookup fails, Setup clears earlier suggestions and keeps the model ID you entered.
 If a connection changes before discovery starts, Setup rejects the request before contacting the new site or model provider.
 Review the connection in **Settings**, then retry discovery.
 If the launch response is lost, retry the same settings in that tab to reopen the original run or research session.

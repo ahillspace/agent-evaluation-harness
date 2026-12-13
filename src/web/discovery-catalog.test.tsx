@@ -7,8 +7,15 @@ import { ToolCatalog } from "./tools.js";
 const { resource } = vi.hoisted(() => ({ resource: vi.fn() }));
 vi.mock("./api.js", () => ({ useResource: resource }));
 
-it("offers the gateway's models before local discovery completes", () => {
+it.each([
+  ["offers gateway models before local discovery completes", undefined],
+  [
+    "hides retained suggestions after a failed gateway lookup",
+    new Error("Lookup failed"),
+  ],
+] as const)("%s", (_, error) => {
   resource.mockReturnValue({
+    error,
     data: { ok: true, resources: { models: [{ id: "gateway-model" }] } },
   });
   const connection = {
@@ -21,7 +28,7 @@ it("offers the gateway's models before local discovery completes", () => {
     hasCredentials: true,
   };
   function Role() {
-    const { catalog } = useRoleCatalog(
+    const { catalog, error: lookupError } = useRoleCatalog(
       undefined,
       "codex",
       "gateway",
@@ -30,6 +37,7 @@ it("offers the gateway's models before local discovery completes", () => {
       discoveryExpectation(connection),
       2,
     );
+    expect(lookupError).toBe(error);
     return (
       <ModelFields
         catalog={catalog}
@@ -41,7 +49,7 @@ it("offers the gateway's models before local discovery completes", () => {
     );
   }
   const html = renderToStaticMarkup(<Role />);
-  expect(html).toContain('value="gateway-model"');
+  expect(html.includes('value="gateway-model"')).toBe(!error);
   expect(html).toContain('value="manual"');
   expect(html).not.toContain("Local account detected");
   expect(resource).toHaveBeenCalledWith(

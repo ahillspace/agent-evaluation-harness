@@ -9,6 +9,7 @@ import {
 } from "../../tests/fixtures/application.js";
 import { createApplication } from "./application.js";
 import { Database } from "../storage/database.js";
+import { EvaluationService } from "./evaluations.js";
 import { measurePass } from "./assessment-passes.js";
 
 const reference = "unselected-reference-" + "x".repeat(10000);
@@ -159,7 +160,9 @@ it("keeps originals in source order before saved scores when Jev is selected fir
     });
     saved.push(pass.id);
   }
+  const reads = trackDecodes();
   await app.execute("runs.select-assessment", { runId, passId });
+  expect(reads(response)).toBe(0);
   for (const view of [
     (await app.execute("runs.list", {})).runs[0]!,
     (await app.execute("workspace.get", {})).runs[0]!,
@@ -353,6 +356,119 @@ it("lists materialized scores and bank counts without loading reference rows or 
       coverage: saved.coverage,
     });
   }
+});
+
+it.each([false, true])(
+  "compares live and finished original grades without decoding judge responses (explicit evaluator = %s)",
+  async (explicit) => {
+    const { app, launch, runtime } = await setup();
+    const first = await launch(2, true);
+    await app.waitForIdle();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const execute = vi
+      .spyOn(runtime, "execute")
+      .mockResolvedValueOnce({ answer: 42, text: "42" })
+      .mockImplementationOnce(async () => {
+        await gate;
+        return { answer: 42, text: "42" };
+      });
+    const { id: runId } = await launch(2, true);
+    async function compare() {
+      const reads = trackDecodes();
+      const result = await app.execute("runs.compare", {
+        runIds: [first.id, runId],
+        ...(explicit
+          ? { evaluatorRevisionId: first.manifest.evaluator.id }
+          : {}),
+      });
+      expect.soft(reads(response)).toBe(0);
+      return result;
+    }
+    try {
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+      const live = await compare();
+      expect(live.rows[1]).toMatchObject({
+        status: "running",
+        graded: explicit ? 0 : 1,
+        accuracy: explicit ? null : 1,
+      });
+      expect(live.warnings).toContainEqual(
+        expect.stringMatching(explicit ? /not been scored/ : /missing answers/),
+      );
+    } finally {
+      release();
+    }
+    await app.waitForIdle();
+    const finished = await compare();
+    expect(finished.comparable).toBe(true);
+    expect(finished.rows[1]).toMatchObject({
+      graded: 2,
+      accuracy: 1,
+      scoreSetId: "original_" + runId,
+    });
+    expect(await compare()).toEqual(finished);
+    const detail = await app.execute("runs.export-assessment", {
+      runId,
+      passId: "original_llm_" + runId,
+    });
+    expect(detail.judgments[0]?.response).toMatchObject({
+      custom: response,
+      explanation,
+    });
+  },
+);
+
+it("seals complete deterministic details from an older partial score and its recovered grades", async () => {
+  const { app, launch, dataDirectory } = await setup();
+  const control = await launch(2, true);
+  await app.waitForIdle();
+  // Simulate a writer that published only the first grade before recovery.
+  const seal = vi
+    .spyOn(EvaluationService.prototype, "sealOriginal")
+    .mockImplementationOnce(() => {});
+  const { id: runId, manifest, createdAt } = await launch(2, true);
+  await app.waitForIdle();
+  seal.mockRestore();
+  const details = JSON.parse("[".repeat(1010) + "42" + "]".repeat(1010));
+  const db = new Database(join(dataDirectory, "workspace.sqlite"));
+  try {
+    const [first] = db.list("assessment", { runId });
+    db.insert("scoreSet", {
+      id: "original_" + runId,
+      runId,
+      evaluator: manifest.evaluator,
+      createdAt,
+      kind: "original",
+      published: true,
+      assessments: [
+        {
+          ...first!,
+          deterministic: { status: "incorrect", explanation, details },
+        },
+      ],
+    });
+  } finally {
+    db.close();
+  }
+  const reads = trackDecodes();
+  const result = await app.execute("runs.compare", {
+    runIds: [runId, control.id],
+    evaluatorRevisionId: manifest.evaluator.id,
+  });
+  expect(reads(response)).toBe(0);
+  expect(result.rows[0]).toMatchObject({ graded: 2, accuracy: 0.5 });
+  const pass = await app.execute("runs.export-assessment", {
+    runId,
+    passId: "original_deterministic_" + runId,
+  });
+  expect(pass.judgments[0]?.explanation).toBe(explanation);
+  expect(JSON.stringify(pass.judgments[0]?.details)).toBe(
+    JSON.stringify(details),
+  );
+  expect(pass.judgments[1]?.status).toBe("correct");
 });
 
 it("decodes the parent once for review and leaves unrelated raw evidence out of a first comparison", async () => {

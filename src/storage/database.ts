@@ -1170,6 +1170,25 @@ export class Database {
       .all(scoreIdPrefix)
       .map((row) => row.id as string);
   }
+  deterministicAssessments(runId: string, scoreSetId?: string): Assessment[] {
+    // A complete deterministic grade can be sealed without its sibling judge payloads.
+    const source =
+      scoreSetId === undefined
+        ? "SELECT value FROM records WHERE kind='assessment' AND run_id=? ORDER BY ordinal"
+        : `SELECT item.value FROM records, json_each(records.value,'$.assessments') item
+         WHERE records.kind='scoreSet' AND records.run_id=? AND records.id=? ORDER BY item.key`;
+    return this.db
+      .prepare(
+        `SELECT json_object(
+          'resultId',value -> '$.resultId',
+          'attemptId',value -> '$.attemptId',
+          'deterministic',value -> '$.deterministic',
+          'encodedEvidence',value -> '$.encodedEvidence'
+        ) AS grade FROM (${source})`,
+      )
+      .all(...(scoreSetId === undefined ? [runId] : [runId, scoreSetId]))
+      .map((row) => readGrade(JSON.parse(row.grade as string) as Assessment));
+  }
   assessmentSummaries(runId: string): AssessmentSummary[] {
     return this.db
       .prepare(

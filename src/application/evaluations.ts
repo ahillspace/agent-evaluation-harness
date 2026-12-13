@@ -199,6 +199,13 @@ export class EvaluationService {
           },
     };
   }
+  originalDeterministic(runId: string, results: ResultRecord[]) {
+    return originalAssessments(
+      results,
+      this.db.deterministicAssessments(runId, originalScoreSetId(runId)),
+      () => this.db.deterministicAssessments(runId),
+    ).assessments;
+  }
   original(input: string | RunRecord, results?: ResultRecord[]): ScoreSet {
     return this.readOriginal(input, results).score;
   }

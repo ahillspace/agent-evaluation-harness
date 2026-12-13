@@ -359,9 +359,11 @@ export class AssessmentPassService {
         const grades =
           pass.source === "jev"
             ? []
-            : details
-              ? this.db.list("assessment", { runId: pass.runId })
-              : this.db.assessmentSummaries(pass.runId);
+            : !details
+              ? this.db.assessmentSummaries(pass.runId)
+              : pass.source === "deterministic"
+                ? this.db.deterministicAssessments(pass.runId)
+                : this.db.list("assessment", { runId: pass.runId });
         const jev =
           pass.source === "jev" ? this.db.jevSummaries(pass.runId) : [];
         const { judgments } = this.originalJudgments(
@@ -656,12 +658,24 @@ export class AssessmentPassService {
     const terminal = ["completed", "failed", "cancelled"].includes(run.status);
     const originals: AssessmentPass[] = [];
     const evidence = this.evidence(runId, read);
-    const assessments: Assessment[] = !missing.length
-      ? []
-      : details || terminal
-        ? this.evaluations.original(run, evidence.results).assessments
-        : (read?.scoreSets?.find((score) => score.kind === "original")
-            ?.assessments ?? this.db.assessmentSummaries(runId));
+    let assessments: Assessment[] = [];
+    if (missing.includes("deterministic") || missing.includes("llm")) {
+      // A terminal read may seal a pass. Never persist preview explanations or omit details.
+      if (!terminal && !details)
+        assessments =
+          read?.scoreSets?.find((score) => score.kind === "original")
+            ?.assessments ?? this.db.assessmentSummaries(runId);
+      else if (missing.includes("llm"))
+        assessments = this.evaluations.original(
+          run,
+          evidence.results,
+        ).assessments;
+      else
+        assessments = this.evaluations.originalDeterministic(
+          runId,
+          evidence.results,
+        );
+    }
     const original = new Map(assessments.map((a) => [a.resultId, a]));
     const classifications = new Map(
       missing.includes("jev")
@@ -806,22 +820,26 @@ export class AssessmentPassService {
           `The saved score for ${run.name} changed. Refresh Results and check its selection before comparing again.`,
         );
     }
-    // Live, missing and unreconciled legacy passes need the full read.
+    // A live comparison only needs coverage. Reconcile saved legacy judgments before comparing policy.
     return (
       this.db.sealedPassMetadata(run.id, passId) ??
       this.read(run.id, passId, run)
     );
   }
-  private read(runId: string, passId: string, run?: RunRecord): AssessmentPass {
+  private read(
+    runId: string,
+    passId: string,
+    comparisonRun?: RunRecord,
+  ): AssessmentPass {
     const saved = this.db.get("assessmentPass", passId);
     const pass =
       saved?.runId === runId
         ? this.progress(saved, true)
         : !saved
           ? this.materialize(
-              run ?? this.db.require("run", runId),
+              comparisonRun ?? this.db.require("run", runId),
               (id) => id === passId,
-              true,
+              !comparisonRun,
             )[0]
           : undefined;
     if (!pass)

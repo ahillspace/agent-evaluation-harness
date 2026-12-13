@@ -414,6 +414,8 @@ export function Setup({
               /* Reported by the persistence effect. */
             }
             setDraft(initialSetup());
+            setModelFocused(false);
+            setModelsRefresh(0);
             setSection("agent");
             setDraftSource("");
             setError(null);

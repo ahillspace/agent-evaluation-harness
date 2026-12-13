@@ -154,6 +154,7 @@ Setup sends the reviewed connection settings with the original retry key and pre
 Check **Results** for that run before starting another evaluation.
 A successful launch clears the draft and its matching retry key.
 **Reset** discards the draft and all pending Setup retry keys for this tab and workspace.
+After a reset, Setup waits until you focus the harness or model field, refresh models, or configure a managed role before checking local harnesses again.
 Unavailable saved dependencies stay visible so you can replace them deliberately.
 
 Changing the agent type preserves a timeout you set or copied.

@@ -4,6 +4,11 @@ import { codexUsageMissing } from "../contracts/harnesses.js";
 
 type Usage = TargetOutput["usage"];
 
+// A difference may need more digits than either cumulative report.
+export type UsageIncrement = Omit<NonNullable<Usage>, "costUsd"> & {
+  costUsd?: number | CostTotal;
+};
+
 /**
  * Claude reports per-turn tokens but conversation-wide cost, including on
  * older records marked "turn". Keep raw counters intact for resume. Attribute
@@ -14,9 +19,9 @@ export function researcherUsage(
   harness: string,
   turns: readonly { usage?: Usage; usageScope?: string }[],
 ) {
-  const increments = turns.map(({ usage }) => usage && { ...usage });
-  // A difference may need more digits than either cumulative report.
-  const exactCosts: CostTotal[] = [];
+  const increments = turns.map<UsageIncrement | undefined>(
+    ({ usage }) => usage && { ...usage },
+  );
   const budget = turns.map(({ usage }) => usage && { ...usage });
   for (const key of [
     "inputTokens",
@@ -62,16 +67,14 @@ export function researcherUsage(
       }
       if (increment) {
         if (previous === undefined) delete increment[key];
-        else if (key === "costUsd") {
-          const delta = CostTotal.difference(current, previous);
-          exactCosts[index] = delta;
-          increment.costUsd = delta.value();
-        } else increment[key] = current - previous;
+        else if (key === "costUsd")
+          increment.costUsd = CostTotal.difference(current, previous);
+        else increment[key] = current - previous;
       }
       if (last) last[key] = 0;
       last = charge;
       highest = previous = current;
     }
   }
-  return { increments, budget, exactCosts };
+  return { increments, budget };
 }

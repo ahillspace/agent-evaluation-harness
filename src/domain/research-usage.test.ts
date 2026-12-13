@@ -1,5 +1,12 @@
 import { expect, it } from "vitest";
-import { researcherUsage } from "./research-usage.js";
+import { CostTotal } from "../contracts/cost.js";
+import { researcherUsage, type UsageIncrement } from "./research-usage.js";
+
+function numericUsage(usage: UsageIncrement | undefined) {
+  return usage?.costUsd instanceof CostTotal
+    ? { ...usage, costUsd: usage.costUsd.value() }
+    : usage;
+}
 
 it("charges Claude's cumulative cost once and keeps its per-turn tokens", () => {
   const turns = [0.000255, 0.00051].map((costUsd) => ({
@@ -7,7 +14,10 @@ it("charges Claude's cumulative cost once and keeps its per-turn tokens", () => 
     usage: { inputTokens: 10, outputTokens: 15, cachedInputTokens: 3, costUsd },
   }));
   const { increments, budget } = researcherUsage("claude", turns);
-  expect(increments).toEqual([turns[0]!.usage, turns[0]!.usage]);
+  expect(increments.map(numericUsage)).toEqual([
+    turns[0]!.usage,
+    turns[0]!.usage,
+  ]);
   expect(budget).toEqual([{ ...turns[0]!.usage, costUsd: 0 }, turns[1]!.usage]);
   expect(turns[1]!.usage.costUsd).toBe(0.00051);
   expect(researcherUsage("opencode", turns).increments).toEqual(
@@ -44,7 +54,7 @@ it("leaves missing and decreasing cumulative charges unknown while retaining per
     usage: { inputTokens: 5, costUsd },
   }));
   const { increments, budget } = researcherUsage("claude", turns);
-  expect(increments.map((item) => item?.costUsd)).toEqual([
+  expect(increments.map((item) => numericUsage(item)?.costUsd)).toEqual([
     0.03,
     undefined,
     undefined,

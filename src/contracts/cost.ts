@@ -42,6 +42,10 @@ export class CostTotal {
     this.total.scale = scale;
   }
 
+  get known(): boolean {
+    return this.total !== undefined;
+  }
+
   value(): number | undefined {
     if (!this.total) return undefined;
     const value = amount(this.total.coefficient, this.total.scale);

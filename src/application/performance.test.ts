@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { researcherUsage } from "../domain/research-usage.js";
 import { aggregateUsage } from "./performance.js";
 
 it("preserves reported token totals while separating pending and missing reports", () => {
@@ -104,6 +105,26 @@ it("reports all prompt tokens as input and never derives a merged class", () => 
       outputTokens: { reported: 2, missing: 0, pending: 0 },
       cachedInputTokens: { reported: 1, missing: 1, pending: 0 },
       costUsd: { reported: 0, missing: 2, pending: 0 },
+    },
+  });
+});
+
+it("keeps valid researcher charges and token coverage through invalid and pending turns", () => {
+  const turns = [0.2, Number.NaN, 0.3, 0.4].map((costUsd) => ({
+    usage: { inputTokens: 2, costUsd },
+  }));
+  const { increments } = researcherUsage("claude", turns);
+  expect(
+    aggregateUsage([
+      ...increments.map((usage) => ({ usage })),
+      { pending: true },
+    ]),
+  ).toMatchObject({
+    costUsd: 0.3,
+    inputTokens: 8,
+    reporting: {
+      costUsd: { reported: 2, missing: 2, pending: 1 },
+      inputTokens: { reported: 4, missing: 0, pending: 1 },
     },
   });
 });

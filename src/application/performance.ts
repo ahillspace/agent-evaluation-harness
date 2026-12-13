@@ -4,9 +4,14 @@ import type { RunEvidence } from "./runs.js";
 import { savedTarget } from "../contracts/targets.js";
 import { Database, type RunListing } from "../storage/database.js";
 
-import { researcherUsage } from "../domain/research-usage.js";
+import {
+  researcherUsage,
+  type UsageIncrement,
+} from "../domain/research-usage.js";
 
-type PerformanceReport = UsageReport & { exactCost?: CostTotal };
+type PerformanceReport = Omit<UsageReport, "usage"> & {
+  usage?: UsageIncrement;
+};
 export function aggregateUsage(reports: PerformanceReport[]) {
   const field = (
     key: "inputTokens" | "outputTokens" | "cachedInputTokens" | "costUsd",
@@ -18,12 +23,18 @@ export function aggregateUsage(reports: PerformanceReport[]) {
       pending = 0;
     for (const report of reports) {
       const value = report.usage?.[key];
-      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-        if (charges) charges.add(report.exactCost ?? value);
-        else total += value;
-        reported++;
-      } else if (report.pending) pending++;
-      else missing++;
+      if (
+        value instanceof CostTotal
+          ? !value.known
+          : typeof value !== "number" || !Number.isFinite(value) || value < 0
+      ) {
+        if (report.pending) pending++;
+        else missing++;
+        continue;
+      }
+      if (charges) charges.add(value);
+      else if (typeof value === "number") total += value;
+      reported++;
     }
     const subtotal = charges ? (charges.value() ?? null) : total;
     return {
@@ -87,10 +98,7 @@ export function runPerformance(
     : undefined;
   for (const [index, turn] of (parent?.turns ?? []).entries()) {
     if (turn.runId === runId)
-      researchReports.push({
-        usage: research?.increments[index],
-        exactCost: research?.exactCosts[index],
-      });
+      researchReports.push({ usage: research?.increments[index] });
     else if (turn.runId === null) researchReports.push({});
   }
   if (parent?.pending && parent.currentRunId === runId)

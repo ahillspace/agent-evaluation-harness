@@ -1,17 +1,10 @@
-import type {
-  ResearchRecord,
-  ResearchInput,
-  TargetOutput,
-} from "../contracts.js";
+import type { ResearchRecord, ResearchInput } from "../contracts.js";
+import type { UsageIncrement } from "./research-usage.js";
 import { CostTotal } from "../contracts/cost.js";
 
 // Historical runs can contribute an exact subtotal without rounding it back
 // to a floating point number before comparing the entire session.
-export type BudgetUsage =
-  | (Omit<NonNullable<TargetOutput["usage"]>, "costUsd"> & {
-      costUsd?: number | CostTotal;
-    })
-  | undefined;
+export type BudgetUsage = UsageIncrement | undefined;
 
 export type ResearchBudget = Pick<
   ResearchRecord,

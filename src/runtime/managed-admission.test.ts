@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,14 +8,19 @@ import {
   fixtureRuntime,
 } from "../../tests/fixtures/application.js";
 import { createApplication } from "../application/application.js";
-import { ConnectionService } from "./connections.js";
 import { createRuntime } from "./index.js";
 import type { ProcessSpec } from "./process-supervisor.js";
 
 const run = vi.hoisted(() => vi.fn<(spec: ProcessSpec) => Promise<unknown>>());
 vi.mock("./platform.js", () => ({
   createPlatformServices: () => ({
-    secrets: {},
+    secrets: {
+      allocate: async () => randomUUID(),
+      owns: async () => true,
+      write: async () => {},
+      read: async () => JSON.stringify({ patValue: "fixture-pat" }),
+      delete: async () => {},
+    },
     supervisor: {
       recover: async () => ({ recovered: 0 }),
       run,
@@ -38,6 +44,9 @@ async function fixture() {
     dataDirectory,
     runtime: fixtureRuntime({
       execute: runtime.execute.bind(runtime),
+      resolveAgent: runtime.resolveAgent.bind(runtime),
+      saveConnection: runtime.saveConnection.bind(runtime),
+      deleteConnection: runtime.deleteConnection.bind(runtime),
       discover: runtime.discover.bind(runtime),
       close: runtime.close.bind(runtime),
     }),
@@ -47,25 +56,20 @@ async function fixture() {
     name: "Fixture",
     questions: [{ id: "q", text: "Answer?", expected: 42 }],
   });
-  const materialize = vi
-    .spyOn(ConnectionService.prototype, "materialize")
-    .mockResolvedValue({
-      env: {},
-      secrets: [],
-      mcp: [
-        {
-          name: "tableau",
-          command: "fixture",
-          args: [],
-          tools: ["sample"],
-          env: {
-            AUTH: "pat",
-            SERVER: "https://example.invalid",
-            PAT_VALUE: "fixture",
-          },
-        },
-      ],
-    });
+  const connection = {
+    provider: "tableau",
+    name: "Fixture",
+    settings: {
+      server: "https://example.invalid",
+      patName: "team",
+      mcpCommand: process.execPath,
+    },
+    credentials: { patValue: "fixture-pat" },
+  };
+  const { id } = await app.execute<"connections.save">(
+    "connections.save",
+    connection,
+  );
   let finish!: () => void;
   const held = new Promise<void>((resolve) => {
     finish = resolve;
@@ -96,7 +100,7 @@ async function fixture() {
         ...fixtureAgent,
         harness: "claude",
         tools: ["sample"],
-        connections: [{ provider: "tableau", connectionId: "session" }],
+        connections: [{ provider: "tableau", connectionId: id }],
       },
     });
     const view = () => app.execute("runs.get", { runId });
@@ -111,7 +115,7 @@ async function fixture() {
       },
     };
   }
-  return { app, launch, materialize, start, finish, held };
+  return { app, launch, connection, id, start, finish, held };
 }
 
 it.each(["pause", "halt", "cancel"] as const)(
@@ -145,33 +149,54 @@ it.each(["pause", "halt", "cancel"] as const)(
   },
 );
 
-it("halts on a lost managed binding and resumes the untouched slot after repair", async () => {
-  const { launch, start, finish, materialize } = await fixture();
-  const { control, idle } = await launch(1);
-  await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
-  await control("pause");
-  finish();
-  const first = await idle();
-  materialize.mockRejectedValueOnce(
-    new Error("The connection settings changed."),
-  );
-  await control("resume");
-  const blocked = await idle();
-  expect(blocked.run.status).toBe("halted");
-  expect(blocked.attempts[1]?.notDispatched).toBe(true);
-  expect(blocked.run.error).toMatch(/connection/i);
-  expect(blocked.results.map((r) => r.status)).toEqual([
-    "completed",
-    "interrupted",
-    "pending",
-  ]);
-  expect(start).toHaveBeenCalledTimes(1);
-  await control("resume");
-  const repaired = await idle();
-  expect(repaired.progress.completed).toBe(3);
-  expect(repaired.results[0]).toEqual(first.results[0]);
-  expect(start).toHaveBeenCalledTimes(3);
-});
+it.each(["changed", "deleted"])(
+  "halts on a %s managed binding and explains recovery",
+  async (reason) => {
+    const { app, launch, start, finish, connection, id } = await fixture();
+    const { control, idle } = await launch(1);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+    await control("pause");
+    finish();
+    const first = await idle();
+    if (reason === "deleted") {
+      await app.execute("connections.delete", { connectionId: id });
+      const replacement = await app.execute<"connections.save">(
+        "connections.save",
+        connection,
+      );
+      expect(replacement.id).not.toBe(id);
+    } else {
+      await app.execute("connections.save", {
+        ...connection,
+        id,
+        settings: { ...connection.settings, site: "changed" },
+      });
+    }
+    await control("resume");
+    const blocked = await idle();
+    expect(blocked.run.status).toBe("halted");
+    expect(blocked.attempts[1]?.notDispatched).toBe(true);
+    expect(blocked.run.error).toMatch(/connection/i);
+    expect(blocked.results.map((r) => r.status)).toEqual([
+      "completed",
+      "interrupted",
+      "pending",
+    ]);
+    expect(start).toHaveBeenCalledTimes(1);
+    if (reason === "deleted") {
+      expect(blocked.run.error).toMatch(/new run.*replacement connection/i);
+      expect(blocked.run.error).not.toContain(id);
+      return;
+    }
+    expect(blocked.run.error).toMatch(/restore.*resum/i);
+    await app.execute("connections.save", { ...connection, id });
+    await control("resume");
+    const repaired = await idle();
+    expect(repaired.progress.completed).toBe(3);
+    expect(repaired.results[0]).toEqual(first.results[0]);
+    expect(start).toHaveBeenCalledTimes(3);
+  },
+);
 
 it("interrupts discovery without running follow-up probes when closing", async () => {
   const { app, held, finish } = await fixture();

@@ -275,7 +275,9 @@ Controls on a research-owned run apply to the research session.
 Resume does not restore an operating-system process.
 If Codex cannot prepare its bundled model catalog before starting the target, repair the Codex installation and choose **Resume** to retry the unfinished question.
 If a saved connection is unavailable or its settings have changed before a managed request starts, the run halts with the question unfinished.
-Restore the original connection settings and supply valid credentials in **Settings**, then choose **Resume** to continue that question.
+If the connection was deleted, start a new run with a replacement connection.
+Recreating it with identical settings gives it a different ID, and **Resume** keeps the original ID.
+If the connection still exists, restore its original settings and supply valid credentials in **Settings**, then choose **Resume** to continue that question.
 If two connections share a Tableau session on one server, assign each a distinct token before resuming.
 After a restart, the engine reconciles interrupted work before admitting new requests.
 A cleanup failure remains visible and blocks unsafe admission.

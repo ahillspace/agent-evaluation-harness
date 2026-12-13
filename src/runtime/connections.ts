@@ -122,6 +122,8 @@ function tableauBinding(
   };
 }
 
+export class MissingConnectionError extends Error {}
+
 export class ConnectionService {
   private readonly storage: ConnectionStorage;
   private queue: Promise<void> = Promise.resolve();
@@ -204,7 +206,7 @@ export class ConnectionService {
   }
   private async configured(id: string) {
     const record = (await this.records()).find((item) => item.id === id);
-    if (!record) throw new Error("Connection does not exist.");
+    if (!record) throw new MissingConnectionError("Connection does not exist.");
     const connection = await this.public(record);
     if (!record.secretReference || !connection.hasCredentials)
       throw new Error(`Connection ${record.name} requires credentials.`);

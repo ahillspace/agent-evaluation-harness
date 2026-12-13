@@ -55,7 +55,11 @@ import {
   type ExternalTargetConfig,
   type PublicQuestion,
 } from "../contracts.js";
-import { ConnectionService, connectionBridgeName } from "./connections.js";
+import {
+  ConnectionService,
+  MissingConnectionError,
+  connectionBridgeName,
+} from "./connections.js";
 import { discoverHarness, probeHarnessVersion } from "./discovery.js";
 import { containsCredential } from "./credential-check.js";
 import { CodexModelCatalog } from "./codex-model-catalog.js";
@@ -1047,7 +1051,9 @@ class LocalRuntime implements RuntimePort {
           throw error;
         throw new RuntimeFailure(
           "configuration_error",
-          "The saved connection is unavailable or has changed. Restore its original settings and credentials before resuming.",
+          error instanceof MissingConnectionError
+            ? "The original saved connection no longer exists. Start a new run with a replacement connection."
+            : "The saved connection is unavailable or has changed. Restore its original settings and credentials before resuming.",
           {
             category: "configuration",
             transient: false,

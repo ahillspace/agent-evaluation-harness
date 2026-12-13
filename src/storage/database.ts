@@ -1737,6 +1737,23 @@ export class Database {
       .all(runId, runId)
       .map((row) => String(row.id));
   }
+  researchBudgetStop(runId: string): string | undefined {
+    // Only a Run event in the current execution can establish a budget halt.
+    // Earlier engines wrote this same event alongside the displayed error.
+    const row = this.db
+      .prepare(
+        `
+      SELECT type, message FROM events
+      WHERE run_id=? AND attempt_id IS NULL AND session_id IS NULL
+        AND type IN ('run.started','run.control.requested','run.budget.exhausted')
+      ORDER BY sequence DESC LIMIT 1
+    `,
+      )
+      .get(runId);
+    return row?.type === "run.budget.exhausted"
+      ? String(row.message)
+      : undefined;
+  }
   retryConcurrency(runId: string): number | undefined {
     const row = this.db
       .prepare(

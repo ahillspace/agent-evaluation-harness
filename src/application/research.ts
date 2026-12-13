@@ -257,7 +257,12 @@ export class ResearchService {
       controllers?.execution.abort(new Error(action));
     if (session.currentRunId) {
       const run = this.db.require("run", session.currentRunId);
-      if (allowedActions(run.status).includes(action))
+      // Resume can recover a parent interrupted after the child reached its budget.
+      const budgetStopped =
+        action === "resume" &&
+        run.status === "halted" &&
+        this.db.researchBudgetStop(run.id) !== undefined;
+      if (!budgetStopped && allowedActions(run.status).includes(action))
         this.runs.control(run.id, action);
     }
     if (action === "resume") this.schedule(sessionId);
@@ -606,15 +611,10 @@ export class ResearchService {
       session = this.db.require("research", sessionId);
       if (session.intent !== "run") return this.settle(sessionId);
       const current = this.db.require("run", session.currentRunId);
-      if (
-        current.status === "halted" &&
-        current.error?.startsWith("Research budget:")
-      )
-        return this.stop(
-          session,
-          current.error.slice("Research budget:".length).trim(),
-        );
       if (current.status === "halted") {
+        const reason = this.db.researchBudgetStop(current.id);
+        if (reason !== undefined && !current.cleanupPending)
+          return this.stop(session, reason);
         this.settle(sessionId, {
           ...session,
           intent: "halt",

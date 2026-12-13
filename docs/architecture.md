@@ -225,6 +225,8 @@ Conflicting counts in any of them remain in the redacted transcript and make the
 Duplicate receipt fields or conflicting terminal controls prevent this exception.
 Missing cost stays unknown, and inclusive Codex counts do not receive additional cache or reasoning counts.
 Target and independent judge usage contribute separately to research spending checks.
+A halted child ends research for budget exhaustion only when the engine recorded a budget stop for its current execution.
+Resume preserves that stop if the parent was interrupted before recording completion.
 An interrupted invocation with unavailable usage stops further admissions under a configured spending ceiling.
 
 ## Evaluation policy ownership

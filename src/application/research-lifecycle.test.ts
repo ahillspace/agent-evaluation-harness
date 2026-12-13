@@ -261,38 +261,81 @@ it.each([
     ).toEqual(legacy);
   },
 );
-it("keeps halted child controls and resumes only unfinished work", async () => {
-  let calls = 0;
+it.each([
+  "Authentication failed",
+  "Research budget: Target invocation budget reached.",
+])(
+  "keeps halted child controls and resumes only unfinished work after %s",
+  async (message) => {
+    let calls = 0;
+    const f = await fixture({
+      async execute() {
+        if (!calls++)
+          throw Object.assign(new Error(message), {
+            code: "target_failure",
+            executionFailure: {
+              category: "authentication",
+              transient: false,
+              retrySafety: "not-started",
+            },
+          });
+        return { answer: 42, text: "42" };
+      },
+    });
+    const { id, baselineRunId } = await f.launch({
+      baseline: { ...f.baseline, repetitions: 2, limits: { concurrency: 1 } },
+    });
+    expect(await f.settled(id)).toMatchObject({
+      status: "halted",
+      error: message,
+    });
+    expect((await f.run(baselineRunId)).allowedActions).toContain("resume");
+    await f.app.execute("runs.control", {
+      runId: baselineRunId,
+      action: "resume",
+    });
+    const final = await f.settled(id);
+    expect(final.status).toBe("completed");
+    expect(final.error).toBeUndefined();
+    expect(calls).toBe(2);
+  },
+);
+it("resumes a saved child budget halt without reopening admission", async () => {
+  const researcher = vi.fn(async () => stop);
   const f = await fixture({
+    researcher,
     async execute() {
-      if (!calls++)
-        throw Object.assign(new Error("Authentication failed"), {
-          code: "target_failure",
-          executionFailure: {
-            category: "authentication",
-            transient: false,
-            retrySafety: "not-started",
-          },
-        });
-      return { answer: 42, text: "42" };
+      throw Object.assign(new Error("Capacity"), {
+        executionFailure: {
+          category: "provider-capacity",
+          transient: true,
+          retrySafety: "not-started",
+        },
+      });
     },
   });
-  const { id, baselineRunId } = await f.launch({
-    baseline: { ...f.baseline, repetitions: 2, limits: { concurrency: 1 } },
-  });
-  expect(await f.settled(id)).toMatchObject({
-    status: "halted",
-    error: "Authentication failed",
-  });
-  expect((await f.run(baselineRunId)).allowedActions).toContain("resume");
-  await f.app.execute("runs.control", {
-    runId: baselineRunId,
-    action: "resume",
-  });
-  const final = await f.settled(id);
-  expect(final.status).toBe("completed");
-  expect(final.error).toBeUndefined();
-  expect(calls).toBe(2);
+  const { id, baselineRunId } = await f.launch({ maxTargetInvocations: 1 });
+  const reason = "Target invocation budget reached.";
+  expect((await f.settled(id)).stopReason).toBe(reason);
+  await f.app.close();
+  // Restore the interval after the child halted and before the parent finished.
+  const db = new Database(join(f.directory, "workspace.sqlite"));
+  try {
+    db.update("research", {
+      ...db.require("research", id),
+      status: "running",
+      phase: "baseline",
+      stopReason: undefined,
+    });
+  } finally {
+    db.close();
+  }
+  await f.restart();
+  await f.control(id, "resume");
+  expect((await f.settled(id)).stopReason).toBe(reason);
+  expect(researcher).not.toHaveBeenCalled();
+  const { events } = await f.run(baselineRunId);
+  expect(events.filter((e) => e.type === "run.started")).toHaveLength(1);
 });
 it.each([
   {

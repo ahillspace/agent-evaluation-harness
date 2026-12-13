@@ -1,4 +1,4 @@
-import { claudeCommand, claudeEvent } from "./claude.js";
+import { claudeCommand, claudeEvent, isClaudeRepeatReceipt } from "./claude.js";
 import { openCodeCommand } from "./opencode.js";
 import { receiptContent } from "./mcp-receipts.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -363,11 +363,8 @@ export function isAnswerReceipt(data: unknown): boolean {
   const content = record(data.message) && data.message.content;
   return (
     Array.isArray(content) &&
-    content.length === 1 &&
-    record(content[0]) &&
-    content[0].type === "tool_result" &&
-    content[0].is_error === true &&
-    receiptContent(content[0].content)
+    content.length > 0 &&
+    content.every(isClaudeRepeatReceipt)
   );
 }
 

@@ -83,7 +83,8 @@ The Tools summary flags partial coverage and retains the observed counts.
 A repeat submission receives the immutable answer receipt without spending an additional call.
 If a repeated Bedrock submission includes a number the harness cannot represent exactly, the tool event preserves the arguments as JSON text in `argumentsJson`.
 Claude Code reserves one additional model turn for the final text response after the last allowed tool call.
-If a repeated submission uses that final turn, the runtime verifies the answer acknowledgment and the matching immutable receipt before grading the first answer.
+If the final turn repeats an answer, the runtime verifies the original acknowledgment and matches each repeat call to its immutable receipt before grading the first answer.
+The runtime accepts the receipts in one message or in separate messages.
 OpenCode reserves one additional text-only step when tools are available because it disables tools on its final step.
 Built-in Bedrock makes a single POST per Converse request and accepts only a complete HTTP 200 response.
 It checks compressed responses through the end of the stream before using any content.

@@ -198,6 +198,27 @@ it("accepts a turn limit only after a confirmed submission and a matched answer 
     answer: 42,
     usage: { inputTokens: 10, outputTokens: 15 },
   });
+  const repeats = {
+    type: "assistant",
+    message: {
+      id: "repeats",
+      content: [...call("b").message.content, ...call("c").message.content],
+    },
+  };
+  const other = reply("c", immutableAnswerReceipt, true);
+  const group = (...replies: (typeof receipt)[]) => ({
+    type: "user",
+    message: { content: replies.flatMap((item) => item.message.content) },
+  });
+  for (const responses of [
+    [receipt, other],
+    [group(receipt, other)],
+    [group(other, receipt)],
+  ]) {
+    await expect(
+      execute({ events: [...first, repeats, ...responses, limit], answer: 42 }),
+    ).resolves.toMatchObject({ answer: 42 });
+  }
   const terminal = JSON.stringify(limit);
   const repeated = JSON.stringify(call("b")).replace(
     '"content":',
@@ -235,6 +256,29 @@ it("accepts a turn limit only after a confirmed submission and a matched answer 
     expect(output).toHaveProperty("transcript.4", packet);
   }
   for (const invalid of [
+    [...first, repeats, receipt, limit],
+    [
+      ...first,
+      call("b"),
+      {
+        type: "user",
+        message: {
+          content: [
+            ...receipt.message.content,
+            { type: "text", text: "Extra" },
+          ],
+        },
+      },
+      limit,
+    ],
+    [...first, repeats, group(receipt, receipt), limit],
+    [...first, repeats, group(receipt, reply("c", "Rejected", true)), limit],
+    [
+      ...first,
+      repeats,
+      group(receipt, reply("other", immutableAnswerReceipt, true)),
+      limit,
+    ],
     [
       ...first,
       repeated.replace('"id":"b"', '"id":"other","id":"b"'),

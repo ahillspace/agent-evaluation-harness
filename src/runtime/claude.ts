@@ -158,6 +158,15 @@ export function claudeConflicts(line: string) {
   return { metering, controls };
 }
 
+export function isClaudeRepeatReceipt(block: unknown): boolean {
+  return (
+    record(block) &&
+    block.type === "tool_result" &&
+    block.is_error === true &&
+    receiptContent(block.content)
+  );
+}
+
 // An immutable receipt is free, but Claude still counts its model turn.
 // Only excuse that native limit when every tool call settled and the final
 // turn exclusively repeated an already acknowledged submission.
@@ -205,12 +214,7 @@ export function claudeReceiptAtLimit(transcript: Json[]): boolean {
         if (!call || call === "done") return false;
         calls.set(id, "done");
         if (recorded) {
-          if (
-            call !== "repeat" ||
-            block.is_error !== true ||
-            !receiptContent(block.content)
-          )
-            return false;
+          if (call !== "repeat" || !isClaudeRepeatReceipt(block)) return false;
           receipt = true;
         } else if (
           call === "answer" &&

@@ -164,3 +164,41 @@ it("pins Code Mode for direct models and suppresses model-specific host tools wi
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+const cleanup = Object.assign(new Error("Process cleanup failed"), {
+  code: "cleanup_failed",
+});
+const refused = Object.assign(new Error("Admission closed"), {
+  code: "cleanup_failed",
+  beforeAdmission: true,
+});
+const ordinary = new Error("Catalog unavailable");
+
+it.each([
+  [refused, cleanup, cleanup],
+  [cleanup, refused, cleanup],
+  [ordinary, refused, refused],
+  [refused, refused, refused],
+  [ordinary, new Error("Version unavailable"), ordinary],
+])(
+  "reports the strongest failure from %s and %s",
+  async (models, version, expected) => {
+    const run = vi
+      .fn<ProcessSupervisor["run"]>()
+      .mockRejectedValueOnce(models)
+      .mockRejectedValueOnce(version);
+    const directory = await mkdtemp(path.join(tmpdir(), "aeh-catalog-errors-"));
+    try {
+      await expect(
+        new CodexModelCatalog({ run }, directory).prepare({
+          codeMode: true,
+          model: "fixture",
+          directory,
+          timeoutMs: 1000,
+        }),
+      ).rejects.toBe(expected);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

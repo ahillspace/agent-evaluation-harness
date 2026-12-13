@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { isCleanupAdmissionError } from "../contracts/execution-failure.js";
 import type { ProcessSupervisor } from "./process-supervisor.js";
 
 const catalogSchema = z
@@ -58,15 +59,19 @@ export class CodexModelCatalog {
       }),
       this.supervisor.run({ ...options, args: ["--version"] }),
     ]);
-    // Drain both commands before settling a withdrawal. A sibling may still
-    // fail cleanup after the first process returns its cancellation reason.
+    // A failed cleanup keeps the invocation checkpoint open.
+    // Report a refusal only if neither command left unresolved resources.
+    let refusal: unknown;
     for (const result of results) {
       if (
-        result.status === "rejected" &&
-        result.reason?.code === "cleanup_failed"
+        result.status !== "rejected" ||
+        result.reason?.code !== "cleanup_failed"
       )
-        throw result.reason;
+        continue;
+      if (!isCleanupAdmissionError(result.reason)) throw result.reason;
+      refusal ??= result.reason;
     }
+    if (refusal) throw refusal;
     const [catalogResult, versionResult] = results;
     if (catalogResult.status === "rejected") throw catalogResult.reason;
     if (versionResult.status === "rejected") throw versionResult.reason;

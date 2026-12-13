@@ -163,6 +163,7 @@ Windows, macOS, and Linux use the same connection, provider, and invocation work
 Provider adapters do not choose an operating system or import concrete platform implementations.
 
 `ProcessSupervisor` owns shared invocation scheduling, output bounds, deadlines, cancellation, and shutdown.
+When preparing the Codex model catalog, the runtime waits for both commands and preserves any unresolved process cleanup even if the supervisor refused the other command.
 Codex MCP calls use the invocation timeout instead of a shorter native per-tool default; the supervisor still enforces the total invocation deadline.
 Selected Codex MCP tools expose their argument schemas at startup rather than requiring deferred tool search, with a 1 MiB schema compaction threshold.
 External MCP calls use native JSON schemas because Code Mode can reduce complex nested argument types to unknown.

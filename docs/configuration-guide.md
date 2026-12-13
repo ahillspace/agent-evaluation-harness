@@ -35,6 +35,7 @@ The built-in Bedrock Converse harness uses non-streaming requests.
 OpenCode's Bedrock integration requires ConverseStream support.
 Claude Code on a Bedrock connection uses Bedrock's streaming invocation, so a gateway must pass the `application/vnd.amazon.eventstream` response through unchanged.
 For a gateway that speaks the Anthropic Messages API instead, use an Anthropic connection with Claude Code.
+Settings keeps discovery results with the connection revision you checked, even if an earlier save finishes later.
 Connection discovery does not prove that a gateway accepts every model or invocation feature.
 
 ### Connect Tableau tools

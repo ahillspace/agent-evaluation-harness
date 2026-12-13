@@ -91,13 +91,14 @@ export function Settings({
     return () => controller.abort();
   }, [section, refreshVersion]);
   useEffect(() => () => check.current?.controller.abort(), []);
-  const clearTest = (id: string) => {
-    if (check.current?.id === id) {
+  const clearTest = (id: string, key: string) => {
+    if (check.current?.id === id && check.current.key === key) {
       check.current.controller.abort();
       check.current = null;
       setTesting("");
     }
     setTestResults((values) => {
+      if (values[id]?.key !== key) return values;
       const next = { ...values };
       delete next[id];
       return next;
@@ -109,12 +110,13 @@ export function Settings({
     const current = workspace.connections.find(
       (item) => item.id === pending.id,
     );
-    if (!current || checkKey(current) !== pending.key) clearTest(pending.id);
+    if (!current || checkKey(current) !== pending.key)
+      clearTest(pending.id, pending.key);
   }, [workspace.connections]);
   const test = async (connection: ConnectionRecord) => {
     const { id } = connection;
     const key = checkKey(connection);
-    clearTest(id);
+    clearTest(id, key);
     const controller = new AbortController();
     check.current = { id, key, controller };
     setTesting(id);
@@ -378,7 +380,8 @@ export function Settings({
           connection={editing.connection}
           onClose={() => setEditing(null)}
           onSaved={() => {
-            if (editing.connection !== "new") clearTest(editing.connection.id);
+            if (editing.connection !== "new")
+              clearTest(editing.connection.id, checkKey(editing.connection));
             setEditing((current) => (current === editing ? null : current));
             refresh();
           }}

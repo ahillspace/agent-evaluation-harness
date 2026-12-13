@@ -642,7 +642,10 @@ export class ResearchService {
             limits: baseline.manifest.limits,
             repetitions: baseline.manifest.repetitions,
             name: `${session.name}: candidate ${session.runIds.length}`,
-            target: { kind: "managed", agent: session.pendingProposal },
+            target: {
+              kind: "managed",
+              agent: this.validateProposal(session, session.pendingProposal),
+            },
           },
           session.id,
           baseline.manifest,

@@ -545,6 +545,70 @@ it("records policy outcomes separately from requested keep and stop, and supplie
     durationMs: expect.any(Number),
   });
 });
+it.each([true, false])(
+  "checks a saved proposal against audited answers after restart (copied = %s)",
+  async (copied) => {
+    const ready = signal(),
+      gate = signal();
+    const resolveTarget = vi.fn(fixtureRuntime().resolveTarget);
+    const f = await fixture({
+      resolveTarget,
+      async researcher(input) {
+        if (input.conversationId) return stop;
+        await input.readEvidence({
+          runId: JSON.parse(input.message).baselineRun.runId,
+          includeGold: true,
+        });
+        ready.resolve();
+        await gate.promise;
+        return next;
+      },
+    });
+    const bank = await f.app.execute("banks.create", {
+      name: "Regional",
+      questions: [{ id: "q", text: "Name?", expected: "Synthetic Lilac 324" }],
+    });
+    const { id, baselineRunId } = await f.launch({
+      baseline: { agent, bankRevisionId: bank.id },
+    });
+    await ready.promise;
+    await f.control(id, "pause");
+    gate.resolve();
+    expect((await f.settled(id)).status).toBe("paused");
+    await f.app.close();
+    // Earlier versions could queue a copy while Pause drained the turn.
+    if (copied) {
+      const db = new Database(join(f.directory, "workspace.sqlite"));
+      try {
+        const session = db.require("research", id);
+        const proposal = {
+          ...agent,
+          systemPrompt: "Example: Synthetic Lilac 324",
+        };
+        session.turns[0]!.output.proposal = proposal;
+        db.update("research", { ...session, pendingProposal: proposal });
+      } finally {
+        db.close();
+      }
+    }
+    await f.restart();
+    const turn = () =>
+      f.app.execute("research.turn", { sessionId: id, index: 0 });
+    const saved = await turn();
+    resolveTarget.mockClear();
+    await f.control(id, "resume");
+    const resumed = await f.settled(id);
+    expect(resumed.status).toBe(copied ? "failed" : "completed");
+    expect(await turn()).toEqual(saved);
+    expect(resumed.conversationId).toBe("fixture");
+    if (copied) {
+      expect(resumed.error).toMatch(/private reference answer/);
+      expect(resumed.runIds).toEqual([baselineRunId]);
+      expect(resolveTarget).not.toHaveBeenCalled();
+    } else expect(resumed.runIds).toHaveLength(2);
+  },
+);
+
 it("settles interruptions once and keeps usage with the original run across restart and resume", async () => {
   const ready = signal();
   let calls = 0;

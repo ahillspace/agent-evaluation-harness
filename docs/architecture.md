@@ -207,6 +207,7 @@ The initial bundle includes instructions, guidance, objective, configuration, mu
 It excludes banks, gold answers, transcripts, and prior configuration history.
 The researcher requests evidence explicitly through a restricted read interface.
 Gold retrieval creates an audit event.
+The engine checks proposals against disclosed answers when recording the turn and before preparing a candidate, including proposals restored after an upgrade.
 Each later turn resumes the exact provider conversation ID.
 A malformed native protocol message invalidates the researcher decision before any proposed candidate launches.
 Bedrock refuses to resume a checkpoint with invalid UTF-8 or repeated JSON fields before invoking the provider.

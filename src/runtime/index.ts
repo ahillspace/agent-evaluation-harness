@@ -835,11 +835,7 @@ class LocalRuntime implements RuntimePort {
   ) {
     if (harness !== "bedrock") return false;
     const history = await readBedrockHistory(this.researchDirectory(sessionId));
-    return (
-      history.id === conversationId &&
-      !history.pending &&
-      !history.messages.length
-    );
+    return history.id === conversationId && !history.messages.length;
   }
 
   async researcher(

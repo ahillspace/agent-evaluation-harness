@@ -247,7 +247,36 @@ export async function readBedrockHistory(
         "The saved Bedrock conversation contains duplicate JSON fields.",
         "continuity_failed",
       );
-    return conversationSchema.parse(history);
+    const state = conversationSchema.parse(history);
+    if (state.pending)
+      throw new BedrockFailure(
+        "The Bedrock conversation has an unresolved invocation.",
+        "continuity_failed",
+      );
+
+    // Earlier writers saved one unsent prompt before marking the request pending.
+    // Only discard that exact shape, in memory, before choosing the next input.
+    const last = state.messages.at(-1);
+    if (last?.role === "user" && last.content.length === 1) {
+      const block = last.content[0]!;
+      if (typeof block.text === "string" && Object.keys(block).length === 1)
+        state.messages.pop();
+    }
+    const end = state.messages.at(-1);
+    if (
+      end &&
+      (end.role !== "assistant" ||
+        !end.content.length ||
+        end.content.some(
+          (block) =>
+            !validAssistantBlock(block) || Object.hasOwn(block, "toolUse"),
+        ))
+    )
+      throw new BedrockFailure(
+        "The saved Bedrock conversation does not end at a completed turn.",
+        "continuity_failed",
+      );
+    return state;
   } catch (error) {
     if (error instanceof BedrockFailure) throw error;
     throw new BedrockFailure(
@@ -309,13 +338,9 @@ export async function invokeBedrock(input: {
   };
   if (input.conversationId) {
     state = await readBedrockHistory(input.directory, maximum);
-    if (
-      state.id !== input.conversationId ||
-      state.fingerprint !== fingerprint ||
-      state.pending
-    )
+    if (state.id !== input.conversationId || state.fingerprint !== fingerprint)
       throw new BedrockFailure(
-        "The Bedrock conversation cannot resume with changed settings or an unresolved invocation.",
+        "The Bedrock conversation cannot resume with a different ID or settings.",
         "continuity_failed",
       );
   }

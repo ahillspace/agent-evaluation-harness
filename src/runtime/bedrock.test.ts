@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { invokeBedrock } from "./bedrock.js";
@@ -233,6 +233,23 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
       });
       expect(second.conversationId).toBe(first.conversationId);
       expect(requests.at(-1)?.body.messages).toHaveLength(3);
+      const file = path.join(directory, "bedrock-conversation.json");
+      const settled = JSON.parse(await readFile(file, "utf8"));
+      const unsent = { role: "user", content: [{ text: "Stale summary" }] };
+      await writeFile(
+        file,
+        JSON.stringify({ ...settled, messages: [...settled.messages, unsent] }),
+      );
+      await invokeBedrock({
+        ...input,
+        role: "researcher",
+        prompt: "Updated summary",
+        conversationId: first.conversationId,
+      });
+      expect(requests.at(-1)?.body.messages).toEqual([
+        ...settled.messages,
+        { role: "user", content: [{ text: "Updated summary" }] },
+      ]);
       await expect(
         invokeBedrock({
           ...input,
@@ -240,28 +257,43 @@ it.skipIf(!["win32", "darwin", "linux"].includes(process.platform))(
           conversationId: "different",
         }),
       ).rejects.toThrow("cannot resume");
-      const saved = JSON.parse(
-        await readFile(
-          path.join(directory, "bedrock-conversation.json"),
-          "utf8",
-        ),
-      );
-      const { writeFile } = await import("node:fs/promises");
+      const saved = JSON.parse(await readFile(file, "utf8"));
+
       const history = JSON.stringify(saved);
       const corrupt = Buffer.from(history);
       const offset = corrupt.indexOf("First research turn");
       expect(offset).toBeGreaterThan(0);
       corrupt[offset] = 0xff;
       const before = requests.length;
+      const withTail = (...messages: unknown[]) =>
+        JSON.stringify({
+          ...saved,
+          messages: [...saved.messages, ...messages],
+        });
       for (const damaged of [
         corrupt,
+        withTail(unsent, unsent),
+        withTail(
+          unsent,
+          {
+            role: "assistant",
+            content: [
+              { toolUse: { toolUseId: "a", name: "lookup", input: {} } },
+            ],
+          },
+          unsent,
+        ),
+        withTail({
+          role: "user",
+          content: [{ toolResult: { toolUseId: "a" } }],
+        }),
+        withTail({ role: "user", content: [{ text: "One" }, { text: "Two" }] }),
         history.replace('"pending":false', '"pending":true,"pending":false'),
         history.replace(
           '"text":"First research turn"',
           '"text":"Lost","text":"First research turn"',
         ),
       ]) {
-        const file = path.join(directory, "bedrock-conversation.json");
         await writeFile(file, damaged);
         await expect(
           invokeBedrock({

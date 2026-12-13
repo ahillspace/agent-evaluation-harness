@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { bedrockGateway } from "../../tests/fixtures/bedrock.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ConnectionService } from "./connections.js";
@@ -398,9 +398,13 @@ it("limits checkpoint bytes before trying to parse legacy history", async () => 
   }
 });
 
-it.each(["halt", "pause"] as const)(
-  "sends the initial bundle once after %s at acknowledgement and forwards failed evidence cleanup",
-  async (action) => {
+it.each([
+  { action: "halt", legacy: false },
+  { action: "pause", legacy: false },
+  { action: "halt", legacy: true },
+] as const)(
+  "sends the initial bundle once after $action at acknowledgement (legacy checkpoint $legacy) and forwards failed evidence cleanup",
+  async ({ action, legacy }) => {
     let first = true;
     const port = fixtureRuntime({
       researcherNeedsInitialPrompt:
@@ -444,6 +448,21 @@ it.each(["halt", "pause"] as const)(
       expect(saved.session.researcherInvocations ?? 0).toBe(0);
       expect(converse).not.toHaveBeenCalled();
       await app.close();
+      if (legacy) {
+        const root = path.join(directory, "research-conversations");
+        const [sessionDirectory] = await readdir(root);
+        const file = path.join(
+          root,
+          sessionDirectory!,
+          "bedrock-conversation.json",
+        );
+        const checkpoint = JSON.parse(await readFile(file, "utf8"));
+        checkpoint.messages.push({
+          role: "user",
+          content: [{ text: "Old instructions" }],
+        });
+        await writeFile(file, JSON.stringify(checkpoint));
+      }
       app = await open();
       close.mockRejectedValueOnce(new Error("Failed to close"));
       converse.mockResolvedValueOnce(

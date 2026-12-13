@@ -205,6 +205,7 @@ Gold retrieval creates an audit event.
 Each later turn resumes the exact provider conversation ID.
 A malformed native protocol message invalidates the researcher decision before any proposed candidate launches.
 Bedrock refuses to resume a checkpoint with invalid UTF-8 or repeated JSON fields before invoking the provider.
+The Bedrock reader excludes a single unsent text prompt saved by earlier versions before dispatch, and refuses pending or ambiguous turn endings.
 An empty, settled Bedrock checkpoint receives the initial instructions on that same conversation after interruption.
 An unresolved evidence helper shutdown halts new work while preserving the received decision and usage for recovery.
 Resume honors an older explicit stop for the current Run under the frozen stopping policy when no engine outcome was saved.

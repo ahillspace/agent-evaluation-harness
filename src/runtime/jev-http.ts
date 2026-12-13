@@ -145,82 +145,96 @@ function tokenLimitResponse(status: number, response: Json): boolean {
 
 const requestSubject = /^(?:request|input|context|prompt|payload|comparison)$/i;
 
-function capacityMessage(message: string, fieldValidation: boolean) {
-  if (fieldValidation) return false;
+// Match the limit immediately after its subject. A token count elsewhere
+// in the same diagnostic is not evidence of a limit.
+function requestLimit(predicate: string) {
+  if (
+    /^(?:is |was )?too (?:long|large)$/.test(predicate) ||
+    /^(?:has|contains|uses) too many tokens?$/.test(predicate)
+  )
+    return true;
 
-  // A bare ceiling can stand alone. Within a sentence it qualifies the
-  // preceding subject until a new subject introduces its own limit.
-  let wholeInput: boolean | undefined;
-  for (const part of message.split(/, |\b(?:but|and)\b/)) {
+  const exceeded = /^exceed(?:s|ed|ing)? (?:the )?(.+)$/.exec(predicate)?.[1];
+  if (exceeded)
+    return /\b(?:\d[\d,]* (?:tokens?|characters?|bytes?)|context(?: window| length)?|capacity|token limit(?: of \d[\d,]*)?|number of tokens|length|size)$/.test(
+      exceeded,
+    );
+  return /^(?:(?:must|should) (?:be|contain|have)|is|was) (?:at most|less than|fewer than|no more than|limited to|up to) \d[\d,]* (?:tokens?|characters?|bytes?)$/.test(
+    predicate,
+  );
+}
+
+function capacityMessage(sentence: string) {
+  // A standalone ceiling after a comma qualifies the preceding subject.
+  let allowBare = true;
+  for (const part of sentence.split(/, |\b(?:but|and|while)\b/)) {
     const clause = part.trim().replace(/^(?:the|your|this) /, "");
-    const measure =
-      /^(?:model['’]s )?(?:max(?:imum)? )?(?:context (?:length|window)|(?:input |request )?token (?:count|limit)|capacity)\b/.test(
-        clause,
-      );
-    const bound =
-      /\b(?:at most|less than|fewer than|no more than|limited to|up to|maximum(?: of| is|:)?) \d[\d,]* (tokens?|characters?|bytes?)\b/.exec(
-        clause,
-      );
-    const bare =
-      bound?.index === 0 ||
-      /^(?:too many tokens?|token limit|max(?:imum)? number of tokens)\b/.test(
-        clause,
-      );
-    if (!bare) {
-      const subject =
-        /^(?:complete )?(\w+)(?: body| entity)?(?: size| length| tokens?| token count)? (?=(?:is|was|must|should|has|too|exceed(?:s|ed|ing)?|\w+ (?:too many|up to))\b)/.exec(
-          clause,
-        )?.[1];
-      wholeInput =
-        measure ||
-        (subject !== undefined && requestSubject.test(subject)) ||
-        /^model (?:accepts|supports)\b/.test(clause);
-    }
-    if (wholeInput === false) continue;
+    if (!clause) continue;
+    const excess =
+      /^too many tokens?(?: (?:in|for) (?:the |your )?(\w+))?$/.exec(clause);
+    if (excess && (excess[1] ? requestSubject.test(excess[1]) : allowBare))
+      return true;
+    if (allowBare && /^maximum(?: of| is|:)? \d[\d,]* tokens?$/.test(clause))
+      return true;
+    if (/^model (?:accepts|supports) up to \d[\d,]* tokens?$/.test(clause))
+      return true;
 
-    const exceeded = /\bexceed(?:s|ed|ing)?\b(.*)/.exec(clause)?.[1];
-    if (
-      exceeded !== undefined &&
-      (measure ||
-        /\b(?:tokens?|context|capacity|length|size|bytes?|characters?)\b/.test(
-          exceeded,
-        ))
-    )
-      return true;
-    if (
-      /\btoo many tokens?\b/.test(clause) ||
-      /\b(?:max(?:imum)? (?:context (?:length|window)|number of tokens)|token limit)(?: is| of|:)? \d/.test(
+    const [, measure, limit] =
+      /^((?:model['’]s )?(?:max(?:imum)? )?(?:context (?:window|length)|(?:request |input )?token (?:count|limit)|number of tokens|capacity)):? (.+)$/.exec(
         clause,
-      ) ||
-      bound?.[1]?.startsWith("token") ||
-      (wholeInput && (bound || /\btoo (?:long|large)\b/.test(clause)))
-    )
-      return true;
+      ) ?? [];
+    if (
+      measure &&
+      limit &&
+      (allowBare || /\b(?:request|input|model|context)\b/.test(measure))
+    ) {
+      if (
+        /^(?:(?:has been |was |is )?exceeded|exceeds? \d[\d,]*(?: tokens?)?)$/.test(
+          limit,
+        )
+      )
+        return true;
+      // A count alone is metering. Only a declared maximum is a ceiling.
+      if (
+        /\b(?:max(?:imum)?|limit)\b/.test(measure) &&
+        /^(?:is |of )?\d[\d,]*(?: tokens?)?$/.test(limit)
+      )
+        return true;
+    }
+
+    const [, subject, predicate] =
+      /^(?:complete )?(\w+)(?: body| entity)?(?: size| length| tokens?| token count)? (.+)$/.exec(
+        clause,
+      ) ?? [];
+    const request =
+      subject && requestSubject.test(subject) ? predicate : undefined;
+    if (request && requestLimit(request)) return true;
+    allowBare = !!request && /^(?:is|was)\b/.test(request);
   }
   return false;
 }
 
 // Metering fields and echoed request values do not explain a rejection.
-function capacityDiagnostic(
-  value: Json | undefined,
-  fieldValidation = false,
-): boolean {
+function capacityDiagnostic(value: Json | undefined): boolean {
   if (typeof value === "string")
     return value
       .toLowerCase()
       .replace(/[_-]/g, " ")
       .replace(/\s+/g, " ")
       .split(/[.!?;]/)
-      .some((sentence) => capacityMessage(sentence, fieldValidation));
-  if (Array.isArray(value))
-    return value.some((item) => capacityDiagnostic(item, fieldValidation));
+      .some(capacityMessage);
+  if (Array.isArray(value)) return value.some(capacityDiagnostic);
   if (!value || typeof value !== "object") return false;
-  const location = Array.isArray(value.loc) ? value.loc.at(-1) : undefined;
-  const field =
-    fieldValidation ||
-    (typeof location === "string" &&
-      location !== "body" &&
-      !requestSubject.test(location));
+  if (Array.isArray(value.loc)) {
+    const path = value.loc[0] === "body" ? value.loc.slice(1) : value.loc;
+    if (
+      path.length &&
+      (path.length !== 1 ||
+        typeof path[0] !== "string" ||
+        !requestSubject.test(path[0]))
+    )
+      return false;
+  }
   return [
     value.error,
     value.detail,
@@ -229,7 +243,7 @@ function capacityDiagnostic(
     value.code,
     value.error_type,
     value.type,
-  ].some((item) => capacityDiagnostic(item, field));
+  ].some(capacityDiagnostic);
 }
 function rejection(
   status: number,

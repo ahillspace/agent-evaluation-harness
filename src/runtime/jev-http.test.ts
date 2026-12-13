@@ -375,6 +375,12 @@ it.each([
   [{ detail: "Expected an integer for input_tokens" }, "invalid_request"],
   [{ detail: "You requested 9000 tokens." }, "invalid_request"],
   ...[
+    "Model name is too long, request token count exceeds 8192",
+    "Too many tokens in the request",
+    "Too many tokens in prompt",
+    "Model name is invalid. Too many tokens.",
+    "Model name is invalid while input exceeds 8192 tokens",
+    "The token limit: 8192",
     "The input contains too many tokens",
     "The prompt uses too many tokens",
     "The model supports up to 8192 tokens",
@@ -409,6 +415,14 @@ it.each([
     "Input must be at most 8192 characters",
   ].map((msg) => [{ detail: [{ msg }] }, "capacity_exceeded"] as const),
   ...[
+    "Input field too many tokens",
+    "Model name is too long, maximum number of tokens is 12",
+    "Too many tokens in model name",
+    "Too many tokens for the model name",
+    "The request has 8192 tokens while model name exceeds 256 characters",
+    "The request has 8192 tokens but the model name is too long.",
+    "The request has 8192 tokens because model name exceeds 256 characters",
+    "The maximum is 12 tokens for model name",
     "Model name accepts up to 12 tokens",
     "Model name up to 12 tokens",
     "Model name supports up to 12 tokens",
@@ -467,6 +481,45 @@ it.each([
     {
       detail: [
         { loc: ["body", "model"], msg: "Model name must be at most 12 tokens" },
+        { loc: ["body", "input"], msg: "Input exceeds 8192 tokens" },
+      ],
+    },
+    "capacity_exceeded",
+  ],
+  ...[
+    ["body", "tags", 0],
+    ["body", "state", "expected", 0],
+    ["body", "state", "input"],
+  ].map(
+    (loc) =>
+      [
+        { detail: [{ loc, msg: "Too many tokens" }] },
+        "invalid_request",
+      ] as const,
+  ),
+  [
+    {
+      detail: [
+        {
+          loc: ["body", "state", "input"],
+          msg: "Input must be at most 12 tokens",
+        },
+      ],
+    },
+    "invalid_request",
+  ],
+  [
+    { detail: [{ loc: ["body"], msg: "Too many tokens" }] },
+    "capacity_exceeded",
+  ],
+  [
+    { detail: [{ loc: ["body", "input"], msg: "Too many tokens" }] },
+    "capacity_exceeded",
+  ],
+  [
+    {
+      detail: [
+        { loc: ["body", "state", "expected", 0], msg: "Too many tokens" },
         { loc: ["body", "input"], msg: "Input exceeds 8192 tokens" },
       ],
     },

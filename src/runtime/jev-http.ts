@@ -120,27 +120,22 @@ function retryDelay(header: string | null, attempt: number): number {
   }
   return 250 * 2 ** attempt;
 }
+function hasTokenLimitCode(value: Json | undefined): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return [value.code, value.error_type, value.type].some(
+    (code) =>
+      code === "max_tokens_exceeded" ||
+      code === "context_length_exceeded" ||
+      code === "token_limit_exceeded",
+  );
+}
+
 function tokenLimitResponse(status: number, response: Json): boolean {
   if (![400, 413, 422].includes(status)) return false;
-  const body =
-    response && typeof response === "object" && !Array.isArray(response)
-      ? response
-      : {};
-  return [body.error, body.detail, body].some(
-    (value) =>
-      value &&
-      typeof value === "object" &&
-      !Array.isArray(value) &&
-      [value.code, value.error_type, value.type].some(
-        (code) =>
-          typeof code === "string" &&
-          [
-            "max_tokens_exceeded",
-            "context_length_exceeded",
-            "token_limit_exceeded",
-          ].includes(code),
-      ),
-  );
+  if (!response || typeof response !== "object" || Array.isArray(response))
+    return false;
+  // Only an explicit envelope rejection permits another request.
+  return [response.error, response.detail, response].some(hasTokenLimitCode);
 }
 
 const requestSubject = /^(?:request|input|context|prompt|payload|comparison)$/i;
@@ -235,6 +230,7 @@ function capacityDiagnostic(value: Json | undefined): boolean {
     )
       return false;
   }
+  if (hasTokenLimitCode(value)) return true;
   return [
     value.error,
     value.detail,

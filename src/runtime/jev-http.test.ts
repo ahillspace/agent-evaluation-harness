@@ -525,6 +525,22 @@ it.each([
     },
     "capacity_exceeded",
   ],
+  ...(
+    [
+      [["body"], "capacity_exceeded"],
+      [["body", "input"], "capacity_exceeded"],
+      [["body", "model"], "invalid_request"],
+      [["body", "state", "expected", 0], "invalid_request"],
+    ] as const
+  ).flatMap(([loc, expected]) =>
+    ["code", "error_type", "type"].map(
+      (key) =>
+        [
+          { detail: [{ loc, [key]: "max_tokens_exceeded" }] },
+          expected,
+        ] as const,
+    ),
+  ),
   [{}, "invalid_request"],
   [{ detail: "Missing model field" }, "invalid_request"],
   [{ error: { message: "Unknown classifier" } }, "invalid_request"],

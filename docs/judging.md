@@ -83,7 +83,8 @@ A limit after a comma still applies to the preceding field unless the provider n
 An exceeded context window, token count limit or complete input size limit counts as a capacity diagnostic.
 A field length error remains a request validation error even when the provider includes a token count or measures that field in tokens.
 A validation path that identifies a nested field or list item applies only to that field or item.
-Only a recognized provider rejection code triggers a larger-context retry.
+Only a recognized provider rejection code on the response itself or its direct error or detail object triggers a larger-context retry.
+A code in a list of validation errors can explain a capacity failure without triggering a retry.
 Usage fields alone do not change a request validation error into a capacity error.
 Provider and capacity errors remain distinct from incorrect answers.
 

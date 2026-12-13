@@ -34,7 +34,10 @@ import type {
 } from "../contracts.js";
 import { closeSync, openSync, realpathSync } from "node:fs";
 import { AppError } from "../domain/errors.js";
-import { recordedGenerationUsage } from "../contracts/harnesses.js";
+import {
+  openCodeToolIdentity,
+  recordedGenerationUsage,
+} from "../contracts/harnesses.js";
 import { fitsJsonDepth, sqliteJsonDepth } from "../contracts/json.js";
 import {
   jevReportedUsage,
@@ -573,6 +576,14 @@ export class Database {
           "This catalog requires a newer application version.",
         );
       this.db.function("activity_fields", activityFields);
+      this.db.function("opencode_tool_key", (fields) => {
+        if (fields === null) return null;
+        // Multi-path json_extract retains field types without copying tool output.
+        const [tool, messageID, id, callID] = JSON.parse(
+          String(fields),
+        ) as unknown[];
+        return openCodeToolIdentity({ tool, messageID, id, callID }) ?? null;
+      });
       this.db.function("assessment_preview", (data) =>
         messageText(data as Uint8Array, assessmentPreviewLimit),
       );
@@ -1026,10 +1037,9 @@ export class Database {
       events = `SELECT type FROM counted_events WHERE run_id=? AND type IN ('usage','tool.completed','tool.call','turn.started','agent.turn')
         GROUP BY attempt_id,type,CASE type
           WHEN 'usage' THEN COALESCE(json_extract(data,'$.id'),sequence)
-          WHEN 'tool.completed' THEN COALESCE(json_extract(data,'$.id'),json_extract(data,'$.callID'),sequence)
-          ELSE sequence END,
-          CASE WHEN type='tool.completed' THEN json_extract(data,'$.messageID') END,
-          CASE WHEN type='tool.completed' THEN json_extract(data,'$.tool') END`;
+          WHEN 'tool.completed' THEN COALESCE(opencode_tool_key(
+            json_extract(data,'$.tool','$.messageID','$.id','$.callID')),sequence)
+          ELSE sequence END`;
     const row = this.db
       .prepare(
         `WITH counted_events AS (

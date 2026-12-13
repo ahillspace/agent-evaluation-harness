@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { openCodeToolIdentity } from "../contracts/harnesses.js";
 import { openCodeProvider } from "./model-providers.js";
 import type { ProcessSpec, ProcessSupervisor } from "./process-supervisor.js";
 
@@ -22,7 +23,8 @@ export function writeOpenCodeInstructions(cwd: string, system: string) {
   );
 }
 
-export function openCodeToolKey(raw: Record<string, unknown>) {
+/** A recognized tool without a usable ID counts on every occurrence. */
+export function openCodeTool(raw: Record<string, unknown>) {
   const part = object(raw.part);
   if (
     raw.type !== "tool_use" ||
@@ -30,14 +32,11 @@ export function openCodeToolKey(raw: Record<string, unknown>) {
     typeof part.tool !== "string"
   )
     return;
-  const id = typeof part.id === "string" ? part.id : part.callID;
-  if (typeof id !== "string" || !id) return;
-  // OpenCode can reuse call IDs across messages.
-  return JSON.stringify([
-    typeof part.messageID === "string" ? part.messageID : null,
-    id,
-    part.tool,
-  ]);
+  return { name: part.tool, key: openCodeToolIdentity(part) };
+}
+
+export function openCodeToolKey(raw: Record<string, unknown>) {
+  return openCodeTool(raw)?.key;
 }
 
 export function openCodeToolOutputTruncated(raw: Record<string, unknown>) {

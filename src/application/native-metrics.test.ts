@@ -347,38 +347,52 @@ it("reopens Claude tool calls and errors independently of ambiguous metering", a
   }
 });
 
-it.each([true, false])(
-  "reopens distinct OpenCode tools across attempts and messages (part ID present %s)",
-  async (withId) => {
+it.each<[Record<string, Json>, Record<string, Json>, boolean]>([
+  [{ id: "p1", callID: "a" }, { id: "p1", callID: "b" }, true],
+  [{ callID: "shared" }, { callID: "shared" }, true],
+  [{}, {}, false],
+  [{ id: "", callID: "a" }, { id: "", callID: "a" }, false],
+  [{ callID: "" }, { callID: "" }, false],
+  [{ id: 1, callID: "a" }, { id: 2, callID: "a" }, true],
+  [{ id: 1, callID: "a" }, { id: 1, callID: "b" }, false],
+  [{ id: 1, callID: 2 }, { id: 1, callID: 2 }, false],
+  [{ id: "1" }, { id: "2" }, false],
+  [{ id: {}, callID: "a" }, { id: "{}", callID: "a" }, false],
+])(
+  "reopens OpenCode calls across attempts and messages (%j then %j, repeat %s)",
+  async (first, second, repeat) => {
     const dataDirectory = await mkdtemp(join(tmpdir(), "opencode-activity-"));
-    const shared = {
-      type: "tool",
-      callID: "shared",
-      messageID: "m1",
-      ...(withId ? { id: "p1" } : {}),
-      nested: JSON.parse("[".repeat(1001) + "42" + "]".repeat(1001)) as Json,
-    };
-    const lookup = {
+    const nested = JSON.parse(
+      "[".repeat(1001) + "42" + "]".repeat(1001),
+    ) as Json;
+    const lookup = (ids: Record<string, Json>, messageID = "m1") => ({
       type: "tool_use",
       part: {
-        ...shared,
+        type: "tool",
+        messageID,
+        ...ids,
         tool: "tableau_lookup",
         state: { status: "completed" },
       },
-    };
-    const query = {
+    });
+    const query = (ids: Record<string, Json>) => ({
       type: "tool_use",
       part: {
-        ...shared,
+        type: "tool",
+        messageID: "m1",
+        ...ids,
         tool: "tableau_query",
-        state: { status: "error", error: "Query failed" },
+        state: { status: "error", error: "Query failed", input: nested },
       },
-    };
+    });
     const transcript = [
-      lookup,
-      lookup,
-      query,
-      { ...lookup, part: { ...lookup.part, messageID: "m2" } },
+      lookup(first),
+      lookup(second),
+      query(first),
+      query(second),
+      { type: "step_finish", part: { id: "step", tool: "a" } },
+      { type: "step_finish", part: { id: "step", tool: "b" } },
+      lookup(first, "m2"),
     ];
     const open = () =>
       createApplication({
@@ -408,10 +422,13 @@ it.each([true, false])(
       await app.close();
       app = await open();
       const view = await app.execute("runs.observe", { runId: run.id });
-      expect.soft(view.performance?.target.toolCalls).toBe(6);
+      const calls = repeat ? 2 : 4;
+      expect
+        .soft(view.performance?.target)
+        .toMatchObject({ toolCalls: calls * 2 + 2, turns: 2 });
       expect(view.metrics?.tools.byTool).toMatchObject([
-        { name: "lookup", calls: 4, errors: { query: 0 } },
-        { name: "query", calls: 2, errors: { query: 2 } },
+        { name: "lookup", calls: calls + 2, errors: { query: 0 } },
+        { name: "query", calls, errors: { query: calls } },
       ]);
     } finally {
       await app.close();

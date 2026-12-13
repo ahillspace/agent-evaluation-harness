@@ -175,7 +175,9 @@ Bidirectional JSON-RPC request IDs are independent; a server request cannot cons
 Claude retains restricted access to its own native result files and read-only MCP resource helpers, without granting access to unrelated files or sessions.
 OpenCode uses the version 2.3.2 configuration and CLI contract, native tool schemas, connection-scoped resource permissions, and the invocation's output budget.
 Resuming OpenCode first checks local session metadata without starting MCP servers or calling a model, because its native resume command otherwise creates a missing session with the requested ID.
-Repeated OpenCode completions for the same tool and message count once toward the allowance when their part IDs match, using the provider call ID if the part ID is missing.
+Repeated OpenCode completions for the same tool and message count once toward the allowance when their nonempty string part IDs match.
+The provider call ID is used only when the part ID is missing or is not a string.
+If the chosen ID is empty or is not a string, each occurrence counts separately and retains its own error.
 When OpenCode exceeds the tool call limit or truncates a tool result, the runtime stops the process and records the failure without grading the answer.
 It still processes complete usage packets received during shutdown within the process output limit.
 Buffered steps count toward usage without clearing or replacing the response saved at the tool failure.
@@ -367,7 +369,7 @@ Stored `inputTokens` includes cached input and remains the budget-accounting tot
 Presentation labels inclusive input as input tokens and never derives a merged uncached class.
 Older target attempts recover cache from bounded provider usage events only when normalized input and output exactly match sealed usage.
 OpenCode step completions that reuse an ID across different messages leave invocation usage unknown, even when their token counts match.
-Within each attempt, OpenCode tool counts use the tool name, message ID and part ID, falling back to the provider call ID when the part ID is missing.
+Within each attempt, the OpenCode journal and transcript use the same tool identity as the runtime allowance.
 A provider call ID reused in a later message cannot transfer an error to an earlier tool.
 For pre-v6 OpenCode targets, research budgets and performance reports use the exact sum of recorded step costs only when those steps reproduce the stored charge under the original calculation and match the sealed token counts.
 Missing costs remain unknown, and the sealed evidence stays unchanged.

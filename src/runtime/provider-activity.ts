@@ -8,7 +8,7 @@ import type {
 import { claudeConflicts } from "./claude.js";
 import { harnessBridges, normalizeEvent } from "./harness.js";
 import { toolEventRejected } from "./execution-failure.js";
-import { openCodeToolKey } from "./opencode.js";
+import { openCodeTool } from "./opencode.js";
 import { codexPromptTokens } from "./usage.js";
 
 const maxErrorLength = 2000;
@@ -228,7 +228,7 @@ function opencode(
   connectionServers: ReadonlySet<string>,
 ): ProviderActivity {
   const steps = new Map<string, TokenClasses>();
-  const tools = new Map<string, ProviderToolCall>();
+  const tools = new Map<string | number, ProviderToolCall>();
   for (const line of lines) {
     const part = record(line.part) ? line.part : undefined;
     if (!part) continue;
@@ -255,16 +255,18 @@ function opencode(
         }),
       );
     }
-    const id = openCodeToolKey(line);
-    if (!id || typeof part.tool !== "string") continue;
+    const completion = openCodeTool(line);
+    if (!completion) continue;
+    const { name, key } = completion;
+    const id = key ?? tools.size;
     // Bridge names never contain an underscore, so the first one ends the server.
-    const separator = part.tool.indexOf("_");
-    const server = separator > 0 ? part.tool.slice(0, separator) : undefined;
+    const separator = name.indexOf("_");
+    const server = separator > 0 ? name.slice(0, separator) : undefined;
     const call =
       tools.get(id) ??
       (server && (connectionServers.has(server) || harnessBridges.has(server))
-        ? tool(server, part.tool.slice(separator + 1), false, connectionServers)
-        : tool(undefined, part.tool, true, connectionServers));
+        ? tool(server, name.slice(separator + 1), false, connectionServers)
+        : tool(undefined, name, true, connectionServers));
     tools.set(id, call);
     const state = record(part.state) ? part.state : undefined;
     if (state?.status === "error")

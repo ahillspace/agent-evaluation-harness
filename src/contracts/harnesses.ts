@@ -23,6 +23,18 @@ export function recordedGenerationUsage(
   return usage;
 }
 
+/** Journal entries can omit the tool name. Keep their IDs separate from named calls. */
+export function openCodeToolIdentity(part: Record<string, unknown>) {
+  // A string part ID takes precedence even when empty. Only non-strings fall back.
+  const id = typeof part.id === "string" ? part.id : part.callID;
+  if (typeof id !== "string" || !id) return;
+  return JSON.stringify([
+    typeof part.messageID === "string" ? part.messageID : null,
+    id,
+    typeof part.tool === "string" ? part.tool : null,
+  ]);
+}
+
 export function isOpenCodeModel(id: string) {
   return (
     modelIdSchema.safeParse(id).success &&

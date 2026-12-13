@@ -1,4 +1,8 @@
-import { claudeCommand, claudeEvent, isClaudeRepeatReceipt } from "./claude.js";
+import {
+  claudeCommand,
+  claudeEvent,
+  onlyClaudeRepeatReceipts,
+} from "./claude.js";
 import { openCodeCommand } from "./opencode.js";
 import { receiptContent } from "./mcp-receipts.js";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -360,12 +364,7 @@ export function isAnswerReceipt(data: unknown): boolean {
     return record(data.result) && receiptContent(data.result.content);
   if (data.tool === "answer_submit_answer" && record(data.state))
     return data.state.status === "error" && receiptContent(data.state.error);
-  const content = record(data.message) && data.message.content;
-  return (
-    Array.isArray(content) &&
-    content.length > 0 &&
-    content.every(isClaudeRepeatReceipt)
-  );
+  return record(data.message) && onlyClaudeRepeatReceipts(data.message.content);
 }
 
 // MCP helpers reserve their own calls before dispatch. Charge client-native

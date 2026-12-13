@@ -85,6 +85,7 @@ If a repeated Bedrock submission includes a number the harness cannot represent 
 Claude Code reserves one additional model turn for the final text response after the last allowed tool call.
 If the final turn repeats an answer, the runtime verifies the original acknowledgment and matches each repeat call to its immutable receipt before grading the first answer.
 The runtime accepts the receipts in one message or in separate messages.
+After the original acknowledgment, each user message must contain only repeat receipts, even when the tool budget has room for more calls.
 OpenCode reserves one additional text-only step when tools are available because it disables tools on its final step.
 Built-in Bedrock makes a single POST per Converse request and accepts only a complete HTTP 200 response.
 It checks compressed responses through the end of the stream before using any content.

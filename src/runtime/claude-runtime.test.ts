@@ -33,6 +33,7 @@ async function execute(
     | "format"
     | "split"
     | { events: unknown[]; answer?: number; exitCode?: number },
+  maxTurns = 1,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "aeh-claude-runtime-"));
   const runtime = createRuntime({ stateDirectory: directory });
@@ -97,7 +98,7 @@ async function execute(
       harness: "claude",
       model: "fixture",
       systemPrompt: "Test",
-      settings: { maxTurns: 1 },
+      settings: { maxTurns },
       tools: [],
       connections: [],
     };
@@ -218,6 +219,29 @@ it("accepts a turn limit only after a confirmed submission and a matched answer 
     await expect(
       execute({ events: [...first, repeats, ...responses, limit], answer: 42 }),
     ).resolves.toMatchObject({ answer: 42 });
+  }
+  // Spare tool capacity must not make mixed replies eligible for the native limit exception.
+  const text = { type: "text", text: "Extra" };
+  const user = (...content: unknown[]) => ({
+    type: "user",
+    message: { content },
+  });
+  const [b, c] = group(receipt, other).message.content;
+  for (const responses of [
+    [user(text, b, c)],
+    [user(b, text, c)],
+    [user(b, c, text)],
+    [receipt, user(c, text)],
+    [receipt, other, user(text)],
+    [receipt, other, user()],
+    [group(receipt, reply("c", "Rejected", true))],
+  ]) {
+    await expect(
+      execute(
+        { events: [...first, repeats, ...responses, limit], answer: 42 },
+        2,
+      ),
+    ).rejects.toMatchObject({ code: "target_failure" });
   }
   const terminal = JSON.stringify(limit);
   const repeated = JSON.stringify(call("b")).replace(

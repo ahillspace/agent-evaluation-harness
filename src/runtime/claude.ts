@@ -158,12 +158,20 @@ export function claudeConflicts(line: string) {
   return { metering, controls };
 }
 
-export function isClaudeRepeatReceipt(block: unknown): boolean {
+function isClaudeRepeatReceipt(block: unknown): boolean {
   return (
     record(block) &&
     block.type === "tool_result" &&
     block.is_error === true &&
     receiptContent(block.content)
+  );
+}
+
+export function onlyClaudeRepeatReceipts(content: unknown): boolean {
+  return (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every(isClaudeRepeatReceipt)
   );
 }
 
@@ -194,6 +202,8 @@ export function claudeReceiptAtLimit(transcript: Json[]): boolean {
     if (!record(line.message) || !Array.isArray(line.message.content))
       return false;
     if (line.type === "assistant") receipt = false;
+    else if (recorded && !onlyClaudeRepeatReceipts(line.message.content))
+      return false;
     for (const block of line.message.content) {
       if (!record(block)) return false;
       if (block.type === "tool_use") {
@@ -214,7 +224,7 @@ export function claudeReceiptAtLimit(transcript: Json[]): boolean {
         if (!call || call === "done") return false;
         calls.set(id, "done");
         if (recorded) {
-          if (call !== "repeat" || !isClaudeRepeatReceipt(block)) return false;
+          if (call !== "repeat") return false;
           receipt = true;
         } else if (
           call === "answer" &&

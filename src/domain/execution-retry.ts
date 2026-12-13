@@ -35,13 +35,13 @@ export function classifyExecutionFailure(error: unknown): ExecutionFailure {
 
 export function automaticRetryDelay(
   failure: ExecutionFailure,
-  attemptNumber: number,
+  dispatchedAttempts: number,
   kind: string,
   random = Math.random(),
 ): number | undefined {
   if (
     kind !== "managed" ||
-    attemptNumber >= 3 ||
+    dispatchedAttempts >= 3 ||
     !failure.transient ||
     !["not-started", "no-side-effects"].includes(failure.retrySafety) ||
     !["provider-capacity", "rate-limit"].includes(failure.category) ||
@@ -50,7 +50,7 @@ export function automaticRetryDelay(
     return undefined;
   const exponential = Math.min(
     10000,
-    500 * 2 ** Math.max(0, attemptNumber - 1),
+    500 * 2 ** Math.max(0, dispatchedAttempts - 1),
   );
   return Math.min(
     30000,

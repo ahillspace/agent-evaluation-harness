@@ -795,7 +795,7 @@ export class RunService {
       if (latest.status !== "failed" || !classification) return;
       const delay = automaticRetryDelay(
         classification,
-        attempt.number,
+        this.db.dispatchedAttemptCount(result.id),
         savedTarget(run.manifest).kind,
       );
       if (delay === undefined || this.closing) return;

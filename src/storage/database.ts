@@ -1462,6 +1462,16 @@ export class Database {
       .all(this.legacyOrdinal, ...runIds, this.legacyOrdinal);
     return new Set(rows.map((row) => String(row.id)));
   }
+  dispatchedAttemptCount(resultId: string): number {
+    return Number(
+      this.db
+        .prepare(
+          `SELECT COUNT(*) AS total FROM records
+           WHERE kind='attempt' AND result_id=? AND ${countsTowardBudget}`,
+        )
+        .get(resultId)!.total,
+    );
+  }
   researchTargetCount(runIds: string[]): number {
     if (!runIds.length) return 0;
     return Number(

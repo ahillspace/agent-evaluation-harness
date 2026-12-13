@@ -289,7 +289,8 @@ If cleanup fails during cancellation, the run stays in **Cancelling** until reco
 If cleanup is unresolved, restart the engine to retry recovery before resuming work.
 For an interrupted HTTP request, check whether the external agent already did the work before acknowledging a possible duplicate.
 
-Eligible transient failures receive up to two delayed retries with increasing backoff and jitter, for a maximum of three attempts.
+Eligible transient failures receive up to two delayed retries with increasing backoff and jitter, for a maximum of three dispatched attempts.
+Pausing a queued attempt before dispatch preserves its history without using a retry or increasing the next delay.
 If the provider specifies a delay, automatic retries wait at least that long or stop when the delay exceeds 30 seconds.
 Pause and Halt stop an idle retry wait immediately.
 If a safe capacity rejection arrives while Pause drains active requests, the retry stays pending until Resume.

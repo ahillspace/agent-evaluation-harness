@@ -310,6 +310,68 @@ function capacityRejection() {
   });
 }
 
+it.each(["recovers", "keeps rejecting"])(
+  "counts only dispatched attempts after two queued pauses when capacity %s",
+  async (behavior) => {
+    const waits = [signal(), signal()];
+    let queued = 0,
+      calls = 0;
+    const f = await fixture({
+      async execute({ admissionSignal, beforeAdmission, onEvent }) {
+        const wait = waits[queued++];
+        if (wait) {
+          onEvent({ type: "target.waiting", message: "Queued" });
+          wait.resolve();
+          await new Promise<void>((resolve) =>
+            admissionSignal!.addEventListener("abort", () => resolve(), {
+              once: true,
+            }),
+          );
+          admissionSignal!.throwIfAborted();
+        }
+        beforeAdmission?.();
+        if (++calls < 3 || behavior === "keeps rejecting")
+          throw capacityRejection();
+        return { answer: 42, text: "42" };
+      },
+    });
+    const { id, baselineRunId } = await f.launch({ maxTargetInvocations: 6 });
+    for (const wait of waits) {
+      await wait.promise;
+      await f.control(id, "pause");
+      expect((await f.settled(id)).status).toBe("paused");
+      await f.control(id, "resume");
+    }
+    expect((await f.settled(id)).status).toBe("completed");
+    const run = await f.run(baselineRunId);
+    expect(calls).toBe(3);
+    expect(run.results[0]?.status).toBe(
+      behavior === "recovers" ? "completed" : "failed",
+    );
+    expect(run.performance).toMatchObject({ attempts: 3, retries: 2 });
+    expect(run.attempts.map((a) => a.number)).toEqual([1, 2, 3, 4, 5]);
+    for (const [index, minimum] of [
+      [2, 500],
+      [3, 1000],
+    ] as const) {
+      const attemptId = run.attempts[index]!.id;
+      const detail = await f.app.execute("runs.attempt", {
+        runId: baselineRunId,
+        attemptId,
+      });
+      const retry = detail.events.find(
+        (e) => e.type === "question.retry.waiting",
+      );
+      expect(retry).toMatchObject({
+        attemptId,
+        data: { nextAttempt: index + 2 },
+      });
+      const { delayMs } = retry!.data as { delayMs: number };
+      expect(delayMs).toBeGreaterThanOrEqual(minimum);
+      expect(delayMs).toBeLessThanOrEqual(minimum * 2);
+    }
+  },
+);
 it.each(["rejected", "completed"])(
   "resumes a %s target at the invocation ceiling after Pause and restart",
   async (result) => {

@@ -10,7 +10,10 @@ import {
   recordedGenerationUsage,
 } from "../contracts/harnesses.js";
 import { savedTarget } from "../contracts/targets.js";
-import type { BudgetUsage } from "../domain/research-budget.js";
+import {
+  addBudgetTokens,
+  type BudgetUsage,
+} from "../domain/research-budget.js";
 import { Database } from "../storage/database.js";
 
 /** A cache-read count is a valid breakdown only when it is part of the reported input. */
@@ -46,22 +49,12 @@ function remember<T>(
 
 function subtotal(rows: AttemptUsage[]) {
   const costUsd = new CostTotal();
-  let inputTokens = 0,
-    outputTokens = 0,
-    tokensKnown = true;
+  let tokens: bigint | undefined = 0n;
   for (const { usage } of rows) {
     costUsd.add(usage?.costUsd);
-    if (usage?.inputTokens === undefined || usage.outputTokens === undefined)
-      tokensKnown = false;
-    else {
-      inputTokens += usage.inputTokens;
-      outputTokens += usage.outputTokens;
-    }
+    tokens = addBudgetTokens(tokens, usage);
   }
-  return {
-    count: rows.length,
-    usage: { costUsd, ...(tokensKnown ? { inputTokens, outputTokens } : {}) },
-  };
+  return { count: rows.length, usage: { costUsd, tokens } };
 }
 
 /** Project bounded provider usage events without changing sealed evidence. */

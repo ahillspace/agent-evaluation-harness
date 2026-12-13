@@ -1056,6 +1056,51 @@ it.each([
   },
 );
 
+it("admits one token below a large ceiling before and after caching older OpenCode attempts", async () => {
+  const researcher = vi.fn(async () => ({
+    ...finish,
+    usage: { inputTokens: 0, outputTokens: 0, costUsd: 0 },
+  }));
+  const { app, dataDirectory, session } = await launch(
+    {
+      execute: async ({ question }) => ({
+        ...answer,
+        usage: {
+          ...usage,
+          inputTokens:
+            question.id === "q0"
+              ? 5_000_000_000_000_000
+              : 4_999_999_999_999_999,
+        },
+      }),
+      researcher,
+    },
+    {
+      maxCostUsd: 1,
+      maxTotalTokens: 10_000_000_000_000_000,
+      researcher: { ...agent, harness: "opencode" },
+    },
+    { agent: { ...agent, harness: "opencode" }, limits: { concurrency: 1 } },
+    2,
+  );
+  await app.close();
+  const path = join(dataDirectory, "workspace.sqlite");
+  const raw = new DatabaseSync(path);
+  try {
+    raw.exec("PRAGMA user_version=5");
+  } finally {
+    raw.close();
+  }
+  const db = new Database(path);
+  cleanup.push(async () => db.close());
+  const projection = new UsageProjection(db, HarnessUsage.replay);
+  expect(db.legacyOpenCodeAttempts(session.runIds).size).toBe(2);
+  const admit = () => checkResearchBudget(db, projection, session);
+  expect(admit()).toBeUndefined();
+  expect(admit()).toBeUndefined();
+  expect(researcher).toHaveBeenCalledOnce();
+});
+
 it("reuses the exact historical subtotal beyond the detail cache and counts later attempts once", async () => {
   const zero = {
     inputTokens: 0,

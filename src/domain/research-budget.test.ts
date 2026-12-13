@@ -141,3 +141,37 @@ it("preserves exact and unknown historical subtotals across later admissions", (
   subtotal.add(undefined);
   expect(check(1)).toContain("unavailable");
 });
+
+it("compares large token totals exactly in any report order", () => {
+  const value = session();
+  value.configuration.maxTotalTokens = 2 ** 53 + 2;
+  for (let position = 0; position < 4; position++) {
+    const reports = [1, 1, 1].map((outputTokens) => ({
+      inputTokens: 0,
+      outputTokens,
+    }));
+    reports.splice(position, 0, {
+      inputTokens: Number.MAX_SAFE_INTEGER,
+      outputTokens: 0,
+    });
+    expect(researchBudgetReason(value, 0, reports)).toBe(
+      "Token budget reached.",
+    );
+  }
+  value.configuration.maxTotalTokens = 2 ** 53 + 4;
+  expect(
+    researchBudgetReason(value, 0, [
+      { inputTokens: Number.MAX_SAFE_INTEGER, outputTokens: 4 },
+    ]),
+  ).toBeUndefined();
+});
+
+it("treats invalid token counts as unavailable even after reaching the ceiling", () => {
+  for (const outputTokens of [undefined, -1, 0.5, Number.NaN, Infinity])
+    expect(
+      researchBudgetReason(session(), 0, [
+        { inputTokens: 100, outputTokens: 0 },
+        { inputTokens: 1, outputTokens },
+      ]),
+    ).toContain("unavailable");
+});

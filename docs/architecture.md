@@ -382,6 +382,7 @@ Performance reports sum known decimal charges using the same arithmetic as resea
 Cumulative researcher charges are subtracted and added in decimal arithmetic before rounding the per-run subtotal.
 Claude tokens remain per turn and the spending check counts its cumulative cost once.
 Strict budget accounting remains separate from partial display totals.
+Research admission adds input and output counts as exact integers, including cached historical totals.
 Budget reads preserve accepted token and cost ceilings across restart, including values beyond the safe integer range of the SQLite driver.
 The run metric catalog is projected only for one Run's detail, through `runs.get` and `runs.observe`, so lists and comparisons never read transcripts.
 The runtime's `summarizeActivity` port reads one sealed provider transcript into provider-neutral token classes, per-call prompt classes, and tool calls; it starts no process.

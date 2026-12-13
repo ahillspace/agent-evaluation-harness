@@ -148,44 +148,56 @@ const requestSubject = /^(?:request|input|context|prompt|payload|comparison)$/i;
 function capacityMessage(message: string, fieldValidation: boolean) {
   if (fieldValidation) return false;
 
-  // Identify what is limited before interpreting the units. Even a model
-  // name can have its own token limit.
-  const predicate =
-    /\b(?:is|was|must|should|has|too|exceed(?:s|ed|ing)?)\b/.exec(message);
-  const subject = predicate ? message.slice(0, predicate.index).trim() : "";
-  const noun = /\b(\w+)(?: body| entity)?(?: size| length)?$/.exec(
-    subject,
-  )?.[1];
-  const request = noun !== undefined && requestSubject.test(noun);
-  const measure =
-    /\b(?:tokens?|token (?:count|limit)|context (?:length|window)|capacity)$/.test(
-      subject,
-    );
-  if (noun && !request && !measure && noun !== "maximum") return false;
+  // A bare ceiling can stand alone. Within a sentence it qualifies the
+  // preceding subject until a new subject introduces its own limit.
+  let wholeInput: boolean | undefined;
+  for (const part of message.split(/, |\b(?:but|and)\b/)) {
+    const clause = part.trim().replace(/^(?:the|your|this) /, "");
+    const measure =
+      /^(?:model['’]s )?(?:max(?:imum)? )?(?:context (?:length|window)|(?:input |request )?token (?:count|limit)|capacity)\b/.test(
+        clause,
+      );
+    const bound =
+      /\b(?:at most|less than|fewer than|no more than|limited to|up to|maximum(?: of| is|:)?) \d[\d,]* (tokens?|characters?|bytes?)\b/.exec(
+        clause,
+      );
+    const bare =
+      bound?.index === 0 ||
+      /^(?:too many tokens?|token limit|max(?:imum)? number of tokens)\b/.test(
+        clause,
+      );
+    if (!bare) {
+      const subject =
+        /^(?:complete )?(\w+)(?: body| entity)?(?: size| length| tokens?| token count)? (?=(?:is|was|must|should|has|too|exceed(?:s|ed|ing)?|\w+ (?:too many|up to))\b)/.exec(
+          clause,
+        )?.[1];
+      wholeInput =
+        measure ||
+        (subject !== undefined && requestSubject.test(subject)) ||
+        /^model (?:accepts|supports)\b/.test(clause);
+    }
+    if (wholeInput === false) continue;
 
-  const exceeded = /\bexceed(?:s|ed|ing)?\b(.*)/.exec(message)?.[1];
-  if (
-    exceeded !== undefined &&
-    (measure ||
-      /\b(?:tokens?|context|capacity|length|size|bytes?|characters?)\b/.test(
-        exceeded,
-      ))
-  )
-    return true;
-  if (
-    /\btoo many tokens?\b/.test(message) ||
-    /\b(?:max(?:imum)? (?:context (?:length|window)|number of tokens)|token limit)(?: is| of|:)? \d/.test(
-      message,
+    const exceeded = /\bexceed(?:s|ed|ing)?\b(.*)/.exec(clause)?.[1];
+    if (
+      exceeded !== undefined &&
+      (measure ||
+        /\b(?:tokens?|context|capacity|length|size|bytes?|characters?)\b/.test(
+          exceeded,
+        ))
     )
-  )
-    return true;
-  const ceiling =
-    /\b(?:at most|less than|fewer than|no more than|limited to|up to|maximum(?: of| is|:)?) \d[\d,]* (tokens?|characters?|bytes?)\b/.exec(
-      message,
-    );
-  return request
-    ? !!ceiling || /\btoo (?:long|large)\b/.test(message)
-    : (ceiling?.[1]?.startsWith("token") ?? false);
+      return true;
+    if (
+      /\btoo many tokens?\b/.test(clause) ||
+      /\b(?:max(?:imum)? (?:context (?:length|window)|number of tokens)|token limit)(?: is| of|:)? \d/.test(
+        clause,
+      ) ||
+      bound?.[1]?.startsWith("token") ||
+      (wholeInput && (bound || /\btoo (?:long|large)\b/.test(clause)))
+    )
+      return true;
+  }
+  return false;
 }
 
 // Metering fields and echoed request values do not explain a rejection.
@@ -194,15 +206,12 @@ function capacityDiagnostic(
   fieldValidation = false,
 ): boolean {
   if (typeof value === "string")
-    return (
-      value
-        .toLowerCase()
-        .replace(/[_-]/g, " ")
-        .replace(/\s+/g, " ")
-        // Keep a diagnostic about one field separate from an adjacent limit.
-        .split(/[.!?;]|, |\b(?:but|and)\b/)
-        .some((clause) => capacityMessage(clause, fieldValidation))
-    );
+    return value
+      .toLowerCase()
+      .replace(/[_-]/g, " ")
+      .replace(/\s+/g, " ")
+      .split(/[.!?;]/)
+      .some((sentence) => capacityMessage(sentence, fieldValidation));
   if (Array.isArray(value))
     return value.some((item) => capacityDiagnostic(item, fieldValidation));
   if (!value || typeof value !== "object") return false;

@@ -79,6 +79,7 @@ The reference is the answer key for this comparison; reviewing or correcting tha
 Historical evidence-support and reference-quality warnings remain visible with their saved classifications.
 For HTTP 422 responses, capacity errors require a size or token limit diagnostic.
 The judge checks which part of the request each limit applies to, including when a provider lists several validation errors.
+A limit after a comma still applies to the preceding field unless the provider names a new subject.
 An exceeded context window, token count limit or complete input size limit counts as a capacity diagnostic.
 A field length error remains a request validation error even when the provider includes a token count or measures that field in tokens.
 Only a recognized provider rejection code triggers a larger-context retry.

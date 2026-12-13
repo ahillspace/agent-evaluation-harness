@@ -168,6 +168,7 @@ Selected Codex MCP tools expose their argument schemas at startup rather than re
 External MCP calls use native JSON schemas because Code Mode can reduce complex nested argument types to unknown.
 Codex's optional `codeMode` setting defaults to enabled for existing configurations; disabling it also exposes answer and evidence helpers as native MCP tools.
 The shared MCP connection bridge filters tool catalogs and rejects unselected calls while preserving selected definitions, initialization instructions, resource methods, and tool or protocol errors.
+Local bridge errors preserve the original numeric request ID even outside the safe integer range.
 Bidirectional JSON-RPC request IDs are independent; a server request cannot consume the correlation for a client response.
 Claude retains restricted access to its own native result files and read-only MCP resource helpers, without granting access to unrelated files or sessions.
 OpenCode uses the version 2.3.2 configuration and CLI contract, native tool schemas, connection-scoped resource permissions, and the invocation's output budget.

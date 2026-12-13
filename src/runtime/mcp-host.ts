@@ -125,18 +125,14 @@ function readRequest(line: string): ClientMessage | undefined {
     failure(null, "Invalid MCP message.");
     return;
   }
-  // A local reply or filtered catalog needs an ID the SDK can correlate.
-  // Reject before forwarding and echo the original token without rounding.
-  if (
-    (mode !== "connection" || request.method === "tools/list") &&
-    typeof request.id === "number" &&
-    !Number.isSafeInteger(request.id)
-  ) {
-    failure(
-      JSON.parse(line, exactNumber).id,
-      "Use a string or safe integer MCP request ID.",
-    );
-    return;
+  // Any request can receive a local error. Echo its original numeric token,
+  // while ordinary connection traffic still forwards the untouched line.
+  if (typeof request.id === "number" && !Number.isSafeInteger(request.id)) {
+    request.id = JSON.parse(line, exactNumber).id;
+    if (mode !== "connection" || request.method === "tools/list") {
+      failure(request.id, "Use a string or safe integer MCP request ID.");
+      return;
+    }
   }
   if (Buffer.byteLength(line) > requestBytes) {
     if (request.id !== undefined)

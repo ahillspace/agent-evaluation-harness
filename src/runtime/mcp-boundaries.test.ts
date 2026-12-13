@@ -103,13 +103,9 @@ async function withHost(
     await rm(dir, { recursive: true, force: true });
   }
 }
-function call(id: number, name: string, args: unknown) {
-  return JSON.stringify({
-    jsonrpc: "2.0",
-    id,
-    method: "tools/call",
-    params: { name, arguments: args },
-  });
+function call(id: number | bigint, name: string, args: unknown) {
+  const params = JSON.stringify({ name, arguments: args });
+  return `{"jsonrpc":"2.0","id":${id},"method":"tools/call","params":${params}}`;
 }
 const large = "a".repeat(2_000_001);
 
@@ -163,10 +159,13 @@ for await(const line of createInterface({input:process.stdin})){
       [
         '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
         call(2, "lookup", { value: large }),
-        call(3, "lookup", { value: "é".repeat(8_100_000) }),
+        call(9223372036854775807n, "lookup", { value: "é".repeat(8_100_000) }),
+        call(9007199254740993n, "hidden", {}),
+        call(9007199254740995n, "lookup", {}),
         '{"jsonrpc":"2.0","id":4,"method":"ping"}',
       ],
       {
+        AEH_TOOL_BUDGET: JSON.stringify({ directory: dir, maxTurns: 1 }),
         BINDING: JSON.stringify({
           command: process.execPath,
           args: [fixture],
@@ -185,7 +184,15 @@ for await(const line of createInterface({input:process.stdin})){
       }),
     );
     expect(replies.get(2).result.size).toBe(large.length);
-    expect(replies.get(3).error.message).toMatch(/size|large|limit/i);
+    expect(
+      lines.find((line) => line.includes('"id":9223372036854775807')),
+    ).toMatch(/size limit/i);
+    expect(
+      lines.find((line) => line.includes('"id":9007199254740993')),
+    ).toMatch(/not enabled/i);
+    expect(
+      lines.find((line) => line.includes('"id":9007199254740995')),
+    ).toMatch(/tool call limit/i);
     expect(replies.get(4).result).toEqual({});
   });
 }, 30_000);

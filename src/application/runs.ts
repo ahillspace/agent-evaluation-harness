@@ -36,7 +36,6 @@ import {
 import { Database, type RunListing } from "../storage/database.js";
 import { EvaluationService } from "./evaluations.js";
 import { validateLaunchPolicies } from "./calibration.js";
-import { managedAnswerGuidance } from "./managed-answer.js";
 import {
   checkResearchBudget,
   researchJudgeAdmission,
@@ -279,27 +278,27 @@ export class RunService {
         "invalid_input",
         "Question selection contains duplicate IDs.",
       );
-    await validateLaunchPolicies(questions, evaluator.settings);
-    const frozenQuestions = questions.map((question) => {
-      const settings = {
-        ...evaluator.settings,
-        ...evaluator.settings.questionOverrides[question.id],
-      };
-      const { expected, ...fields } = question;
-      const publicFields = publicQuestionSchema.parse({
-        ...fields,
-        evaluationGuidance: [
-          fields.evaluationGuidance,
-          publicEvaluationGuidance(settings, expected, fields.answerFormat),
-          input.target.kind === "managed"
-            ? managedAnswerGuidance(question, settings)
-            : undefined,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      });
-      return { ...publicFields, expected };
-    });
+    const validated = await validateLaunchPolicies(
+      questions,
+      evaluator.settings,
+      input.target.kind,
+    );
+    const frozenQuestions = validated.map(
+      ({ question, settings, guidance }) => {
+        const { expected, ...fields } = question;
+        const publicFields = publicQuestionSchema.parse({
+          ...fields,
+          evaluationGuidance: [
+            fields.evaluationGuidance,
+            publicEvaluationGuidance(settings, expected, fields.answerFormat),
+            guidance,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        });
+        return { ...publicFields, expected };
+      },
+    );
     const resolvedTarget = await this.runtime.resolveTarget(input.target);
     if (
       input.target.kind === "external" &&

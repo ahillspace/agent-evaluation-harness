@@ -241,7 +241,8 @@ it("rechecks the bank and active evaluator after validating a revision", async (
 it.each([
   {
     issue: "invalid syntax",
-    settings: broken,
+    settings: { ...broken, questionOverrides: { custom: { mode: "exact" } } },
+    beforeResolution: true,
     expected: /Question other:.*SyntaxError/,
   },
   {
@@ -250,12 +251,20 @@ it.each([
       mode: "custom",
       code: "return { verdict: true }",
       evidenceRequirement: "internal-activity",
+      questionOverrides: { custom: { mode: "exact" } },
     },
+    beforeResolution: false,
     expected: /Question other:.*cannot inspect internal agent activity/i,
+  },
+  {
+    issue: "incompatible managed answer format",
+    settings: { questionOverrides: { other: { mode: "exact" } } },
+    beforeResolution: true,
+    expected: /Question other.*reference spelling.*exact mode/,
   },
 ])(
   "checks only selected failed slots for $issue in a frozen grader",
-  async ({ settings, expected }) => {
+  async ({ settings, expected, beforeResolution }) => {
     const dataDirectory = await mkdtemp(join(tmpdir(), "aeh-syntax-"));
     const runtime = fixtureRuntime({
       execute: async () => {
@@ -271,7 +280,13 @@ it.each([
     });
     const bank = await app.execute<"banks.create">("banks.create", {
       name: "Counts",
-      questions,
+      questions: [
+        questions[0]!,
+        {
+          ...questions[1]!,
+          expected: { type: "numeric", value_type: "integer", value: "42.0" },
+        },
+      ],
     });
     const { run } = await app.execute<"runs.launch">("runs.launch", {
       bankRevisionId: bank.id,
@@ -284,10 +299,8 @@ it.each([
     const db = new Database(join(dataDirectory, "workspace.sqlite"));
     try {
       const source = db.require("run", run.id);
-      source.manifest.evaluator.settings = evaluatorSettingsSchema.parse({
-        ...settings,
-        questionOverrides: { custom: { mode: "exact" } },
-      });
+      source.manifest.evaluator.settings =
+        evaluatorSettingsSchema.parse(settings);
       db.insert("run", { ...source, id: runId });
       for (const slot of db.list("result", { runId: run.id }))
         db.insert("result", {
@@ -313,8 +326,9 @@ it.each([
     await expect(app.execute("runs.retry-failed", retry)).rejects.toThrow(
       expected,
     );
-    if (settings === broken) expect(resolve).not.toHaveBeenCalled();
+    if (beforeResolution) expect(resolve).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
+    expect((await app.execute("workspace.get", {})).totalRuns).toBe(2);
     const resultIds = before.results
       .filter((r) => r.questionId === "custom")
       .map((r) => r.id);
@@ -323,6 +337,7 @@ it.each([
       resultIds,
     });
     await app.waitForIdle();
+    expect(linked.run.manifest).toEqual(before.run.manifest);
     expect(linked.run.retryOf).toEqual({ runId, resultIds });
     expect(execute).toHaveBeenCalledTimes(1);
     expect((await app.execute("runs.get", { runId })).results).toEqual(

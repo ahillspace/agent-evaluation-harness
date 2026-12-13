@@ -3,7 +3,9 @@ import type {
   CalibrationReport,
   EvaluatorSettings,
   Question,
+  TargetConfig,
 } from "../contracts.js";
+import { managedAnswerGuidance } from "./managed-answer.js";
 import { AppError, errorMessage } from "../domain/errors.js";
 import { validateCustomSyntax } from "../evaluation/custom.js";
 import { grade } from "../evaluation/scoring.js";
@@ -66,9 +68,24 @@ export function validateQuestionPolicies(
 export async function validateLaunchPolicies(
   questions: Question[],
   settings: EvaluatorSettings,
-): Promise<void> {
+  targetKind: TargetConfig["kind"],
+) {
   validateQuestionPolicies(questions, settings);
   await validateCustomGraders(questions, settings);
+  return questions.map((question) => {
+    const effective = {
+      ...settings,
+      ...settings.questionOverrides[question.id],
+    };
+    return {
+      question,
+      settings: effective,
+      guidance:
+        targetKind === "managed"
+          ? managedAnswerGuidance(question, effective)
+          : undefined,
+    };
+  });
 }
 
 export async function validateCustomGraders(

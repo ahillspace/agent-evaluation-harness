@@ -103,6 +103,7 @@ export class RunRetries {
     await validateLaunchPolicies(
       questions.filter((q) => questionIds.has(q.id)),
       evaluator.settings,
+      target.kind,
     );
     const resolved = await this.runtime.resolveTarget(target);
     validateTargetEvidence({

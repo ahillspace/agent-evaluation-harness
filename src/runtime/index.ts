@@ -998,12 +998,14 @@ class LocalRuntime implements RuntimePort {
       : input.signal;
     admission.throwIfAborted();
     await this.checkHarnessVersion(input.agent.harness, admission);
+    const settings = settingsSchema.parse(input.agent.settings);
     const codexCatalogPath =
       input.agent.harness === "codex"
         ? await this.codexModelCatalog
             .prepare({
               model: input.agent.model,
-              codeMode: usesCodeMode(input.agent.settings),
+              codeMode: usesCodeMode(settings),
+              reasoningEffort: settings.reasoningEffort,
               directory: input.directory,
               timeoutMs: input.timeoutMs,
               signal: admission,
@@ -1028,7 +1030,7 @@ class LocalRuntime implements RuntimePort {
               );
             })
         : undefined;
-    if (codexCatalogPath && !usesCodeMode(input.agent.settings))
+    if (codexCatalogPath && !usesCodeMode(settings))
       input.onEvent?.({
         type: "runtime.configured",
         message: "Codex is configured for native MCP tool calls.",
@@ -1129,11 +1131,10 @@ class LocalRuntime implements RuntimePort {
         release();
       }
     }
-    const limits = settingsSchema.parse(input.agent.settings);
     const toolDirectory = path.join(input.directory, `tools-${randomUUID()}`);
     const toolBudget = {
       directory: toolDirectory,
-      maxTurns: limits.maxTurns,
+      maxTurns: settings.maxTurns,
     };
     const reserveTool = createToolAllowance(toolBudget);
     env.AEH_TOOL_BUDGET = JSON.stringify(toolBudget);
@@ -1418,7 +1419,7 @@ class LocalRuntime implements RuntimePort {
             (event?.type === "tool.completed" &&
               !repeated &&
               !isAnswerReceipt(event.data) &&
-              ++toolCalls > limits.maxTurns)
+              ++toolCalls > settings.maxTurns)
           ) {
             if (input.agent.harness !== "opencode") throw toolCallFailure();
             callLimitReached = true;

@@ -27,6 +27,8 @@ type SourceCatalog = {
   sourceSha256: string;
 };
 
+type ModelSettings = { codeMode?: boolean; reasoningEffort?: string };
+
 /** Codex model metadata overrides feature flags, so each mode needs an invocation-local catalog. */
 export class CodexModelCatalog {
   private source?: SourceCatalog;
@@ -101,51 +103,43 @@ export class CodexModelCatalog {
     });
   }
 
-  private selected(source: SourceCatalog, model: string) {
-    const matches = source.catalog.models.filter((item) => item.slug === model);
-    if (matches.length !== 1)
+  private selectModels(
+    catalog: SourceCatalog["catalog"],
+    model: string,
+    { codeMode, reasoningEffort }: ModelSettings,
+  ) {
+    const matches = catalog.models.filter((item) => item.slug === model);
+    if (codeMode === false && matches.length !== 1)
       throw new Error(
         `No installed Codex model metadata for ${model}. Native mode requires an exact bundled model ID; update Codex and restart the engine, or use Code Mode.`,
       );
-    return matches[0]!;
-  }
-
-  async validate(
-    model: string,
-    {
-      codeMode,
-      reasoningEffort,
-    }: { codeMode?: boolean; reasoningEffort?: string },
-  ): Promise<void> {
-    const source = await this.load(15_000);
-    const metadata =
-      codeMode === false
-        ? this.selected(source, model)
-        : source.catalog.models.find((item) => item.slug === model);
-    const levels = metadata?.supported_reasoning_levels?.map(
+    const levels = matches[0]?.supported_reasoning_levels?.map(
       ({ effort }) => effort,
     );
     if (reasoningEffort && levels && !levels.includes(reasoningEffort))
       throw new Error(
         `Codex does not support reasoning effort ${reasoningEffort} for ${model}. ${levels.length ? `Choose one of ${levels.join(", ")}.` : "Omit reasoningEffort."}`,
       );
+    // Code Mode accepts provider aliases, so scrub all possible catalog matches.
+    return codeMode === false ? matches : catalog.models;
+  }
+
+  async validate(model: string, settings: ModelSettings): Promise<void> {
+    const source = await this.load(15_000);
+    this.selectModels(source.catalog, model, settings);
   }
 
   async prepare(input: {
     model: string;
     directory: string;
     codeMode: boolean;
+    reasoningEffort?: string;
     timeoutMs: number;
     signal?: AbortSignal;
   }): Promise<string> {
     const source = await this.load(input.timeoutMs, input.signal);
     const catalog = structuredClone(source.catalog);
-    // Code Mode accepts provider aliases. Scrub every possible catalog match
-    // without creating metadata for unknown model IDs.
-    const candidates = input.codeMode
-      ? catalog.models
-      : [this.selected({ ...source, catalog }, input.model)];
-    for (const selected of candidates) {
+    for (const selected of this.selectModels(catalog, input.model, input)) {
       selected.tool_mode = input.codeMode ? "code_mode_only" : "direct";
       selected.apply_patch_tool_type = null;
       selected.experimental_supported_tools = [];

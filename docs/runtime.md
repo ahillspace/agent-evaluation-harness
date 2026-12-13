@@ -20,6 +20,8 @@ The target task uses the typed submission protocol for the selected mode.
 Code Mode does not change the selected external MCP tools' full native argument schemas.
 Native mode validates the exact model ID against the installed Codex bundled catalog before a Run can launch.
 Both modes reject an explicit `reasoningEffort` outside the levels listed for an exact model match.
+The runtime checks the effort again before execution, including when resuming a Run after a catalog change.
+If the model no longer supports the saved effort, execution stops before the model call and the frozen settings stay unchanged.
 Both modes use a private copy of the installed catalog to apply the selected tool interface and suppress host tools.
 Code Mode also accepts unbundled provider IDs without adding synthetic models to the catalog.
 Before native execution, the runtime records the CLI version, source and transformed catalog hashes, and changed tool settings in a `runtime.configured` event for a target or researcher and a `judge.configured` event for a judge.

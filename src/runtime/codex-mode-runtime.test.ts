@@ -274,3 +274,51 @@ it("checkpoints native judge provenance even when the provider returns an invali
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+it.each([true, false])(
+  "checks frozen Codex effort before exec with codeMode=%s",
+  async (codeMode) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "aeh-codex-frozen-"));
+    const runtime = createRuntime({ stateDirectory: directory });
+    fixture.commands.length = 0;
+    const settings = { codeMode, reasoningEffort: "ultra" };
+    try {
+      await expect(
+        runtime.execute({
+          target: {
+            kind: "managed",
+            agent: {
+              harness: "codex",
+              model: "fixture",
+              systemPrompt: "Fixture",
+              settings,
+              tools: [],
+              connections: [],
+            },
+          },
+          question: { id: "q", text: "Test", tags: [] },
+          runId: "run",
+          attemptId: "attempt",
+          repetition: 1,
+          artifactDirectory: directory,
+          timeoutMs: 5000,
+          maxOutputBytes: 100000,
+          signal: new AbortController().signal,
+          onEvent() {},
+          async checkpoint() {},
+        }),
+      ).rejects.toMatchObject({
+        code: "configuration_error",
+        message: expect.stringMatching(/ultra.*fixture.*low.*max/),
+        executionFailure: { retrySafety: "not-started" },
+      });
+      expect(fixture.commands.some((args) => args.includes("exec"))).toBe(
+        false,
+      );
+      expect(settings.reasoningEffort).toBe("ultra");
+    } finally {
+      await runtime.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

@@ -135,21 +135,52 @@ function platformChecker(parsed, report) {
         else if (properties.includes(name)) reject(item);
       }
   }
+  function unwrap(node) {
+    while (
+      ts.isParenthesizedExpression(node) ||
+      ts.isAsExpression(node) ||
+      ts.isTypeAssertionExpression(node) ||
+      ts.isNonNullExpression(node) ||
+      ts.isSatisfiesExpression(node)
+    )
+      node = node.expression;
+    return node;
+  }
   function propertyName(node) {
     if (ts.isPropertyAccessExpression(node)) return node.name.text;
-    if (
-      ts.isElementAccessExpression(node) &&
-      ts.isStringLiteralLike(node.argumentExpression)
-    )
-      return node.argumentExpression.text;
+    if (ts.isElementAccessExpression(node)) {
+      const key = unwrap(node.argumentExpression);
+      if (ts.isStringLiteralLike(key)) return key.text;
+    }
   }
   function bindingName(item) {
     const name = item.propertyName ?? item.name;
     if (!ts.isComputedPropertyName(name)) return name.text;
-    if (ts.isStringLiteralLike(name.expression)) return name.expression.text;
+    const key = unwrap(name.expression);
+    if (ts.isStringLiteralLike(key)) return key.text;
+  }
+  function bindingRestrictions(declaration, seen) {
+    if (ts.isVariableDeclaration(declaration) && declaration.initializer)
+      return restrictions(declaration.initializer, seen);
+    if (
+      !ts.isBindingElement(declaration) ||
+      !ts.isObjectBindingPattern(declaration.parent)
+    )
+      return;
+    const pattern = declaration.parent;
+    if (!declaration.dotDotDotToken)
+      return bindingName(declaration) === "default"
+        ? bindingRestrictions(pattern.parent, seen)
+        : undefined;
+    const properties = bindingRestrictions(pattern.parent, seen);
+    if (!properties) return;
+    const removed = pattern.elements
+      .filter((item) => !item.dotDotDotToken)
+      .map(bindingName);
+    return properties.filter((key) => !removed.includes(key));
   }
   function restrictions(object, seen = new Set()) {
-    while (ts.isParenthesizedExpression(object)) object = object.expression;
+    object = unwrap(object);
     if (propertyName(object) === "default")
       return restrictions(object.expression, seen);
     if (ts.isIdentifier(object)) {
@@ -157,28 +188,23 @@ function platformChecker(parsed, report) {
       if (!symbol) return object.text === "process" ? ["platform"] : undefined;
       if (seen.has(symbol)) return;
       seen.add(symbol);
-      let declaration = symbol.valueDeclaration;
-      if (!declaration) return bindings.get(symbol);
-      // A destructured default names the same object as namespace.default.
-      if (
-        ts.isBindingElement(declaration) &&
-        bindingName(declaration) === "default"
-      )
-        declaration = declaration.parent.parent;
-      if (ts.isVariableDeclaration(declaration) && declaration.initializer)
-        return restrictions(declaration.initializer, seen);
-      return bindings.get(symbol);
+      if (bindings.has(symbol)) return bindings.get(symbol);
+      if (symbol.valueDeclaration)
+        return bindingRestrictions(symbol.valueDeclaration, seen);
     }
-    if (
-      ts.isAwaitExpression(object) &&
-      ts.isCallExpression(object.expression) &&
-      object.expression.expression.kind === ts.SyntaxKind.ImportKeyword
-    )
-      return restricted(object.expression.arguments[0]);
+    if (ts.isAwaitExpression(object)) {
+      const call = unwrap(object.expression);
+      if (
+        ts.isCallExpression(call) &&
+        call.expression.kind === ts.SyntaxKind.ImportKeyword
+      )
+        return restricted(call.arguments[0]);
+    }
   }
   function checkPattern(pattern, properties) {
     if (!properties) return;
     for (const item of pattern.elements) {
+      if (item.dotDotDotToken) continue;
       const key = bindingName(item);
       if (key === "default" && ts.isObjectBindingPattern(item.name))
         checkPattern(item.name, properties);

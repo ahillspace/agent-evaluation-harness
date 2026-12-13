@@ -199,6 +199,47 @@ describe("enforced ownership boundaries", () => {
     }
   });
 
+  it("tracks platform access through erased expressions and object rest aliases", () => {
+    for (const source of [
+      "import os from 'os'; os!.type();",
+      "import os from 'node:os'; (os as typeof os).type();",
+      "(<NodeJS.Process>process).platform;",
+      "(process as NodeJS.Process)['platform' as const];",
+      "import os from 'os'; const { ['type' as const]: kind } = os!;",
+      "const os = await import('os') satisfies typeof import('os'); os.type();",
+      "const { ...os } = await import('node:os'); os.type();",
+      "const { env, ...runtime } = await import('node:process'); runtime.platform;",
+      "import * as raw from 'os'; const {homedir, ...os} = raw; os.type();",
+      "export {}; const { default: { ...os } } = await (import('os')!); const { type } = os;",
+      "const { ...runtime } = process; const alias = runtime!; alias.platform;",
+    ]) {
+      expect(inspectSource("src/runtime/harness.ts", source), source).toEqual([
+        expect.stringContaining("Operating system selection"),
+      ]);
+      expect(inspectSource("src/runtime/platform.ts", source)).toEqual([]);
+      expect(inspectSource("src/runtime/commands.ts", source)).toEqual([]);
+    }
+    expect(
+      inspectSource(
+        "src/runtime/harness.ts",
+        `
+      const { ...type } = await import("os");
+      type!.tmpdir();
+      const { ...local } = { type: () => 1 };
+      local!.type();
+      function read(type: {platform: string}) { return type!.platform; }
+    `,
+      ),
+    ).toEqual([]);
+    // The original destructuring selects type. The rest object no longer has it.
+    expect(
+      inspectSource(
+        "src/runtime/harness.ts",
+        "import os from 'os'; const { type: kind, ...rest } = os; rest.type;",
+      ),
+    ).toHaveLength(1);
+  });
+
   it("checks OS selection through awaited imports inside providers", () => {
     for (const source of [
       "const { platform: host } = await import('node:os'); host();",

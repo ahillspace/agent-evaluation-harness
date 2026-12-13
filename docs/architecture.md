@@ -197,6 +197,7 @@ Automated import checks separate credential infrastructure, process infrastructu
 Platform decisions belong in composition or executable-resolution mechanics.
 The platform check covers static imports, TypeScript import assignments such as `import os = require("node:os")`, and awaited imports.
 It follows local aliases through type assertions, non-null assertions, `satisfies` and object rest bindings.
+Removing a named export from a namespace rest binding leaves the same property available through the retained default export.
 Native Mac validation remains a release requirement; portable tests and configured CI do not substitute for recorded Mac execution.
 
 ## Research continuity

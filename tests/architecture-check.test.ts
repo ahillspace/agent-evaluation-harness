@@ -240,6 +240,41 @@ describe("enforced ownership boundaries", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps the default export intact when a named property leaves the rest object", () => {
+    const source = [
+      "const { type, ...rest } = await import('node:os');",
+      "rest.type;",
+      "rest.default.type();",
+      "const { default: system } = rest; system.type();",
+      "const { default: { type: host } } = rest;",
+      "rest.default.tmpdir();",
+    ].join("\n");
+    expect(inspectSource("src/runtime/harness.ts", source)).toEqual(
+      [1, 3, 4, 5].map((line) =>
+        expect.stringContaining(`:${line}: Operating system selection`),
+      ),
+    );
+    expect(inspectSource("src/runtime/platform.ts", source)).toEqual([]);
+    expect(inspectSource("src/runtime/commands.ts", source)).toEqual([]);
+  });
+
+  it("drops only the default reference when destructuring it out of a namespace", () => {
+    const source = [
+      "import * as os from 'node:os';",
+      "const { default: system, ...rest } = os;",
+      "(rest as Record<string, any>).default?.type();",
+      "const { default: { type: host } } = rest;",
+      "system.tmpdir();",
+      "rest.type();",
+      "system.type();",
+    ].join("\n");
+    expect(inspectSource("src/runtime/harness.ts", source)).toEqual(
+      [6, 7].map((line) =>
+        expect.stringContaining(`:${line}: Operating system selection`),
+      ),
+    );
+  });
+
   it("checks OS selection through awaited imports inside providers", () => {
     for (const source of [
       "const { platform: host } = await import('node:os'); host();",

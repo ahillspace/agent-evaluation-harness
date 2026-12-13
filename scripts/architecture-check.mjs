@@ -101,13 +101,18 @@ function platformChecker(parsed, report) {
   const bindings = new Map();
   const bind = (name, properties) =>
     bindings.set(checker.getSymbolAtLocation(name), properties);
+  // The namespace and its default export initially expose the same keys.
+  // A rest binding removes keys only from the object being destructured.
+  const namespace = (direct) => ({ direct, default: { direct } });
+  const os = namespace(["platform", "type"]);
+  const processModule = namespace(["platform"]);
   function restricted(specifier) {
     if (!specifier || !ts.isStringLiteralLike(specifier)) return;
     switch (specifier.text.replace(/^node:/, "")) {
       case "os":
-        return ["platform", "type"];
+        return os;
       case "process":
-        return ["platform"];
+        return processModule;
     }
   }
   // Resolve module aliases before inspecting uses, including uses above an import.
@@ -117,22 +122,22 @@ function platformChecker(parsed, report) {
       ts.isExternalModuleReference(node.moduleReference)
     ) {
       const properties = restricted(node.moduleReference.expression);
-      if (properties) bind(node.name, properties);
+      if (properties) bind(node.name, properties.default);
       continue;
     }
     if (!ts.isImportDeclaration(node)) continue;
     const properties = restricted(node.moduleSpecifier);
     if (!properties) continue;
     const clause = node.importClause;
-    if (clause?.name) bind(clause.name, properties);
+    if (clause?.name) bind(clause.name, properties.default);
     const named = clause?.namedBindings;
     if (!named) continue;
     if (ts.isNamespaceImport(named)) bind(named.name, properties);
     else
       for (const item of named.elements) {
         const name = (item.propertyName ?? item.name).text;
-        if (name === "default") bind(item.name, properties);
-        else if (properties.includes(name)) reject(item);
+        if (name === "default") bind(item.name, properties.default);
+        else if (properties.direct.includes(name)) reject(item);
       }
   }
   function unwrap(node) {
@@ -168,24 +173,28 @@ function platformChecker(parsed, report) {
     )
       return;
     const pattern = declaration.parent;
-    if (!declaration.dotDotDotToken)
-      return bindingName(declaration) === "default"
-        ? bindingRestrictions(pattern.parent, seen)
-        : undefined;
     const properties = bindingRestrictions(pattern.parent, seen);
     if (!properties) return;
+    if (!declaration.dotDotDotToken)
+      return bindingName(declaration) === "default"
+        ? properties.default
+        : undefined;
     const removed = pattern.elements
       .filter((item) => !item.dotDotDotToken)
       .map(bindingName);
-    return properties.filter((key) => !removed.includes(key));
+    return {
+      direct: properties.direct.filter((key) => !removed.includes(key)),
+      default: removed.includes("default") ? undefined : properties.default,
+    };
   }
   function restrictions(object, seen = new Set()) {
     object = unwrap(object);
     if (propertyName(object) === "default")
-      return restrictions(object.expression, seen);
+      return restrictions(object.expression, seen)?.default;
     if (ts.isIdentifier(object)) {
       const symbol = checker.getSymbolAtLocation(object);
-      if (!symbol) return object.text === "process" ? ["platform"] : undefined;
+      if (!symbol)
+        return object.text === "process" ? processModule.default : undefined;
       if (seen.has(symbol)) return;
       seen.add(symbol);
       if (bindings.has(symbol)) return bindings.get(symbol);
@@ -207,14 +216,14 @@ function platformChecker(parsed, report) {
       if (item.dotDotDotToken) continue;
       const key = bindingName(item);
       if (key === "default" && ts.isObjectBindingPattern(item.name))
-        checkPattern(item.name, properties);
-      else if (properties.includes(key)) reject(item);
+        checkPattern(item.name, properties.default);
+      else if (properties.direct.includes(key)) reject(item);
     }
   }
   return (node) => {
     const key = propertyName(node);
     if (key === "platform" || key === "type") {
-      if (restrictions(node.expression)?.includes(key)) reject(node);
+      if (restrictions(node.expression)?.direct.includes(key)) reject(node);
     } else if (
       ts.isVariableDeclaration(node) &&
       node.initializer &&

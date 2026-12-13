@@ -207,6 +207,7 @@ A malformed native protocol message invalidates the researcher decision before a
 Bedrock refuses to resume a checkpoint with invalid UTF-8 or repeated JSON fields before invoking the provider.
 An empty, settled Bedrock checkpoint receives the initial instructions on that same conversation after interruption.
 An unresolved evidence helper shutdown halts new work while preserving the received decision and usage for recovery.
+Resume honors an older explicit stop for the current Run under the frozen stopping policy when no engine outcome was saved.
 Startup finishes a saved session cancellation on its current child after recovering resources.
 Context exhaustion or unavailable continuity stops the session without silently creating another conversation.
 Each provider invocation and its pending input are checkpointed before admission.

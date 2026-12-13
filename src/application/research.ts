@@ -41,6 +41,21 @@ import {
 import { jevAnswerVerdict } from "../domain/jev-answer.js";
 import { classifyExecutionFailure } from "../domain/execution-retry.js";
 
+const defaultStopReason = "The researcher finished without another candidate.";
+
+function permittedStopReason(
+  session: ResearchRecord,
+  output: ResearchTurn,
+): string | undefined {
+  const reason = output.reason?.trim();
+  if (
+    session.configuration.allowResearcherStop === false &&
+    !(output.stopCategory === "blocked" && reason)
+  )
+    return undefined;
+  return reason || defaultStopReason;
+}
+
 function retirePendingTurn(
   session: ResearchRecord,
   error?: unknown,
@@ -419,6 +434,26 @@ export class ResearchService {
       message: reason,
     });
   }
+  private savedStopReason(session: ResearchRecord): string | undefined {
+    const turn = session.turns.at(-1);
+    if (!turn) return;
+    if (turn.outcome)
+      return turn.outcome.control === "stop"
+        ? (turn.outcome.reason ?? defaultStopReason)
+        : undefined;
+    // Older paused decisions saved only the request. Use the same input
+    // ownership as usage accounting and never infer a stop from a missing proposal.
+    if (
+      session.phase !== "evaluating" ||
+      session.pendingTurn ||
+      session.pendingProposal ||
+      (turn.output.control ?? turn.output.decision) !== "stop" ||
+      this.db.researchUsage(session.id).turns.at(-1)?.runId !==
+        session.currentRunId
+    )
+      return;
+    return permittedStopReason(session, turn.output);
+  }
   private budgetReason(
     session: ResearchRecord,
     receivedTurn?: ResearchTurn,
@@ -592,13 +627,8 @@ export class ResearchService {
           "evaluation_incomplete",
           `Research requires a completed run; the current run is ${current.status}.`,
         );
-      const decision = session.turns.at(-1)?.outcome;
-      if (decision?.control === "stop")
-        return this.stop(
-          session,
-          decision.reason ??
-            "The researcher finished without another candidate.",
-        );
+      const savedStop = this.savedStopReason(session);
+      if (savedStop !== undefined) return this.stop(session, savedStop);
       const budget = this.budgetReason(session);
       if (budget) return this.stop(session, budget);
       if (session.pendingProposal) {
@@ -861,20 +891,15 @@ export class ResearchService {
           summary.eligibleOutcome >= best.eligibleOutcome) &&
         summary.coverage >= best.coverage;
       const voluntaryStop =
-        control === "stop" &&
-        (latest.configuration.allowResearcherStop !== false ||
-          (output.stopCategory === "blocked" &&
-            Boolean(output.reason?.trim())));
+        control === "stop" ? permittedStopReason(latest, output) : undefined;
       const retainedRunId = acceptedKeep ? current.id : latest.bestRunId;
       const pendingProposal = control === "continue" ? proposed : undefined;
       const reason =
         latest.intent === "cancel"
           ? "Cancelled."
           : (rejection ??
-            (voluntaryStop
-              ? output.reason?.trim() ||
-                "The researcher finished without another candidate."
-              : this.budgetReason({ ...latest, pendingProposal }, output)));
+            voluntaryStop ??
+            this.budgetReason({ ...latest, pendingProposal }, output));
       const outcome: ResearchOutcome = {
         runId: current.id,
         acceptedKeep,

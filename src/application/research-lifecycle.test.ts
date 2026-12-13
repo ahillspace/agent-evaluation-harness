@@ -198,6 +198,69 @@ it("finishes a saved stop decision on resume without asking twice", async () => 
   expect((await f.settled(id)).stopReason).toBe(stop.reason);
   expect(calls).toBe(1);
 });
+it.each([
+  { reply: stop, allowed: true, calls: 1 },
+  { reply: stop, allowed: false, calls: 2 },
+  {
+    reply: { ...stop, stopCategory: "blocked" as const },
+    allowed: false,
+    calls: 1,
+  },
+  {
+    reply: { ...stop, stopCategory: "blocked" as const, reason: " " },
+    allowed: false,
+    calls: 2,
+  },
+  {
+    reply: { ...stop, control: undefined, decision: "stop" as const },
+    allowed: true,
+    calls: 1,
+  },
+  {
+    reply: { ...stop, control: undefined, decision: "keep" as const },
+    allowed: true,
+    calls: 2,
+  },
+])(
+  "applies the frozen stop policy to older paused decisions %#",
+  async ({ reply, allowed, calls }) => {
+    const gate = signal(),
+      ready = signal();
+    let turns = 0;
+    const f = await fixture({
+      async researcher() {
+        if (++turns > 1)
+          return { ...stop, stopCategory: "blocked", reason: "New reply" };
+        ready.resolve();
+        await gate.promise;
+        return reply;
+      },
+    });
+    const { id } = await f.launch({ allowResearcherStop: allowed });
+    await ready.promise;
+    await f.control(id, "pause");
+    gate.resolve();
+    expect((await f.settled(id)).status).toBe("paused");
+    await f.app.close();
+    const db = new Database(join(f.directory, "workspace.sqlite"));
+    const session = db.require("research", id);
+    const { input, output, createdAt } = session.turns[0]!;
+    const legacy = { input, output, createdAt };
+    try {
+      db.update("research", { ...session, turns: [legacy] });
+    } finally {
+      db.close();
+    }
+    await f.restart();
+    await f.control(id, "resume");
+    const final = await f.settled(id);
+    expect(final.stopReason).toBe(calls === 1 ? stop.reason : "New reply");
+    expect(turns).toBe(calls);
+    expect(
+      await f.app.execute("research.turn", { sessionId: id, index: 0 }),
+    ).toEqual(legacy);
+  },
+);
 it("keeps halted child controls and resumes only unfinished work", async () => {
   let calls = 0;
   const f = await fixture({

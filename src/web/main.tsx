@@ -12,7 +12,7 @@ import { AppBoundary } from "./error-boundary.js";
 import { AppShell } from "./app-shell.js";
 
 function App() {
-  const route = useRoute();
+  const { route, navigation } = useRoute();
   const [pathname = "/run", search = ""] = route.split("?");
   const params = new URLSearchParams(search);
   const resource = useResource("workspace.get", {}, 5000);
@@ -40,7 +40,7 @@ function App() {
           />
         ) : pathname.startsWith("/observe/") ? (
           <Observe
-            key={route}
+            key={navigation}
             runId={pathname.slice("/observe/".length)}
             initialAttemptId={params.get("attempt") ?? undefined}
             refreshWorkspace={resource.refresh}

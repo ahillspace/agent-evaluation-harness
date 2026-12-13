@@ -98,14 +98,21 @@ export function useResource<K extends CommandName>(
 export function navigate(path: string) {
   window.location.hash = path;
 }
+const currentRoute = () => window.location.hash.slice(1) || "/run";
+
 export function useRoute() {
-  const [route, setRoute] = useState(
-    () => window.location.hash.slice(1) || "/run",
-  );
+  const [location, setLocation] = useState(() => ({
+    route: currentRoute(),
+    navigation: 0,
+  }));
   useEffect(() => {
-    const update = () => setRoute(window.location.hash.slice(1) || "/run");
+    const update = () => {
+      // Observe replaces local selections silently, so a new link can repeat the last route.
+      const route = currentRoute();
+      setLocation(({ navigation }) => ({ route, navigation: navigation + 1 }));
+    };
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);
   }, []);
-  return route;
+  return location;
 }

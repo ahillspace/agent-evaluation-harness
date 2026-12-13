@@ -5,7 +5,8 @@ vi.mock("react", () => ({
   useEffect: vi.fn(),
   useCallback: (callback: unknown) => callback,
 }));
-import { command, useResource } from "./api.js";
+import { useEffect, type SetStateAction } from "react";
+import { command, useResource, useRoute } from "./api.js";
 beforeEach(() => state.mockReset());
 function resourceState(errorKey: string, loaded: unknown = null, version = 0) {
   for (const value of [
@@ -84,5 +85,37 @@ it("rejects nonfinite manually entered answers before serializing them as null",
     expect(request).not.toHaveBeenCalled();
   } finally {
     request.mockRestore();
+  }
+});
+
+it("treats reopening an Observe link after an in-place selection as a fresh navigation", () => {
+  const original = "#/observe/r?result=a&attempt=a1&score=one";
+  const location = { hash: original };
+  const browser = Object.assign(new EventTarget(), { location });
+  vi.stubGlobal("window", browser);
+  let current: ReturnType<typeof useRoute>;
+  state.mockImplementationOnce((initial) => {
+    current = initial();
+    return [
+      current,
+      (next: SetStateAction<typeof current>) => {
+        current = typeof next === "function" ? next(current) : next;
+      },
+    ];
+  });
+  vi.mocked(useEffect).mockImplementationOnce((effect) => {
+    effect();
+  });
+  try {
+    const first = useRoute();
+    // replaceState changes the address without dispatching hashchange.
+    location.hash = "#/observe/r?result=b&score=two";
+    expect(current!).toBe(first);
+    location.hash = original;
+    browser.dispatchEvent(new Event("hashchange"));
+    expect(current!.navigation).not.toBe(first.navigation);
+    expect(current!.route).toBe(original.slice(1));
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

@@ -168,6 +168,8 @@ See [external HTTP agents](http-targets.md) for configuration and evidence limit
 
 **Observe** opens the question list.
 Select a question to inspect its submitted answer, reference, attempts, recorded activity, and judgments.
+Selecting a question, attempt, or score updates the address without adding a browser history entry.
+Reopening an Observe link restores the selections in that link.
 Observe and human review show the author's reason and explanation when supplied for an empty table, null scalar, unanswerable question, or clarification request.
 Open **Activity** or **Request activity** to follow new events for the selected attempt, including later assessments of saved answers.
 If the selected score uses a different attempt, the assessment panel identifies both attempts and offers a button to open the graded one.

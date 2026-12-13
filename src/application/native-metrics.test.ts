@@ -347,60 +347,75 @@ it("reopens Claude tool calls and errors independently of ambiguous metering", a
   }
 });
 
-it("counts OpenCode calls separately when a later message reuses a call ID", async () => {
-  const dataDirectory = await mkdtemp(join(tmpdir(), "opencode-activity-"));
-  const shared = { type: "tool", callID: "shared" };
-  const lookup = {
-    type: "tool_use",
-    part: {
-      ...shared,
-      id: "p1",
+it.each([true, false])(
+  "reopens distinct OpenCode tools across attempts and messages (part ID present %s)",
+  async (withId) => {
+    const dataDirectory = await mkdtemp(join(tmpdir(), "opencode-activity-"));
+    const shared = {
+      type: "tool",
+      callID: "shared",
       messageID: "m1",
-      tool: "tableau_lookup",
-      state: { status: "completed" },
-    },
-  };
-  const query = {
-    type: "tool_use",
-    part: {
-      ...shared,
-      id: "p2",
-      messageID: "m2",
-      tool: "tableau_query",
-      state: { status: "error", error: "Query failed" },
-    },
-  };
-  const transcript = [lookup, lookup, query];
-  const app = await createApplication({
-    dataDirectory,
-    runtime: fixtureRuntime({
-      summarizeActivity: (name, lines) =>
-        summarizeProviderActivity(name, lines, ["tableau"]),
-      async execute({ onEvent }) {
-        for (const line of transcript)
-          onEvent(normalizeEvent("opencode", line)!);
-        return { answer: 42, text: "42", transcript };
+      ...(withId ? { id: "p1" } : {}),
+      nested: JSON.parse("[".repeat(1001) + "42" + "]".repeat(1001)) as Json,
+    };
+    const lookup = {
+      type: "tool_use",
+      part: {
+        ...shared,
+        tool: "tableau_lookup",
+        state: { status: "completed" },
       },
-    }),
-  });
-  try {
-    const bank = await app.execute("banks.create", {
-      name: "Fixture",
-      questions: [{ id: "q", text: "?", expected: 42 }],
-    });
-    const { run } = await app.execute("runs.launch", {
-      bankRevisionId: bank.id,
-      agent: { ...fixtureAgent, harness: "opencode" },
-    });
-    await app.waitForIdle();
-    const view = await app.execute("runs.observe", { runId: run.id });
-    expect.soft(view.performance?.target.toolCalls).toBe(2);
-    expect(view.metrics?.tools.byTool).toMatchObject([
-      { name: "lookup", calls: 1, errors: { query: 0 } },
-      { name: "query", calls: 1, errors: { query: 1 } },
-    ]);
-  } finally {
-    await app.close();
-    await rm(dataDirectory, { recursive: true, force: true });
-  }
-});
+    };
+    const query = {
+      type: "tool_use",
+      part: {
+        ...shared,
+        tool: "tableau_query",
+        state: { status: "error", error: "Query failed" },
+      },
+    };
+    const transcript = [
+      lookup,
+      lookup,
+      query,
+      { ...lookup, part: { ...lookup.part, messageID: "m2" } },
+    ];
+    const open = () =>
+      createApplication({
+        dataDirectory,
+        runtime: fixtureRuntime({
+          summarizeActivity: (name, lines) =>
+            summarizeProviderActivity(name, lines, ["tableau"]),
+          async execute({ onEvent }) {
+            for (const line of transcript)
+              onEvent(normalizeEvent("opencode", line)!);
+            return { answer: 42, text: "42", transcript };
+          },
+        }),
+      });
+    let app = await open();
+    try {
+      const bank = await app.execute("banks.create", {
+        name: "Fixture",
+        questions: [{ id: "q", text: "?", expected: 42 }],
+      });
+      const { run } = await app.execute("runs.launch", {
+        bankRevisionId: bank.id,
+        repetitions: 2,
+        agent: { ...fixtureAgent, harness: "opencode" },
+      });
+      await app.waitForIdle();
+      await app.close();
+      app = await open();
+      const view = await app.execute("runs.observe", { runId: run.id });
+      expect.soft(view.performance?.target.toolCalls).toBe(6);
+      expect(view.metrics?.tools.byTool).toMatchObject([
+        { name: "lookup", calls: 4, errors: { query: 0 } },
+        { name: "query", calls: 2, errors: { query: 2 } },
+      ]);
+    } finally {
+      await app.close();
+      await rm(dataDirectory, { recursive: true, force: true });
+    }
+  },
+);

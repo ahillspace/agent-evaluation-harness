@@ -8,6 +8,7 @@ import type {
 import { claudeConflicts } from "./claude.js";
 import { harnessBridges, normalizeEvent } from "./harness.js";
 import { toolEventRejected } from "./execution-failure.js";
+import { openCodeToolKey } from "./opencode.js";
 import { codexPromptTokens } from "./usage.js";
 
 const maxErrorLength = 2000;
@@ -254,19 +255,8 @@ function opencode(
         }),
       );
     }
-    const partId = typeof part.id === "string" ? part.id : part.callID;
-    if (
-      line.type !== "tool_use" ||
-      part.type !== "tool" ||
-      typeof partId !== "string" ||
-      typeof part.tool !== "string"
-    )
-      continue;
-    // OpenCode can reuse a provider call ID across messages. Match eventCounts.
-    const id = JSON.stringify([
-      typeof part.messageID === "string" ? part.messageID : null,
-      partId,
-    ]);
+    const id = openCodeToolKey(line);
+    if (!id || typeof part.tool !== "string") continue;
     // Bridge names never contain an underscore, so the first one ends the server.
     const separator = part.tool.indexOf("_");
     const server = separator > 0 ? part.tool.slice(0, separator) : undefined;

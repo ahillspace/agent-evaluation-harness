@@ -526,6 +526,7 @@ function activityFields(data: SQLInputValue) {
   const event = JSON.parse(String(data)) as {
     id?: unknown;
     callID?: unknown;
+    tool?: unknown;
     messageID?: unknown;
     message?: { content?: unknown };
   };
@@ -535,6 +536,7 @@ function activityFields(data: SQLInputValue) {
   return JSON.stringify({
     id: identifier(event.id),
     callID: identifier(event.callID),
+    tool: identifier(event.tool),
     messageID: identifier(event.messageID),
     message: Array.isArray(content)
       ? {
@@ -1026,7 +1028,8 @@ export class Database {
           WHEN 'usage' THEN COALESCE(json_extract(data,'$.id'),sequence)
           WHEN 'tool.completed' THEN COALESCE(json_extract(data,'$.id'),json_extract(data,'$.callID'),sequence)
           ELSE sequence END,
-          CASE WHEN type='tool.completed' THEN json_extract(data,'$.messageID') END`;
+          CASE WHEN type='tool.completed' THEN json_extract(data,'$.messageID') END,
+          CASE WHEN type='tool.completed' THEN json_extract(data,'$.tool') END`;
     const row = this.db
       .prepare(
         `WITH counted_events AS (

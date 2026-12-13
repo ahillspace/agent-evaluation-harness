@@ -431,40 +431,61 @@ it("preserves Cancel during a fatal sibling failure even after the other workers
   expect((await view()).run.status).toBe("cancelled");
 });
 
-it("preserves Cancel on a rejected session attempt until its checkpoint recovers", async () => {
-  const started = gate(),
-    finish = gate();
-  const f = await fixture(async ({ checkpoint }) => {
-    await checkpoint({ session: "s" });
-    started.release();
-    await finish.ready;
-    throw Object.assign(new Error("Cleanup unavailable"), {
-      code: "cleanup_failed",
+it.each([
+  undefined,
+  {
+    category: "provider-capacity",
+    transient: true,
+    retrySafety: "no-side-effects",
+    usage: { inputTokens: 23, outputTokens: 1 },
+  },
+])(
+  "preserves Cancel until the rejected session checkpoint recovers with classification %j",
+  async (executionFailure) => {
+    const started = gate(),
+      finish = gate();
+    const f = await fixture(async ({ checkpoint }) => {
+      await checkpoint({ session: "s" });
+      started.release();
+      await finish.ready;
+      throw Object.assign(new Error("Cleanup unavailable"), {
+        code: "cleanup_failed",
+        executionFailure,
+      });
     });
-  });
-  const { view, control, idle } = await f.launch();
-  await started.ready;
-  try {
-    await control("cancel");
-  } finally {
-    finish.release();
-  }
-  const waiting = await idle();
-  expect(waiting.run).toMatchObject({
-    status: "cancelling",
-    intent: "cancel",
-    cleanupPending: true,
-  });
-  expect(waiting.attempts[0]).toMatchObject({
-    status: "failed",
-    error: "Cleanup unavailable",
-  });
-  await f.restart();
-  expect(f.recover).toHaveBeenCalledTimes(1);
-  const reopened = await view();
-  expect(reopened.run.status).toBe("cancelled");
-  expect(reopened.attempts).toEqual(waiting.attempts);
-});
+    const { view, control, idle } = await f.launch();
+    await started.ready;
+    try {
+      await control("cancel");
+    } finally {
+      finish.release();
+    }
+    const waiting = await idle();
+    expect(waiting.run).toMatchObject({
+      status: "cancelling",
+      intent: "cancel",
+      cleanupPending: true,
+    });
+    expect(waiting.attempts[0]).toMatchObject({
+      status: "failed",
+      error: "Cleanup unavailable",
+    });
+    if (executionFailure)
+      expect(waiting.attempts[0]?.failure?.classification).toEqual(
+        executionFailure,
+      );
+    expect(
+      waiting.events.filter(
+        (event) => event.type === "target.cleanup.unavailable",
+      ),
+    ).toMatchObject([{ attemptId: waiting.attempts[0]?.id }]);
+    await f.restart();
+    expect(f.recover).toHaveBeenCalledTimes(1);
+    const reopened = await view();
+    expect(reopened.run.status).toBe("cancelled");
+    expect(reopened.attempts).toEqual(waiting.attempts);
+  },
+);
 
 it("stops workers before draining pending commands and refuses late Run publication", async () => {
   const entered = gate(),

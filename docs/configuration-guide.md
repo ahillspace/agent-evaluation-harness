@@ -281,6 +281,7 @@ If the connection still exists, restore its original settings and supply valid c
 If two connections share a Tableau session on one server, assign each a distinct token before resuming.
 After a restart, the engine reconciles interrupted work before admitting new requests.
 A cleanup failure remains visible and blocks unsafe admission.
+If cleanup fails during cancellation, the run stays in **Cancelling** until recovery finishes, even if the provider also reported a temporary capacity issue.
 If cleanup is unresolved, restart the engine to retry recovery before resuming work.
 For an interrupted HTTP request, check whether the external agent already did the work before acknowledging a possible duplicate.
 

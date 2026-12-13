@@ -1195,18 +1195,18 @@ export class RunService {
       const configurationBlocked = ["authentication", "configuration"].includes(
         classification.category,
       );
-      const temporaryCapacityFailure =
-        classification.transient &&
-        ["rate-limit", "provider-capacity"].includes(classification.category);
-      if (
-        !configurationBlocked &&
-        (temporaryCapacityFailure || questionFailureCodes.has(code))
-      )
-        return;
-
       if (code === "cleanup_failed")
         this.stopForCleanup(run.id, attempt.id, errorMessage(error));
       else {
+        const temporaryCapacityFailure =
+          classification.transient &&
+          ["rate-limit", "provider-capacity"].includes(classification.category);
+        if (
+          !configurationBlocked &&
+          (temporaryCapacityFailure || questionFailureCodes.has(code))
+        )
+          return;
+
         const current = this.db.require("run", run.id);
         if (current.intent !== "cancel")
           this.db.update("run", {

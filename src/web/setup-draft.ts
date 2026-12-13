@@ -61,6 +61,7 @@ const draftSchema = z.object({
   externalTarget: targetSchema
     .refine((value) => value.kind === "external")
     .optional(),
+  externalRecordId: z.string().min(1).optional(),
   externalSavePending: z.boolean().optional(),
   jevSelection: z.object({
     connectionId: z.string(),

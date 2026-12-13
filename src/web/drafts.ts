@@ -30,6 +30,7 @@ import { hasCredentialFields } from "../contracts/public-settings.js";
 export interface SetupDraft {
   targetKind: "managed" | "external";
   externalTarget?: ExternalTargetConfig;
+  externalRecordId?: string;
   externalSavePending?: boolean;
   judgeEvidenceRequirement:
     "answer" | "internal-activity" | "unspecified" | undefined;

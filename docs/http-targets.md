@@ -8,6 +8,8 @@ The external system owns prompts, models, tools, routing, deployment, and intern
 
 1. Open **Settings > External agents**, or choose **Use an external agent** in Run Setup.
    Use **Add external agent** for a separate entry or **Edit external agent** to update the selection.
+   Setup remembers the selected entry even when two agents share the same settings.
+   When a reused Run matches multiple entries, select one before editing it or save the frozen configuration as a new entry.
 2. Add a name and an HTTPS endpoint.
    HTTP is accepted only for loopback development endpoints.
 3. Choose no authentication, a bearer token, or an API key header.

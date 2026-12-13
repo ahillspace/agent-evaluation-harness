@@ -216,11 +216,16 @@ it("requires a choice after an interrupted external save and preserves the previ
   } as unknown as WorkspaceView;
   const render = () =>
     renderToStaticMarkup(<Setup workspace={workspace} refresh={() => {}} />);
-  const interrupted = { ...external, externalSavePending: true };
+  const interrupted = {
+    ...external,
+    externalRecordId: "second",
+    externalSavePending: true,
+  };
   const snapshot = encodeSetupDraft(interrupted, "agent", source);
   data.set(setupDraftKey("w")!, snapshot);
   expect(render()).toContain("Keep previous configuration");
   const restored = decodeSetupDraft(snapshot)!;
+  expect(restored.draft.externalRecordId).toBe("second");
   const previous = { ...restored.draft, externalSavePending: undefined };
   data.set(setupDraftKey("w")!, encodeSetupDraft(previous, "agent", source));
   expect(render()).not.toContain("Keep previous configuration");

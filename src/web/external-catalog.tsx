@@ -73,7 +73,14 @@ export function useExternalAgents() {
   };
 }
 
-export function useTargetSaving(target?: ExternalTargetConfig) {
+export function useTargetSaving(
+  target?: ExternalTargetConfig,
+  recordId?: string,
+) {
   const { state } = useContext(ExternalCatalog);
-  return state.pending.some((record) => sameTarget(record.target, target));
+  return state.pending.some(
+    (record) =>
+      (!recordId || !record.id || record.id === recordId) &&
+      sameTarget(record.target, target),
+  );
 }

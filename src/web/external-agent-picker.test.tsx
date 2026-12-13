@@ -6,9 +6,10 @@ import { ExternalAgentPicker } from "./external-agents.js";
 const resource = vi.hoisted(() => vi.fn());
 vi.mock("./api.js", () => ({ useResource: resource }));
 
-function picker() {
+function picker(recordId?: string) {
   return renderToStaticMarkup(
     <ExternalAgentPicker
+      recordId={recordId}
       target={{
         kind: "external",
         name: "First",
@@ -63,6 +64,7 @@ it("keeps a different agent available while a saved record is pending across edi
   resource.mockReturnValue({ data: [alpha, beta], stale: false });
   function Selection() {
     expect(useTargetSaving(structuredClone(alpha.target))).toBe(true);
+    expect(useTargetSaving(alpha.target, "twin")).toBe(false);
     expect(useTargetSaving(beta.target)).toBe(false);
     return <ExternalAgentPicker target={beta.target} onChange={() => {}} />;
   }
@@ -80,4 +82,24 @@ it("keeps a different agent available while a saved record is pending across edi
   expect(html).toMatch(
     /<select(?![^>]*disabled)[^>]*aria-label="External agent"/,
   );
+});
+
+it("binds only the selected unchanged record or a unique frozen match", () => {
+  const target = {
+    kind: "external",
+    name: "First",
+    adapterId: "http",
+    adapterVersion: 1,
+    configuration: { endpoint: "https://fixture.invalid/" },
+  };
+  const first = { id: "a", name: target.name, target };
+  const second = { ...first, id: "b" };
+  resource.mockReturnValue({ data: [first, second] });
+  expect(picker("b")).toMatch(/<option[^>]*value="b"[^>]*selected/);
+  expect(picker()).toMatch(/<option[^>]*value=""[^>]*selected/);
+  resource.mockReturnValue({
+    data: [first, { ...second, target: { ...target, name: "Changed" } }],
+  });
+  expect(picker("b")).toMatch(/<option[^>]*value=""[^>]*selected/);
+  expect(picker()).toMatch(/<option[^>]*value="a"[^>]*selected/);
 });

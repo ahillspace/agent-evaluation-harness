@@ -514,6 +514,7 @@ export function ExternalAgentEditor({
 }
 
 export function ExternalAgentPicker({
+  recordId,
   target,
   onChange,
   onLaunchBlocked,
@@ -521,16 +522,22 @@ export function ExternalAgentPicker({
   reviewRequired,
 }: {
   target?: ExternalTargetConfig;
+  recordId?: string;
   onLaunchBlocked?: (blocked: boolean) => void;
   onSaveStart?: () => void;
   reviewRequired?: boolean;
-  onChange: (target: ExternalTargetConfig) => void;
+  onChange: (target: ExternalTargetConfig, recordId?: string) => void;
 }) {
   const resource = useExternalAgents();
-  const saving = useTargetSaving(target);
+  const saving = useTargetSaving(target, recordId);
   const [editing, setEditing] = useState<"add" | "edit">();
   const records = resource.data ?? [];
-  const selected = records.find((item) => sameTarget(item.target, target));
+  const matches = records.filter(
+    (item) =>
+      (recordId === undefined || item.id === recordId) &&
+      sameTarget(item.target, target),
+  );
+  const selected = matches.length === 1 ? matches[0] : undefined;
   return (
     <div className="stack">
       <ErrorNotice error={resource.error} />
@@ -549,7 +556,7 @@ export function ExternalAgentPicker({
               (item) => item.id === event.target.value,
             );
             if (record && !resource.saving(record.id)) {
-              onChange(record.target);
+              onChange(record.target, record.id);
               setEditing(undefined);
             }
           }}
@@ -595,7 +602,7 @@ export function ExternalAgentPicker({
           record={editing === "edit" ? selected : undefined}
           initialTarget={editing === "edit" ? target : undefined}
           onSaveStart={target ? onSaveStart : undefined}
-          onSaved={(record) => onChange(record.target)}
+          onSaved={(record) => onChange(record.target, record.id)}
           onLaunchBlocked={onLaunchBlocked}
           onClose={() => setEditing(undefined)}
         />
@@ -608,7 +615,7 @@ export function ExternalAgentPicker({
           <button
             className="button"
             disabled={saving}
-            onClick={() => onChange(target)}
+            onClick={() => onChange(target, recordId)}
           >
             Keep previous configuration
           </button>

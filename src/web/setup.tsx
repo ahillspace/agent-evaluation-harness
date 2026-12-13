@@ -107,6 +107,7 @@ export function Setup({
     draft.targetKind === "external" && draft.externalSavePending;
   const targetSaving = useTargetSaving(
     draft.targetKind === "external" ? draft.externalTarget : undefined,
+    draft.externalRecordId,
   );
   const [toolsRefresh, setToolsRefresh] = useState(0);
   const [modelsRefresh, setModelsRefresh] = useState(0);
@@ -585,13 +586,15 @@ export function Setup({
                   {draft.targetKind === "external" ? (
                     <ExternalAgentPicker
                       target={draft.externalTarget}
+                      recordId={draft.externalRecordId}
                       onLaunchBlocked={setExternalEdit}
                       reviewRequired={reviewExternalSave}
                       onSaveStart={() => set("externalSavePending", true)}
-                      onChange={(externalTarget) =>
+                      onChange={(externalTarget, externalRecordId) =>
                         editDraft((previous) => ({
                           ...previous,
                           externalTarget,
+                          externalRecordId,
                           externalSavePending: undefined,
                         }))
                       }

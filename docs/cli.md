@@ -328,6 +328,7 @@ Omit `expectedPassIds` when comparing an explicit `evaluatorRevisionId`.
 The discovery schema requires unique IDs and permits only one score selection method.
 The engine also checks that the expected scores cover exactly the requested runs.
 An explicit revision uses the most recently created score among published scores for that evaluator in each run.
+The original score dates from launch, even if the run finishes after you publish a rescore.
 Publishing an older preview later does not change its place in that order.
 If a run has no such score, its score ID and accuracy are null and the comparison includes a warning.
 Both modes leave intentionally excluded questions out of deterministic grading.

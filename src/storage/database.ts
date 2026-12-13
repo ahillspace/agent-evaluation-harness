@@ -1257,7 +1257,7 @@ export class Database {
         `SELECT id FROM records WHERE kind='scoreSet' AND run_id=?
            AND json_extract(value,'$.evaluator.id')=?
            AND json_extract(value,'$.published')=1
-         ORDER BY ordinal DESC LIMIT 1`,
+         ORDER BY json_extract(value,'$.kind')='rescore' DESC, ordinal DESC LIMIT 1`,
       )
       .get(runId, evaluatorRevisionId);
     return row?.id as string | undefined;

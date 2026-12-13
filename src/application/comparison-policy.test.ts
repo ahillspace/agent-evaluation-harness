@@ -490,3 +490,35 @@ it("compares LLM scores and their reviews when only unused deterministic toleran
   await note(right);
   expect((await compare(ids)).comparable).toBe(true);
 });
+
+it("keeps a published mid-run rescore ahead of the original sealed later", async () => {
+  const { enter, started, release, gate } = barrier();
+  const { app, launch, compare } = await setup({
+    execute: async ({ question }) => {
+      if (question.id === "b") {
+        enter();
+        await gate;
+      }
+      return { answer: 42, text: "42" };
+    },
+  });
+  const runId = await launch();
+  await started;
+  const { run } = await app.execute("runs.get", { runId });
+  const evaluatorRevisionId = run.manifest.evaluator.id;
+  const rescore = await app
+    .execute("runs.rescore", {
+      runId,
+      evaluatorRevisionId,
+    })
+    .finally(release);
+  const other = await launch();
+  await app.waitForIdle();
+  expect((await compare([runId, other])).comparable).toBe(true);
+  const result = await compare([runId, other], evaluatorRevisionId);
+  expect(result.rows[0]).toMatchObject({ scoreSetId: rescore.id, graded: 1 });
+  expect(result.comparable).toBe(false);
+  expect(result.warnings).toContainEqual(
+    expect.stringMatching(/missing answers/),
+  );
+});

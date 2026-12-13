@@ -102,12 +102,14 @@ export function compareRuns(
     if (pass.status === "completed" && (judge || jevJudge)) {
       const judgments = db.comparisonJudgments(runId, pass.id);
       if (judge) {
+        // A human can restore an excluded answer without any judge call.
+        const judged = judgments.filter((j) => j.hasJudgeEvidence);
         // Older requests omitted the level that selects the abstention instruction.
-        const scopes = judgments.some((j) => j.attemptId && !j.observationLevel)
+        const scopes = judged.some((j) => j.attemptId && !j.observationLevel)
           ? db.attemptEvidenceScopes(runId)
           : undefined;
         answerOnlySlots = slots(
-          judgments
+          judged
             .filter((j) => {
               if (!j.attemptId) return false;
               const scope =

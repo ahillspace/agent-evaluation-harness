@@ -1223,6 +1223,7 @@ export class Database {
                 json_extract(j.value,'$.attemptId') AS attemptId,
                 json_extract(j.value,'$.status') AS status,
                 json_extract(j.value,'$.jevAssessmentId') AS jevAssessmentId,
+                json_type(j.value,'$.request') IS NOT NULL OR json_type(j.value,'$.response') IS NOT NULL AS hasJudgeEvidence,
                 json_extract(j.value,'$.request.observationLevel') AS observationLevel
          FROM records p, json_each(p.value,'$.judgments') j
          WHERE p.kind='assessmentPass' AND p.run_id=? AND p.id=?
@@ -1233,6 +1234,7 @@ export class Database {
       attemptId: string | null;
       status: PassJudgment["status"];
       jevAssessmentId: string | null;
+      hasJudgeEvidence: 0 | 1;
       observationLevel: NonNullable<TargetOutput["evidenceScope"]> | null;
     }>;
   }

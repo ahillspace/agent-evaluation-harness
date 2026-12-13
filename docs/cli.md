@@ -334,6 +334,7 @@ If a run has no such score, its score ID and accuracy are null and the compariso
 Both modes leave intentionally excluded questions out of deterministic grading.
 Comparisons require at least one eligible question slot and a deterministic verdict for every eligible slot when using deterministic scores.
 Comparisons warn if a selected score omitted an eligible answer recorded later, or if the selected judges used different abstention or grading policies.
+Restoring an excluded answer through human review counts the verdict without assuming a judge saw the answer.
 
 ## Reuse and export
 

@@ -522,3 +522,60 @@ it("keeps a published mid-run rescore ahead of the original sealed later", async
     expect.stringMatching(/missing answers/),
   );
 });
+
+it("compares human verdicts and later notes on answers excluded before judging", async () => {
+  let calls = 0;
+  const { app, compare, note } = await setup({
+    judge: async () => {
+      calls++;
+      return { verdict: true };
+    },
+  });
+  const bank = await app.execute<"banks.create">("banks.create", {
+    name: "Disputed",
+    questions: [{ id: "a", text: "a?", expected: 42 }],
+    evaluator: {
+      referenceDisposition: "needs_review",
+      referenceNote: "Check reference",
+    },
+  });
+  const reviews = [];
+  for (const target of [externalTarget, { kind: "managed", agent }] as const) {
+    const { run } = await app.execute("runs.launch", {
+      bankRevisionId: bank.id,
+      target,
+      judge: { enabled: true, agent, evidenceRequirement: "answer" },
+    });
+    await app.waitForIdle();
+    const parent = await app.execute("runs.assessment", {
+      runId: run.id,
+      passId: "original_llm_" + run.id,
+    });
+    expect(parent.judgments[0]).toMatchObject({
+      status: "excluded",
+      attemptId: expect.any(String),
+    });
+    reviews.push(
+      await app.execute("runs.review-assessment", {
+        runId: run.id,
+        parentPassId: parent.id,
+        name: "Restored",
+        overrides: [
+          {
+            resultId: parent.judgments[0]!.resultId,
+            verdict: true,
+            note: "Reference verified",
+          },
+        ],
+      }),
+    );
+  }
+  expect(calls).toBe(0);
+  const ids = reviews.map((p) => p.runId);
+  expect(await compare(ids)).toMatchObject({
+    comparable: true,
+    rows: [{ graded: 1 }, { graded: 1 }],
+  });
+  for (const review of reviews) await note(review);
+  expect((await compare(ids)).comparable).toBe(true);
+});
